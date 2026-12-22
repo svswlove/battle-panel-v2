@@ -1,6 +1,6 @@
-/** K线 v2 顶栏「指标 ▾」与「图层 ▾」双浮层面板（纯 ESM，零裸色值）。 */
+/** K线 v2 顶栏「指标 ▾」与「图层 ▾」双浮层面板（含三套指标模板任选禁用/恢复，纯 ESM，零裸色值）。 */
 import { clampPop, esc, lsGet, lsSet, readCssToken, readPalette } from './theme.js?v=0.9.72';
-import { INTRA_SUB_KEYS, MAIN_KEYS, SUB_KEYS, TPL_COUNT } from './store.js?v=0.9.72';
+import { enabledTplIndices, INTRA_SUB_KEYS, isTplEnabled, MAIN_KEYS, SUB_KEYS, TPL_COUNT, TPL_GLYPHS } from './store.js?v=0.9.72';
 
 const POP_ID = 'klv2-popover', KBD_LS_KEY = 'v2.kline.kbdWizard';
 const MA_TOKENS = ['var(--accent)', 'var(--signal-main)', 'var(--mf-orange)', 'var(--purple-300)', 'var(--down)', 'var(--cyan-300)'];
@@ -36,7 +36,7 @@ const PARAM_SETTERS = {
 };
 
 export function createIndPanel(store) {
-  let kind = null, anchorEl = null, openParamKey = null, dragFrom = -1, docBound = false;
+  let kind = null, anchorEl = null, openParamKey = null, dragFrom = -1, renderedTpl = -1, docBound = false;
   const getPop = () => (typeof document !== 'undefined' ? document.getElementById(POP_ID) : null);
   const stNow = () => (store?.get?.() || { settings: { tpl: { active: 0, saved: [] }, main: {}, sub: {}, tools: {} }, visibleBars: 60, volDiffOn: true, volDiffBase: 'prev' });
   const curTplIdx = () => { const n = Number(stNow().activeTpl); return Number.isInteger(n) && n >= 0 && n < TPL_COUNT ? n : 0; };
@@ -81,8 +81,13 @@ export function createIndPanel(store) {
   const RENDERERS = {
     indicators(pop) {
       const st = stNow().settings || {}, m = st.main || {}, su = st.sub || {}, idx = curTplIdx();
+      const saved = Array.isArray(st.tpl?.saved) ? st.tpl.saved : [], onlyOne = enabledTplIndices(saved).length <= 1;
       const mOrd = Array.isArray(m.mainOrder) ? m.mainOrder : MAIN_KEYS, sOrd = Array.isArray(su.paneOrder) ? su.paneOrder : SUB_KEYS;
-      const tplSeg = `<div class="klv2-seg"><button type="button" class="klv2-seg-btn${idx === 0 ? ' is-on' : ''}" data-act="tpl" data-v="0">模板①</button><button type="button" class="klv2-seg-btn${idx === 1 ? ' is-on' : ''}" data-act="tpl" data-v="1">模板②</button><button type="button" class="klv2-seg-btn${idx === 2 ? ' is-on' : ''}" data-act="tpl" data-v="2">模板③</button></div>`;
+      const tplSeg = `<div class="klv2-seg">${TPL_GLYPHS.map((g, i) => {
+        const on = isTplEnabled(saved[i], i), act = on && idx === i;
+        const tip = !on ? `模板${g} 已关闭（右键点亮加入切换名单）` : (onlyOne && act ? `当前仅模板${g}开启（至少保留1套）` : `左键切至模板${g} · 右键关闭移出切换名单`);
+        return `<button type="button" class="klv2-seg-btn${act ? ' is-on' : ''}${on ? '' : ' is-tpl-off'}" data-act="tpl" data-v="${i}" data-tpl-enabled="${on ? '1' : '0'}" aria-pressed="${act}" title="${tip}">模板${g}</button>`;
+      }).join('')}</div>`;
       const subBox = (body) => `<div style="padding:4px 6px 6px 14px;border-left:2px solid var(--line-soft);margin-bottom:4px">${body}</div>`;
       const mainRows = mOrd.map((k, i) => { const cfg = m[k]; if (!cfg) return ''; const pOpen = openParamKey === k; return dragRow('main', i, 'm_on', k, !!cfg.enabled, MAIN_META[k] || k, `<button type="button" class="klv2-mini-btn${pOpen ? ' is-on' : ''}" data-act="param" data-k="${k}" title="参数设置">⚙</button>`) + (pOpen ? subBox(paramHtml(k, cfg)) : ''); }).join('');
       const subRows = sOrd.map((k, i) => {
@@ -90,6 +95,7 @@ export function createIndPanel(store) {
         if (k !== 'tianyan') return dragRow('sub', i, 's_on', k, on, SUB_META[k] || k);
         return dragRow('sub', i, 's_on', k, on, SUB_META[k], `<button type="button" class="klv2-mini-btn${openParamKey === 'tianyan' ? ' is-on' : ''}" data-act="param" data-k="tianyan" title="版本切换">⚙</button>`) + ((on || openParamKey === 'tianyan') ? subBox(`${popRow('版本', seg('ty_mode', TY_MODES, su.tianyanP?.mode || 'auto'))}<div style="font-size:11px;color:var(--dim);padding:2px 2px 0">自动：日线优先L2紫线，周线/无L2切K线红线 · 图层面板可开主图底图</div>`) : '');
       }).join('');
+      renderedTpl = idx;
       pop.innerHTML = `<div class="klv2-pop-hd"><span>K线指标</span>${tplSeg}</div><div class="klv2-pop-sec">主图指标（拖拽排序）</div>${mainRows}<div class="klv2-pop-sec">副图指标（拖拽排序）</div>${subRows}`;
       bindDragGroups(pop);
     },
@@ -111,11 +117,14 @@ export function createIndPanel(store) {
     },
   };
   function onPopClick(e) {
-    const pop = getPop(), btn = (pop?.dataset.owner === 'ind_panel') ? e.target?.closest?.('button[data-act]') : null; if (!btn) return;
+    const pop = getPop(), btn = (pop?.dataset.owner === 'ind_panel') ? e.target?.closest?.('button[data-act]') : null; if (!btn || btn.disabled) return;
     e.stopPropagation(); const act = btn.dataset.act, v = btn.dataset.v;
     if (act === 'close') return close();
-    if (act === 'tpl') store?.switchTpl?.(Number(v));
-    else if (act === 'param') openParamKey = openParamKey === btn.dataset.k ? null : btn.dataset.k;
+    if (act === 'tpl') {
+      const ti = Number(v), saved = stNow().settings?.tpl?.saved || [];
+      if (!isTplEnabled(saved[ti], ti)) return;
+      store?.switchTpl?.(ti);
+    } else if (act === 'param') openParamKey = openParamKey === btn.dataset.k ? null : btn.dataset.k;
     else if (act === 'ty_mode') commitTpl((_m, su) => { su.tianyanP = Object.assign({ window: 60, period: 26 }, su.tianyanP || {}, { mode: (v === 'l2' || v === 'kline') ? v : 'auto' }); });
     else if (act === 'delma') commitTpl((m) => { m[btn.dataset.k]?.lines?.splice(Number(btn.dataset.i), 1); });
     else if (act === 'addma') { const k = btn.dataset.k, inp = pop.querySelector(`input[data-addma-in="${k}"]`), p = Math.round(Number(inp?.value)); if (!(p >= 1 && p <= 250)) { inp?.focus(); return; } commitTpl((m) => { const ls = m[k]?.lines; if (ls && !ls.some((l) => Number(l.period) === p)) ls.push({ label: 'MA' + p, period: p, color: MA_TOKENS[ls.length % MA_TOKENS.length], width: 1, visible: true }); }); }
@@ -139,21 +148,27 @@ export function createIndPanel(store) {
     else return;
     render();
   }
+  function onPopContextMenu(e) {
+    const pop = getPop(), btn = (pop?.dataset.owner === 'ind_panel') ? e.target?.closest?.('button[data-act="tpl"]') : null; if (!btn) return;
+    e.preventDefault?.(); e.stopPropagation?.();
+    if (store?.toggleTplEnabled?.(Number(btn.dataset.v))) render();
+  }
   const onDocDown = (e) => { if (kind && !(getPop()?.contains(e.target) || anchorEl?.contains(e.target))) close(); };
   const onDocKey = (e) => { if (e.key === 'Escape' && isOpen()) { e.preventDefault(); e.stopPropagation(); close(); } };
   function render() {
     if (typeof document === 'undefined' || !kind) return;
     let pop = getPop(); if (!pop) { pop = Object.assign(document.createElement('div'), { id: POP_ID, className: 'klv2-pop notranslate', hidden: true }); pop.setAttribute('translate', 'no'); document.body.appendChild(pop); }
-    pop.dataset.owner = 'ind_panel'; RENDERERS[kind]?.(pop); pop.hidden = false; pop.onclick = onPopClick; pop.onchange = onPopChange; clampPop(pop, anchorEl);
+    pop.dataset.owner = 'ind_panel'; RENDERERS[kind]?.(pop); pop.hidden = false; pop.onclick = onPopClick; pop.onchange = onPopChange; pop.oncontextmenu = onPopContextMenu; clampPop(pop, anchorEl);
   }
   function openKind(nextKind, anchor) {
     if (isOpen() && kind === nextKind) { close(); return false; }
     if (!docBound && typeof document !== 'undefined') { docBound = true; document.addEventListener('pointerdown', onDocDown, true); document.addEventListener('keydown', onDocKey, true); }
     kind = nextKind; anchorEl = anchor || null; render(); return true;
   }
-  function close() { kind = null; anchorEl = null; openParamKey = null; const pop = getPop(); if (pop?.dataset.owner === 'ind_panel') { pop.hidden = true; pop.innerHTML = ''; pop.dataset.owner = ''; pop.onclick = null; pop.onchange = null; } }
+  function close() { kind = null; anchorEl = null; openParamKey = null; renderedTpl = -1; const pop = getPop(); if (pop?.dataset.owner === 'ind_panel') { pop.hidden = true; pop.innerHTML = ''; pop.dataset.owner = ''; pop.onclick = null; pop.onchange = null; pop.oncontextmenu = null; } }
   const isOpen = () => !!(kind && getPop() && !getPop().hidden && getPop().dataset.owner === 'ind_panel');
+  const unsubTpl = store?.on?.('activeTpl', () => { if (isOpen() && kind === 'indicators' && renderedTpl !== curTplIdx()) render(); }) || (() => {});
   const hasActiveLayers = () => { const t = stNow().settings?.tools || {}; return !!(t.intradayChips || t.cost || t.tpsl || t.dn || t.dna || t.tianyanFloor); };
-  function destroy() { close(); if (docBound && typeof document !== 'undefined') { document.removeEventListener('pointerdown', onDocDown, true); document.removeEventListener('keydown', onDocKey, true); docBound = false; } }
+  function destroy() { unsubTpl(); close(); if (docBound && typeof document !== 'undefined') { document.removeEventListener('pointerdown', onDocDown, true); document.removeEventListener('keydown', onDocKey, true); docBound = false; } }
   return { openIndicators: (el) => openKind('indicators', el), openIntradayIndicators: (el) => openKind('intraday', el), openLayers: (el) => openKind('layers', el), close, isOpen, activeKind: () => (isOpen() ? kind : null), hasActiveLayers, destroy };
 }

@@ -14,8 +14,9 @@ import {
   readCssToken, readPalette, paletteSignature, withCanvasAlpha, cssColorMix, watchTheme,
 } from '../../frontend/v2/theme.js?v=0.9.72';
 import {
-  LS_KEYS, SUB_KEYS, createKlineStore, isTiIndex, isMarketIndex, isEtfCode, isStockCode,
+  LS_KEYS, SUB_KEYS, TPL_GLYPHS, createKlineStore, isTiIndex, isMarketIndex, isEtfCode, isStockCode,
   amtLimitPct, normalizePeriod, mergeSettingsInto, createDefaultSettings,
+  isTplEnabled, enabledTplIndices, nextEnabledTplIndex, formatTplCycleHint,
 } from '../../frontend/v2/store.js?v=0.9.72';
 import { createKlineKeyHandler } from '../../frontend/v2/host.js?v=0.9.72';
 import {
@@ -986,4 +987,202 @@ test('host keyboard scheme A: kbdWizard=0 (G/Alt+G compare with split memory, Ct
   assert.equal(refreshes, 1);
   const cm2 = fire({ key: 'm', ctrlKey: true });
   assert.equal(cm2.prevented, false);
+});
+
+// ================================================================ 9. Indicator Template Disable / Restore & Cycling
+
+test('store: 3 indicator templates (3rd closed by default), right-click toggle, lossless config preservation & abnormal snapshot fallback', async () => {
+  assert.deepEqual(TPL_GLYPHS, ['①', '②', '③']);
+  const def = createDefaultSettings();
+  assert.deepEqual(def.tpl.saved.map((s) => s.enabled), [true, true, false]);
+  assert.deepEqual(enabledTplIndices(def.tpl.saved), [0, 1]);
+  assert.equal(formatTplCycleHint(def.tpl.saved), 'K线指标与模板 (Tab/右键切①/②)');
+
+  // 1) Legacy snapshot without enabled field defaults slots [0,1,2] to [true, true, false]
+  const legacySnap = {
+    ts: 120,
+    tpl: {
+      active: 1,
+      saved: [
+        { main: { ma: { enabled: true } } },
+        { main: { boll: { enabled: true, period: 26, multiplier: 2.5 } }, sub: { rsi: { enabled: true } } },
+        { sub: { tianyan: true, tianyanP: { mode: 'l2' } } },
+      ],
+    },
+  };
+  const mLegacy = mergeSettingsInto(createDefaultSettings(), legacySnap);
+  assert.deepEqual(mLegacy.tpl.saved.map((s, i) => isTplEnabled(s, i)), [true, true, false]);
+  assert.equal(mLegacy.tpl.active, 1);
+  assert.equal(mLegacy.tpl.saved[2].sub.tianyan, true);
+
+  // 2) Abnormal snapshot: all 3 disabled -> auto-restores slot 0 to enabled & active=0
+  const mAllOff = mergeSettingsInto(createDefaultSettings(), {
+    tpl: { active: 2, saved: [{ enabled: false }, { enabled: false }, { enabled: false }] },
+  });
+  assert.deepEqual(mAllOff.tpl.saved.map((s) => s.enabled), [true, false, false]);
+  assert.equal(mAllOff.tpl.active, 0);
+
+  // 3) Abnormal snapshot: active points to disabled slot -> falls back to first enabled slot
+  const mActOff1 = mergeSettingsInto(createDefaultSettings(), {
+    tpl: { active: 1, saved: [{ enabled: true }, { enabled: false }, { enabled: true }] },
+  });
+  assert.equal(mActOff1.tpl.active, 0);
+  const mActOff2 = mergeSettingsInto(createDefaultSettings(), {
+    tpl: { active: 0, saved: [{ enabled: false }, { enabled: false }, { enabled: true, sub: { brick: true } }] },
+  });
+  assert.equal(mActOff2.tpl.active, 2);
+  assert.equal(mActOff2.sub.brick, true);
+
+  // 4) Lossless disable/restore + active auto-advance + last-remaining guard + localStorage & remote persistence
+  const storage = makeStorage();
+  let remoteDoc = { kline_lc: { ts: 10 } };
+  const mockFetch = async (_url, init) => {
+    if (init?.method === 'PUT') {
+      remoteDoc = JSON.parse(init.body);
+      return { ok: true, status: 200, json: async () => ({ ok: true }) };
+    }
+    return { ok: true, status: 200, json: async () => remoteDoc };
+  };
+  const notices = [];
+  const store = createKlineStore({ storage, fetch: mockFetch, debounceMs: 5 });
+  store.on('notice', (msg) => notices.push(msg));
+
+  // Right-click light up template ③ first, then customize template ② (index 1)
+  assert.equal(store.toggleTplEnabled(2), true);
+  assert.deepEqual(store.get().settings.tpl.saved.map((s) => s.enabled), [true, true, true]);
+  assert.equal(store.get().activeTpl, 0, 'lighting up template ③ in-place keeps current active template ①');
+
+  // Customize template ② (index 1): mainOrder, boll params, rsi, paneOrder
+  store.switchTpl(1);
+  assert.equal(store.get().activeTpl, 1);
+  const savedCustom = JSON.parse(JSON.stringify(store.get().settings.tpl.saved));
+  savedCustom[1].main.boll.enabled = true;
+  savedCustom[1].main.boll.period = 28;
+  savedCustom[1].main.boll.multiplier = 2.4;
+  savedCustom[1].main.mainOrder = ['boll', 'defaultTrend', 'ma', 'ma2', 'supertrend', 'chanlun'];
+  savedCustom[1].sub.rsi.enabled = true;
+  savedCustom[1].sub.tianyan = true;
+  savedCustom[1].sub.tianyanP.mode = 'l2';
+  savedCustom[1].sub.tianyanP.period = 34;
+  savedCustom[1].sub.paneOrder = ['rsi', 'tianyan', 'amount', 'macd', 'kdj', 'amv', 'brick'];
+  store.applySettings({ tpl: { active: 1, saved: savedCustom } });
+  assert.equal(store.get().settings.main.boll.period, 28);
+
+  // Disabling currently active template ② auto-advances focus to template ③ (index 2)
+  assert.equal(store.setTplEnabled(1, false), true);
+  assert.equal(store.get().activeTpl, 2);
+  assert.equal(store.get().settings.tpl.saved[1].enabled, false);
+  assert.equal(store.get().settings.main.boll.enabled, false, 'active main switched to template ③');
+  // switchTpl with respectDisabled=true refuses disabled slot
+  store.switchTpl(1, { respectDisabled: true });
+  assert.equal(store.get().activeTpl, 2);
+
+  // Disabling inactive template ① keeps current active template ③
+  assert.equal(store.setTplEnabled(0, false), true);
+  assert.equal(store.get().activeTpl, 2);
+  assert.deepEqual(enabledTplIndices(store.get().settings.tpl.saved), [2]);
+  assert.equal(formatTplCycleHint(store.get().settings.tpl.saved), 'K线指标（当前仅模板③点亮，展开菜单右键可点亮其他模板）');
+
+  // Cannot disable the last remaining enabled template ③
+  assert.equal(store.setTplEnabled(2, false), false);
+  assert.equal(store.toggleTplEnabled(2), false);
+  assert.equal(store.get().settings.tpl.saved[2].enabled, true);
+  assert.ok(notices.some((m) => m.includes('至少保留')));
+
+  // Persist to localStorage & remote, reload into fresh store, then re-enable template ② and verify config intact
+  await store.flushRemoteSettings();
+  assert.equal(remoteDoc.kline_lc.tpl.saved[1].enabled, false);
+  assert.equal(remoteDoc.kline_lc.tpl.saved[1].main.boll.period, 28);
+
+  const storeReloaded = createKlineStore({ storage, remoteSync: false });
+  assert.equal(storeReloaded.get().activeTpl, 2);
+  assert.deepEqual(storeReloaded.get().settings.tpl.saved.map((s) => s.enabled), [false, false, true]);
+
+  assert.equal(storeReloaded.setTplEnabled(1, true, { activate: true }), true);
+  assert.equal(storeReloaded.get().activeTpl, 1);
+  assert.equal(storeReloaded.get().settings.tpl.saved[1].enabled, true);
+  assert.equal(storeReloaded.get().settings.main.boll.enabled, true);
+  assert.equal(storeReloaded.get().settings.main.boll.period, 28);
+  assert.equal(storeReloaded.get().settings.main.boll.multiplier, 2.4);
+  assert.equal(storeReloaded.get().settings.main.mainOrder[0], 'boll');
+  assert.equal(storeReloaded.get().settings.sub.rsi.enabled, true);
+  assert.equal(storeReloaded.get().settings.sub.tianyan, true);
+  assert.equal(storeReloaded.get().settings.sub.tianyanP.mode, 'l2');
+  assert.equal(storeReloaded.get().settings.sub.tianyanP.period, 34);
+  assert.equal(storeReloaded.get().settings.sub.paneOrder[0], 'rsi');
+  assert.equal(storeReloaded.setTplEnabled(null, false), false);
+  assert.equal(storeReloaded.setTplEnabled('', false), false);
+});
+
+test('host Tab key & store.cycleTpl: skips disabled templates and stays put when only 1 template enabled', () => {
+  const store = createKlineStore({ storage: makeStorage(), remoteSync: false });
+  store.openStock({ code: '600519.SH', name: '贵州茅台', period: 'd' });
+  const toasts = [];
+  const handler = createKlineKeyHandler({
+    store,
+    isKbdWizard: () => false,
+    chrome: {
+      openSearch: () => {}, showToast: (m, kind) => toasts.push({ m, kind }),
+      isSearchOpen: () => false, closeSearch: () => {}, isMinutePopOpen: () => false, closePopovers: () => {},
+    },
+    doc: null, win: null, embedded: true,
+    selectPeriod: (p) => store.setPeriod(p), cyclePeriod: () => {}, navStock: () => {},
+    refresh: () => {}, close: () => {}, closeDrawingPop: () => false, toggleSplitFocus: () => {},
+    overlays: { isMenuOpen: () => false, closeMenus: () => {} },
+    indPanel: { isOpen: () => false, close: () => {} },
+    drawings: { getActiveTool: () => null, setActiveTool: () => {}, hasActiveMode: () => false, clearRange: () => {}, undo: () => false, redo: () => false, deleteSelected: () => 0 },
+    compareView: { isPopoverOpen: () => false, closePopovers: () => {}, pageBy: () => {}, toggleIntraday: () => {} },
+    addons: { isPopoverOpen: () => false, closePopovers: () => {} },
+    candleChart: { resetView: () => {} },
+  });
+  const pressTab = (shiftKey = false) => {
+    const ev = { key: 'Tab', code: 'Tab', ctrlKey: false, metaKey: false, altKey: false, shiftKey, prevented: false, preventDefault() { this.prevented = true; }, stopImmediatePropagation() {} };
+    handler(ev);
+    return ev;
+  };
+
+  // By default template ③ is off -> Tab cycles ① -> ② -> ①; then light up ③ and extinguish ② -> ① -> ③ -> ①
+  assert.deepEqual(enabledTplIndices(store.get().settings.tpl.saved), [0, 1]);
+  pressTab();
+  assert.equal(store.get().activeTpl, 1);
+  pressTab();
+  assert.equal(store.get().activeTpl, 0);
+
+  assert.equal(store.setTplEnabled(2, true), true);
+  assert.equal(store.setTplEnabled(1, false), true);
+  assert.equal(store.get().activeTpl, 0);
+  assert.equal(formatTplCycleHint(store.get().settings.tpl.saved), 'K线指标与模板 (Tab/右键切①/③)');
+  assert.equal(nextEnabledTplIndex(store.get().settings.tpl.saved, 0), 2);
+  assert.equal(nextEnabledTplIndex(store.get().settings.tpl.saved, 2), 0);
+
+  assert.equal(pressTab().prevented, true);
+  assert.equal(store.get().activeTpl, 2);
+  assert.deepEqual(toasts.at(-1), { m: '已切换K线指标模板③', kind: 'ok' });
+
+  pressTab();
+  assert.equal(store.get().activeTpl, 0);
+  assert.deepEqual(toasts.at(-1), { m: '已切换K线指标模板①', kind: 'ok' });
+
+  pressTab(true);
+  assert.equal(store.get().activeTpl, 2);
+  pressTab(true);
+  assert.equal(store.get().activeTpl, 0);
+
+  // Disable template ③ too (only ① left) -> Tab stays on ① with light warn toast
+  assert.equal(store.setTplEnabled(2, false), true);
+  assert.equal(store.get().activeTpl, 0);
+  pressTab();
+  assert.equal(store.get().activeTpl, 0);
+  assert.deepEqual(toasts.at(-1), { m: '当前仅启用指标模板①', kind: 'warn' });
+
+  // Intraday single mode ignores Tab; split mode allows Tab
+  store.setTplEnabled(2, true);
+  store.setPeriod('t');
+  toasts.length = 0;
+  pressTab();
+  assert.equal(store.get().activeTpl, 0);
+  assert.equal(toasts.length, 0);
+  store.setViewMode('split');
+  pressTab();
+  assert.equal(store.get().activeTpl, 2);
 });

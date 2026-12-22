@@ -1,7 +1,7 @@
 /** K线 v2 工作台 DOM 骨架、顶栏、左侧栏、内联 HUD、键盘精灵搜股与 Toast。 */
 import { DRAW_TOOLS } from './drawings.js?v=0.9.72';
 import { DRAW_ACT_SVGS } from './drawings_ui.js?v=0.9.72';
-import { isIntradayPeriod, isStockCode, MINUTE_PERIODS } from './store.js?v=0.9.72';
+import { formatTplCycleHint, isIntradayPeriod, isStockCode, MINUTE_PERIODS, TPL_GLYPHS } from './store.js?v=0.9.72';
 import { ratioText } from './data_cache.js?v=0.9.72';
 import { clampPop, esc, fmt as fmtPx, fmtPct, lsGet, num } from './theme.js?v=0.9.72';
 
@@ -63,7 +63,7 @@ export function createHostChrome(store, dataCache, handlers) {
     + `<span class="klv2-hist-pill" data-el="histPill" hidden><span data-el="histTxt"></span><button type="button" data-act="hist-today">回今日</button></span></div><span class="klv2-hsep"></span>`
     + `<div class="klv2-hgrp"><div class="klv2-seg" role="group" aria-label="周期"><button type="button" class="klv2-seg-btn" data-period="t" title="分时 (Space · 滚轮切1-10日/放大详情 · ←→切日期)">分时</button><button type="button" class="klv2-seg-btn" data-period="d" title="日线 (D)">日线</button><button type="button" class="klv2-seg-btn" data-period="w" title="周线 (W)">周线</button><button type="button" class="klv2-seg-btn" data-act="min-btn" title="分钟线 (点击▾或右键选周期)"><span data-el="minLbl">15分</span><span class="klv2-caret" data-act="min-pop"> ▾</span></button></div>`
     + `<div class="klv2-seg" role="group" aria-label="视图模式"><button type="button" class="klv2-seg-btn" data-mode="single">单图</button><button type="button" class="klv2-seg-btn" data-mode="split" title="分屏 (S · 右键切左右/上下)">分屏</button><button type="button" class="klv2-seg-btn" data-mode="compare" title="多股并列 (G)">并列</button></div></div><span class="klv2-hsep"></span>`
-    + `<div class="klv2-hgrp"><button type="button" class="klv2-hbtn" data-act="ind" title="指标与三模板 (右键切①/②/③)">指标① ▾</button><button type="button" class="klv2-hbtn" data-act="layers" title="图层与视图">图层 ▾</button><button type="button" class="klv2-hbtn" data-act="ai-diag" title="AI 深度诊断当前标的">✨ AI</button></div><span class="klv2-hspacer"></span>`
+    + `<div class="klv2-hgrp"><button type="button" class="klv2-hbtn" data-act="ind" title="K线指标与模板 (Tab/右键切①/②/③)">指标① ▾</button><button type="button" class="klv2-hbtn" data-act="layers" title="图层与视图">图层 ▾</button><button type="button" class="klv2-hbtn" data-act="ai-diag" title="AI 深度诊断当前标的">✨ AI</button></div><span class="klv2-hspacer"></span>`
     + `<div class="klv2-hgrp"><button type="button" class="klv2-icon-btn is-star" data-act="watch" title="自选分组">☆</button><button type="button" class="klv2-icon-btn" data-act="refresh" title="强制刷新 (R)">↻</button><span class="klv2-hsep"></span><button type="button" class="klv2-icon-btn" data-act="toggle-list" title="左侧列表 (L)">☰</button><button type="button" class="klv2-icon-btn" data-act="toggle-right" title="右侧信息抽屉 (I)">◧</button><button type="button" class="klv2-icon-btn" data-act="toggle-focus" title="专注模式 (F)">⤢</button></div></header>`
     + `<div class="klv2-body" data-el="body"><aside class="klv2-draw-rail" data-el="drawRail" aria-label="画线工具栏">${drawHtml}<span class="klv2-draw-sep"></span>`
     + `<button type="button" class="klv2-draw-btn" data-draw-act="label" title="本票标签">${DRAW_ACT_SVGS.label}</button><button type="button" class="klv2-draw-btn" data-draw-act="magnet" title="OHLC 磁吸 (按住 Shift 临时磁吸)">${DRAW_ACT_SVGS.magnet}</button><button type="button" class="klv2-draw-btn" data-draw-act="pin" title="连续画线（保持当前工具）">${DRAW_ACT_SVGS.pin}</button><button type="button" class="klv2-draw-btn" data-draw-act="undo" title="撤回划线 (Ctrl+Z)" disabled>${DRAW_ACT_SVGS.undo}</button><button type="button" class="klv2-draw-btn is-on" data-draw-act="visible" title="显隐画线">${DRAW_ACT_SVGS.visible}</button><button type="button" class="klv2-draw-btn is-danger" data-draw-act="clear" title="清空本票画线">${DRAW_ACT_SVGS.clear}</button><span class="klv2-draw-spacer"></span><button type="button" class="klv2-draw-btn is-toggle" data-draw-act="collapse" title="收起/展开画线栏">${DRAW_ACT_SVGS.collapse}</button></aside>`
@@ -142,7 +142,7 @@ export function createHostChrome(store, dataCache, handlers) {
     els.intraBtn.classList.toggle('is-on', isIntra); els.dailyBtn.classList.toggle('is-on', st.period === 'd'); els.weeklyBtn.classList.toggle('is-on', st.period === 'w'); els.minBtn.classList.toggle('is-on', isMin);
     root.querySelectorAll('.klv2-seg-btn[data-mode]').forEach((b) => { const a = b.dataset.mode === st.viewMode; b.classList.toggle('is-on', a); b.setAttribute('aria-pressed', String(a)); });
     const intraOnly = isIntra && st.viewMode !== 'split';
-    els.indBtn.textContent = intraOnly ? '分时指标 ▾' : `指标${['①', '②', '③'][Math.max(0, Math.min(2, Number(st.activeTpl) || 0))]} ▾`; els.indBtn.title = intraOnly ? '分时指标设置' : 'K线指标与三模板 (右键切①/②/③)';
+    els.indBtn.textContent = intraOnly ? '分时指标 ▾' : `指标${TPL_GLYPHS[Math.max(0, Math.min(2, Number(st.activeTpl) || 0))]} ▾`; els.indBtn.title = intraOnly ? '分时指标设置' : formatTplCycleHint(st.settings?.tpl?.saved);
     els.layersBtn.classList.toggle('has-dot', !!h.hasActiveLayers?.());
     const kp = (c) => (lsGet('v2.kline.kbdWizard') === '1' ? `Alt+${c}` : c);
     els.dailyBtn.title = `日线 (${kp('D')})`; els.weeklyBtn.title = `周线 (${kp('W')})`; if (els.splitBtn) els.splitBtn.title = `分屏 (${kp('S')} · 右键切左右/上下)`; if (els.compareBtn) els.compareBtn.title = `多股并列 (${kp('G')})`;

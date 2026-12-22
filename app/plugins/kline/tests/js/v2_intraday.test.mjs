@@ -20,7 +20,7 @@ import {
 import { calcIntradayKDJ, isNeedleSignal } from '../../frontend/v2/indicators_calc.js?v=0.9.72';
 import { createCandleChart } from '../../frontend/v2/chart_candle.js?v=0.9.72';
 import { createIndPanel } from '../../frontend/v2/ind_panel.js?v=0.9.72';
-import { describeIntradayEmpty } from '../../frontend/v2/host_chrome.js?v=0.9.72';
+import { createHostChrome, describeIntradayEmpty } from '../../frontend/v2/host_chrome.js?v=0.9.72';
 import { createKlineStore } from '../../frontend/v2/store.js?v=0.9.72';
 import { buildCandleHudIndicators, buildSubLegendRows, reconcileAmvMa, reconcileYellowWhite } from '../../frontend/v2/sub_legend.js?v=0.9.72';
 import {
@@ -1310,4 +1310,133 @@ test('createAmountBarsPrimitive: glass/vol rounded hollow bull & dual-color fake
   assert.ok(cvClassic.ops.some((o) => o.op === 'fillRect' && o.style === pal.amtRed), 'classic fakeBear keeps top-block fillRect');
   assert.equal(cvClassic.stackDepth(), 0);
   assert.equal(cvClassic.finalAlpha(), 1);
+});
+
+test('createIndPanel & createHostChrome: indicator template disable/restore UI, zero nested buttons, right-click toggle & topbar sync', () => {
+  const assertNoNestedButton = (html) => {
+    let depth = 0;
+    const re = /<\/?button\b[^>]*>/gi;
+    for (const m of html.matchAll(re)) {
+      if (m[0].startsWith('</')) depth = Math.max(0, depth - 1);
+      else { assert.equal(depth, 0, `Nested <button> forbidden in HTML: ${m[0]}`); depth += 1; }
+    }
+    assert.equal(depth, 0, 'Unclosed <button> tag in popover HTML');
+  };
+  const prevDoc = globalThis.document;
+  const pop = {
+    id: 'klv2-popover', className: 'klv2-pop', hidden: true, dataset: {}, style: {}, innerHTML: '',
+    querySelectorAll: () => [], getBoundingClientRect: () => ({ width: 320, height: 260 }),
+  };
+  globalThis.document = {
+    getElementById: (id) => (id === 'klv2-popover' ? pop : null),
+    createElement: () => pop,
+    body: { appendChild() {} },
+    addEventListener() {}, removeEventListener() {},
+  };
+  try {
+    const st = createKlineStore({ storage: { getItem: () => null, setItem: () => {} }, remoteSync: false });
+    const panel = createIndPanel(st);
+    panel.openIndicators(null);
+    assertNoNestedButton(pop.innerHTML);
+    // Clean minimal popover: only the 3 template buttons in header (no extra tpl-bar), 3rd off/gray by default
+    assert.equal(pop.innerHTML.includes('klv2-tpl-bar'), false, 'must not render extra rotation bar');
+    assert.ok(pop.innerHTML.includes('模板①') && pop.innerHTML.includes('模板②') && pop.innerHTML.includes('模板③'));
+    assert.equal(st.get().settings.tpl.saved[2].enabled, false);
+    assert.ok(pop.innerHTML.includes('data-v="2" data-tpl-enabled="0"'));
+
+    // Left-clicking extinguished/gray 模板③ does NOT switch to it; left-clicking active 模板① does NOT accidentally disable it
+    pop.onclick({ stopPropagation() {}, target: { closest: () => ({ dataset: { act: 'tpl', v: '2' }, disabled: false }) } });
+    assert.equal(st.get().activeTpl, 0);
+    assert.equal(st.get().settings.tpl.saved[2].enabled, false);
+    pop.onclick({ stopPropagation() {}, target: { closest: () => ({ dataset: { act: 'tpl', v: '0' }, disabled: false }) } });
+    assert.equal(st.get().settings.tpl.saved[0].enabled, true);
+
+    // Right-click 模板③ lights it up in-place; then left-click 模板② to customize BOLL & RSI
+    let ctxPrevented = false;
+    pop.oncontextmenu({
+      preventDefault() { ctxPrevented = true; }, stopPropagation() {},
+      target: { closest: () => ({ dataset: { act: 'tpl', v: '2' } }) },
+    });
+    assert.equal(ctxPrevented, true);
+    assert.equal(st.get().settings.tpl.saved[2].enabled, true);
+    assert.equal(st.get().activeTpl, 0);
+
+    pop.onclick({ stopPropagation() {}, target: { closest: () => ({ dataset: { act: 'tpl', v: '1' }, disabled: false }) } });
+    assert.equal(st.get().activeTpl, 1);
+    pop.onchange({ target: { dataset: { act: 'm_on', k: 'boll' }, checked: true } });
+    pop.onchange({ target: { dataset: { act: 's_on', k: 'rsi' }, checked: true } });
+    assert.equal(st.get().settings.main.boll.enabled, true);
+    assert.equal(st.get().settings.sub.rsi.enabled, true);
+
+    // Right-click active 模板② extinguishes it (turns gray) and auto-advances focus to lit 模板③
+    pop.oncontextmenu({ preventDefault() {}, stopPropagation() {}, target: { closest: () => ({ dataset: { act: 'tpl', v: '1' } }) } });
+    assert.equal(st.get().activeTpl, 2, 'extinguishing active template ② auto-switches to ③');
+    assert.equal(st.get().settings.tpl.saved[1].enabled, false);
+    assertNoNestedButton(pop.innerHTML);
+    assert.ok(pop.innerHTML.includes('模板①') && pop.innerHTML.includes('模板②') && pop.innerHTML.includes('模板③'));
+    assert.ok(pop.innerHTML.includes('is-tpl-off'));
+
+    // Right-click capsule 模板① extinguishes template ① while keeping ③ active
+    pop.oncontextmenu({ preventDefault() {}, stopPropagation() {}, target: { closest: () => ({ dataset: { act: 'tpl', v: '0' } }) } });
+    assert.equal(st.get().activeTpl, 2);
+    assert.equal(st.get().settings.tpl.saved[0].enabled, false);
+
+    // Attempt to extinguish last remaining lit template ③ via right-click is blocked
+    pop.oncontextmenu({ preventDefault() {}, stopPropagation() {}, target: { closest: () => ({ dataset: { act: 'tpl', v: '2' } }) } });
+    assert.equal(st.get().settings.tpl.saved[2].enabled, true);
+
+    // Right-click 模板② lights it back up, then left-click 模板② switches to it with BOLL & RSI intact
+    pop.oncontextmenu({ preventDefault() {}, stopPropagation() {}, target: { closest: () => ({ dataset: { act: 'tpl', v: '1' } }) } });
+    assert.equal(st.get().settings.tpl.saved[1].enabled, true);
+    pop.onclick({ stopPropagation() {}, target: { closest: () => ({ dataset: { act: 'tpl', v: '1' }, disabled: false }) } });
+    assert.equal(st.get().activeTpl, 1);
+    assert.equal(st.get().settings.main.boll.enabled, true);
+    assert.equal(st.get().settings.sub.rsi.enabled, true);
+    panel.destroy();
+  } finally {
+    if (prevDoc === undefined) delete globalThis.document;
+    else globalThis.document = prevDoc;
+  }
+
+  // HostChrome topbar dynamic title & right-click cycle
+  const mkEl = () => {
+    const cls = new Set(), listeners = {};
+    return {
+      hidden: false, disabled: false, textContent: '', title: '', innerHTML: '', dataset: {}, style: { setProperty() {} },
+      parentNode: null, appendChild(c) { c.parentNode = this; return c; }, removeChild(c) { c.parentNode = null; },
+      setAttribute() {}, querySelector: () => null, querySelectorAll: () => [],
+      addEventListener(ev, fn) { listeners[ev] = fn; }, removeEventListener(ev) { delete listeners[ev]; },
+      emit(ev, payload) { listeners[ev]?.(payload); },
+      classList: { add: (...xs) => xs.forEach((x) => cls.add(x)), remove: (...xs) => xs.forEach((x) => cls.delete(x)), toggle: (x, f) => { const on = f !== undefined ? !!f : !cls.has(x); if (on) cls.add(x); else cls.delete(x); return on; }, contains: (x) => cls.has(x) },
+    };
+  };
+  const elMap = new Proxy({}, { get: (t, k) => (t[k] || (t[k] = mkEl())) });
+  const dataEls = ['prog', 'nameEl', 'codeEl', 'metaBadge', 'priceEl', 'chgEl', 'histPill', 'histTxt', 'minLbl', 'body', 'drawRail', 'listDrawer', 'listCnt', 'listBody', 'stage', 'candleHud', 'candleHudLine1', 'candleHudLine2', 'candleHudScore', 'candleBoards', 'resizer', 'splitRight', 'splitInfo', 'vResizer', 'splitIntraHd', 'splitIntraTitle', 'intraHud', 'intraHudLine1', 'intraBoards', 'intraHudScore', 'footNote', 'notice', 'rightDrawer', 'customDrawerBody'].map((k) => { const e = elMap[k]; e.dataset.el = k; return e; });
+  const rootEl = Object.assign(mkEl(), {
+    querySelector: (s) => elMap[s],
+    querySelectorAll: (s) => (s === '[data-el]' ? dataEls : []),
+  });
+  const stubDoc = { body: mkEl(), defaultView: null, createElement: () => rootEl, getElementById: () => null, addEventListener() {}, removeEventListener() {} };
+  const st2 = createKlineStore({ storage: { getItem: () => null, setItem: () => {} }, remoteSync: false });
+  st2.openStock({ code: '600519.SH', name: '贵州茅台', period: 'd' });
+  const chrome = createHostChrome(st2, null, {
+    doc: stubDoc, embedded: true,
+    onSwitchTpl: () => { st2.cycleTpl(); chrome.syncAll(); },
+  });
+  chrome.syncAll();
+  const indBtn = elMap['[data-act="ind"]'];
+  assert.equal(indBtn.textContent, '指标① ▾');
+  assert.equal(indBtn.title, 'K线指标与模板 (Tab/右键切①/②)');
+  st2.setTplEnabled(2, true);
+  st2.setTplEnabled(1, false);
+  chrome.syncAll();
+  assert.equal(indBtn.title, 'K线指标与模板 (Tab/右键切①/③)');
+  // Right-click on topbar indBtn skips disabled template ② -> jumps ① -> ③
+  elMap['.klv2-head'].emit('contextmenu', { preventDefault() {}, target: { closest: (sel) => (sel === '[data-act="ind"]' ? indBtn : null) } });
+  assert.equal(st2.get().activeTpl, 2);
+  assert.equal(indBtn.textContent, '指标③ ▾');
+  st2.setTplEnabled(0, false);
+  chrome.syncAll();
+  assert.equal(indBtn.title, 'K线指标（当前仅模板③点亮，展开菜单右键可点亮其他模板）');
+  chrome.destroy();
 });

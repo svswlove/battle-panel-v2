@@ -1,4 +1,4 @@
-/** K线 v2 单一状态源、持久化兼容层与代码分类器。 */
+/** K线 v2 单一状态源、三套指标模板启停/轮切契约、持久化兼容层与代码分类器。 */
 export const LS_KEYS = Object.freeze({
   settings: 'kline_lc_settings_v1', visibleBars: 'kline_visible_bars_v1', marks: 'ko_marks', labels: 'klm_labels_v1',
   listOpen: 'v2.kline.listOpen', rightOpen: 'v2.kline.rightOpen', rightTab: 'v2.kline.rightTab', drawRail: 'v2.kline.drawRail',
@@ -13,7 +13,26 @@ export const VIEW_MODES = Object.freeze(['single', 'split', 'compare']);
 export const MAIN_KEYS = Object.freeze(['defaultTrend', 'ma', 'ma2', 'boll', 'supertrend', 'chanlun']);
 export const SUB_KEYS = Object.freeze(['amount', 'amv', 'kdj', 'brick', 'macd', 'rsi', 'tianyan']);
 export const INTRA_SUB_KEYS = Object.freeze(['vol', 'macd', 'kdj']);
-export const TPL_COUNT = 3;
+export const TPL_COUNT = 3, TPL_GLYPHS = Object.freeze(['①', '②', '③']);
+const toTplIdx = (v) => ((v === null || v === '' || typeof v === 'boolean') ? -1 : (Number.isInteger(Number(v)) && Number(v) >= 0 && Number(v) < TPL_COUNT ? Number(v) : -1));
+export const defaultTplEnabled = (idx) => idx !== 2;
+export const isTplEnabled = (slot, idx = 0) => (typeof slot?.enabled === 'boolean' ? slot.enabled : defaultTplEnabled(idx));
+export function enabledTplIndices(saved) {
+  const arr = Array.isArray(saved) ? saved : [], out = [];
+  for (let i = 0; i < TPL_COUNT; i += 1) if (isTplEnabled(arr[i], i)) out.push(i);
+  return out.length ? out : [0];
+}
+export function nextEnabledTplIndex(saved, curIdx, step = 1) {
+  const on = enabledTplIndices(saved); if (on.length <= 1) return on[0];
+  const cur = Number.isInteger(Number(curIdx)) ? Number(curIdx) : on[0], pos = on.indexOf(cur);
+  if (pos >= 0) return on[(pos + (step < 0 ? -1 : 1) + on.length) % on.length];
+  for (let k = 1; k <= TPL_COUNT; k += 1) { const c = (cur + (step < 0 ? -k : k) + TPL_COUNT * 2) % TPL_COUNT; if (on.includes(c)) return c; }
+  return on[0];
+}
+export function formatTplCycleHint(saved) {
+  const on = enabledTplIndices(saved);
+  return on.length <= 1 ? `K线指标（当前仅模板${TPL_GLYPHS[on[0]]}点亮，展开菜单右键可点亮其他模板）` : `K线指标与模板 (Tab/右键切${on.map((i) => TPL_GLYPHS[i]).join('/')})`;
+}
 const PANE_RATIO_KEYS = ['d', 'w', 't', 'm'], PERIOD_ALIAS = { intraday: 't', daily: 'd', weekly: 'w' };
 const normCode = (c) => String(c ?? '').trim().toUpperCase(), clone = (x) => JSON.parse(JSON.stringify(x));
 const GLOBAL_EX = new Set(['A_IXIC', 'A_SPX', 'A_DJI', 'A_NDX', 'NK0Y', 'C_NQJP', 'D_NQKR', 'A_SOX', 'A_HXC', 'CNY0', 'HSI', 'HZ5017', 'B_DAX']);
@@ -54,7 +73,7 @@ export const createDefaultSub = () => ({
   amvC: { amv: 'var(--up)', ma: 'var(--warn)', white: '' }, paneOrder: ['amount', 'macd', 'kdj', 'tianyan', 'amv', 'brick', 'rsi'],
 });
 export function createDefaultSettings() {
-  const saved = Array.from({ length: TPL_COUNT }, () => ({ main: createDefaultMain(), sub: createDefaultSub() }));
+  const saved = Array.from({ length: TPL_COUNT }, (_, i) => ({ enabled: defaultTplEnabled(i), main: createDefaultMain(), sub: createDefaultSub() }));
   return {
     ts: 0, tpl: { active: 0, saved }, main: saved[0].main, sub: saved[0].sub,
     tools: { chips: false, intradayChips: false, chipDecay: 1, chipBasis: 'free', chipDist: 'hybrid', adjust: true, paneRatios: { d: [], w: [], t: [], m: [] }, bs: true, cost: false, tpsl: false, tpslOp: 0.35, dn: false, dna: false, tianyanFloor: false, infoDensity: 'standard', canvasBg: 'horz', chartStyle: 'glass', intradaySub: ['vol'], intradaySubOrder: ['vol', 'macd', 'kdj'], splitDateLock: false },
@@ -82,7 +101,7 @@ export function mergeSettingsInto(target, raw) {
   if (raw.main) deepAssign(target.tpl.saved[0].main, raw.main);
   if (raw.sub) deepAssign(target.tpl.saved[0].sub, raw.sub);
   if (Array.isArray(raw.tpl?.saved)) {
-    raw.tpl.saved.slice(0, TPL_COUNT).forEach((s, i) => { if (!s || !target.tpl.saved[i]) return; if (s.main) deepAssign(target.tpl.saved[i].main, s.main); if (s.sub) deepAssign(target.tpl.saved[i].sub, s.sub); });
+    raw.tpl.saved.slice(0, TPL_COUNT).forEach((s, i) => { if (!s || !target.tpl.saved[i]) return; if (typeof s.enabled === 'boolean') target.tpl.saved[i].enabled = s.enabled; if (s.main) deepAssign(target.tpl.saved[i].main, s.main); if (s.sub) deepAssign(target.tpl.saved[i].sub, s.sub); });
     if (Number.isInteger(raw.tpl.active) && target.tpl.saved[raw.tpl.active]) target.tpl.active = raw.tpl.active;
   }
   const t = target.tools; if (raw.tools && typeof raw.tools === 'object') deepAssign(t, raw.tools);
@@ -95,16 +114,19 @@ export function mergeSettingsInto(target, raw) {
   if (!['hybrid', 'triangle', 'uniform'].includes(t.chipDist)) t.chipDist = 'hybrid';
   const cd = Number(t.chipDecay); t.chipDecay = (Number.isFinite(cd) && cd >= 0.5 && cd <= 2) ? cd : 1;
   const tplDef = createDefaultMain();
-  target.tpl.saved.forEach((slot) => {
+  target.tpl.saved.forEach((slot, i) => {
+    slot.enabled = isTplEnabled(slot, i);
     slot.main.mainOrder = reconcileOrder(slot.main.mainOrder, MAIN_KEYS);
     MAIN_KEYS.forEach((k) => {
       if (!slot.main[k] || typeof slot.main[k] !== 'object') slot.main[k] = clone(tplDef[k]);
       else Object.keys(tplDef[k]).forEach((f) => { if (slot.main[k][f] === undefined) slot.main[k][f] = clone(tplDef[k][f]); });
     });
     slot.sub.paneOrder = reconcileOrder(slot.sub.paneOrder, SUB_KEYS); slot.sub.mf = false;
-    const tm = String(slot.sub.tianyanP?.mode || '').toLowerCase();
-    slot.sub.tianyanP = { mode: (tm === 'l2' || tm === 'kline') ? tm : 'auto', window: 60, period: 26 };
+    const tm = String(slot.sub.tianyanP?.mode || '').toLowerCase(), tw = Number(slot.sub.tianyanP?.window), tp = Number(slot.sub.tianyanP?.period);
+    slot.sub.tianyanP = { mode: (tm === 'l2' || tm === 'kline') ? tm : 'auto', window: tw > 0 ? tw : 60, period: tp > 0 ? tp : 26 };
   });
+  if (!target.tpl.saved.some((s) => s.enabled)) target.tpl.saved[0].enabled = true;
+  if (!Number.isInteger(target.tpl.active) || !target.tpl.saved[target.tpl.active]?.enabled) { const firstOn = target.tpl.saved.findIndex((s) => s.enabled); target.tpl.active = firstOn >= 0 ? firstOn : 0; }
   const active = target.tpl.saved[target.tpl.active] || target.tpl.saved[0];
   target.main = active.main; target.sub = active.sub;
   if (Number(raw.ts) > 0) target.ts = Number(raw.ts);
@@ -206,7 +228,11 @@ export function createKlineStore(opts) {
       const res = await f('/api/kline-indicator-settings'); if (!res?.ok) return null;
       const doc = await res.json(); if (!doc || typeof doc !== 'object') return null;
       if (doc.kline_lc && typeof doc.kline_lc === 'object' && (Number(doc.kline_lc.ts) || 0) >= (Number(state.settings.ts) || 0)) {
-        mergeSettingsInto(state.settings, doc.kline_lc); state.activeTpl = state.settings.tpl.active; lsSet(writeStorage, LS_KEYS.settings, JSON.stringify(doc.kline_lc)); emit('settings', state.settings);
+        const incoming = clone(doc.kline_lc);
+        if (Array.isArray(incoming.tpl?.saved)) incoming.tpl.saved.slice(0, TPL_COUNT).forEach((s, i) => { if (s && typeof s === 'object' && typeof s.enabled !== 'boolean') s.enabled = defaultTplEnabled(i); });
+        mergeSettingsInto(state.settings, incoming); state.activeTpl = state.settings.tpl.active;
+        lsSet(writeStorage, LS_KEYS.settings, JSON.stringify({ ...doc.kline_lc, tpl: clone(state.settings.tpl), tools: clone(state.settings.tools) }));
+        emit('settings', state.settings); emit('activeTpl', state.activeTpl);
       }
       if (remoteSync && doc.annotations?.labels && typeof doc.annotations.labels === 'object') {
         const curMap = readJson(storage, LS_KEYS.labels) || {};
@@ -228,6 +254,31 @@ export function createKlineStore(opts) {
     if (Object.keys(mkP).length) { const next = { ...state.marks, ...mkP }; lsSet(writeStorage, LS_KEYS.marks, JSON.stringify(next)); set({ marks: next }); }
     if (Object.keys(tP).length) applySettings({ tools: tP });
   }
+  function switchTpl(idx, tplOpts) {
+    const n = toTplIdx(idx); if (n < 0) return state.settings;
+    const saved = clone(state.settings.tpl.saved);
+    if (!isTplEnabled(saved[n], n)) { if (tplOpts?.respectDisabled) return state.settings; saved[n].enabled = true; }
+    return applySettings({ tpl: { active: n, saved } }, tplOpts);
+  }
+  function setTplEnabled(idx, enabled, tplOpts) {
+    const n = toTplIdx(idx); if (n < 0) return false;
+    const on = !!enabled, saved = clone(state.settings.tpl.saved);
+    if (on) {
+      const wasOn = isTplEnabled(saved[n], n), nextAct = tplOpts?.activate ? n : state.settings.tpl.active;
+      saved[n].enabled = true; if (!wasOn || nextAct !== state.settings.tpl.active) applySettings({ tpl: { active: nextAct, saved } }, tplOpts);
+      return true;
+    }
+    if (!isTplEnabled(saved[n], n)) return true;
+    if (enabledTplIndices(saved).length <= 1) { if (tplOpts?.notify !== false) emit('notice', '至少保留 1 套启用模板'); return false; }
+    saved[n].enabled = false; const cur = state.settings.tpl.active, nextAct = cur === n ? nextEnabledTplIndex(saved, n, 1) : cur;
+    applySettings({ tpl: { active: nextAct, saved } }, tplOpts); return true;
+  }
+  const toggleTplEnabled = (idx, tplOpts) => { const n = toTplIdx(idx); if (n < 0) return false; const curOn = isTplEnabled(state.settings.tpl.saved[n], n); return setTplEnabled(n, !curOn, curOn ? tplOpts : { ...tplOpts, activate: !!tplOpts?.activateOnEnable }); };
+  function cycleTpl(step = 1) {
+    const saved = state.settings.tpl.saved, on = enabledTplIndices(saved), cur = state.activeTpl, next = nextEnabledTplIndex(saved, cur, step);
+    if (on.length <= 1 || next === cur) return { changed: false, active: cur, glyph: TPL_GLYPHS[cur] || '①', enabled: on };
+    applySettings({ tpl: { active: next, saved } }); return { changed: true, active: next, glyph: TPL_GLYPHS[next] || '①', enabled: on };
+  }
   const toggleFlag = (field, lsKey) => (force) => { const n = typeof force === 'boolean' ? force : !state[field]; if (lsKey) lsSet(writeStorage, lsKey, n ? '1' : '0'); set({ [field]: n }); return n; };
   return {
     get, set, on, subscribe: on, emit, switchStock, setPeriod, toggleRightDrawer, applySettings, loadRemoteSettings, setAuxLines,
@@ -239,7 +290,7 @@ export function createKlineStore(opts) {
     toggleLeftList: toggleFlag('leftListOpen', LS_KEYS.listOpen), toggleDrawRail: toggleFlag('drawRailOpen', LS_KEYS.drawRail), toggleFocus: toggleFlag('focusMode', null),
     setRightDrawerTab: (tab, tabOpts) => { if (!DRAWER_TABS.includes(tab)) return false; const p = { rightDrawerTab: tab }; if (tabOpts?.persist !== false) { p.rightKlineTab = tab; lsSet(writeStorage, LS_KEYS.rightTab, tab); } set(p); return true; },
     setVolDiff: (onFlag, base) => { const p = {}; if (typeof onFlag === 'boolean') { p.volDiffOn = onFlag; lsSet(writeStorage, LS_KEYS.volDiff, onFlag ? '1' : '0'); } if (base === 'prev' || base === 'ma5') { p.volDiffBase = base; lsSet(writeStorage, LS_KEYS.volDiffBase, base); } set(p); return { on: state.volDiffOn, base: state.volDiffBase }; },
-    switchTpl: (idx) => { const n = Number(idx); return (Number.isInteger(n) && n >= 0 && n < TPL_COUNT) ? applySettings({ tpl: { active: n, saved: state.settings.tpl.saved } }) : state.settings; },
+    switchTpl, setTplEnabled, toggleTplEnabled, cycleTpl,
     setVisibleBars: (n) => { const v = Math.max(5, Math.min(2000, Math.round(Number(n) || 60))); lsSet(writeStorage, LS_KEYS.visibleBars, String(v)); set({ visibleBars: v }); return v; },
     setMarks: (patch) => { const next = { ...state.marks }; ['bs', 'cost', 'order', 'cond'].forEach((k) => { if (patch && k in patch) next[k] = !!patch[k]; }); lsSet(writeStorage, LS_KEYS.marks, JSON.stringify(next)); set({ marks: next }); return next; },
     flushRemoteSettings: (fetchFn) => { if (!remoteSync) return Promise.resolve(false); if (saveTimer) { clearTimeout(saveTimer); saveTimer = null; } const ann = pendingAnn; pendingAnn = null; return pushRemote(snapSettings(), ann, fetchFn); },
