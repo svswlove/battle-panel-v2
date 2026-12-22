@@ -124,8 +124,8 @@ def _live_base(ctx: Any, eod_date: Any, with_indices: bool = False) -> Tuple[Opt
         use_live, phase = should_overlay(ctx, eod_date)
         if not use_live: return None, phase
         sim_d8 = None
-    snap = get_live_snapshot(ctx, include_etf=False, allow_fetch=True, wait_s=1.0)
-    idx_q = live_indices_safe(ctx, allow_fetch=True, wait_s=1.0) if with_indices else {}
+    snap = get_live_snapshot(ctx, include_etf=False, allow_fetch=True, wait_s=3.5)
+    idx_q = live_indices_safe(ctx, allow_fetch=True, wait_s=1.5) if with_indices else {}
     quotes = snap.get("quotes") if isinstance(snap.get("quotes"), dict) else {}
     snap_d8 = _snap_date8(snap, idx_q) or sim_d8
     if in_replay and snap_d8 and _is_live_date_fresh(snap_d8, eod_d8, ctx):

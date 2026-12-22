@@ -46,19 +46,57 @@ def _overlay_stocks(obj: Dict[str, Any], keys: Iterable[str], q_idx: Dict[str, A
                 x["pct"], hit = round(spct, 2), True
     return hit
 
+def _build_replay_fallback_mainline(ctx: Any, level: Optional[str] = None) -> List[Dict[str, Any]]:
+    lv_q = lv if (lv := str(level or "L2").strip().upper()) in ("L1", "L2", "L3", "CONCEPT") else "L2"
+    rows: List[Dict[str, Any]] = []
+    ds = ""
+    with contextlib.suppress(Exception), _store._db_conn(ctx, _store.AMV_DB) as conn:
+        ds, _ = _store._resolve_date_latest(conn, None)
+        if not ds:
+            return []
+        meta = _store._meta_map(conn, lv_q)
+        raw = [r for r in _store._fetch(conn, "SELECT code, name, amv, share, rank FROM sector_daily WHERE date=? AND level=? ORDER BY rank", (ds, lv_q)) if not (m := meta.get(r["code"], {})).get("exclude") and not m.get("is_unmap")]
+        board_pct, _, live_meta = _live_pct.get_board_live_pct(ctx, ds, extra_codes=[r["code"] for r in raw])
+        q_idx = (live_meta.get("quote_index") or {}) if isinstance(live_meta, dict) else {}
+        scored = []
+        for r in raw:
+            pct = board_pct.get(r["code"])
+            rk = int(r.get("rank") or 999)
+            score = round(max(40.0, 95.0 - min(45.0, (rk - 1) * 1.5) + (float(pct) * 2.5 if pct is not None else 0.0)), 1)
+            scored.append((pct if pct is not None else -999.0, -rk, score, r, pct))
+        scored.sort(key=lambda x: (-x[0], x[1]))
+        for idx, (_, _, sc, r, pct) in enumerate(scored[:12]):
+            tops = _store._top_of_sector(conn, ds, r["code"], 5) if lv_q == "L2" else []
+            leaders = []
+            for t in tops:
+                c6 = str(t.get("code") or "").split(".")[0]
+                spct = _live_pct.quote_pct(lookup_quote(q_idx, c6)) if q_idx else None
+                leaders.append({"code6": c6, "code": t.get("code"), "name": t.get("name"), "rank": t.get("rank"), "contrib": t.get("contrib"), **({"pct": round(spct, 2)} if spct is not None else {})})
+            grade = "S" if idx == 0 and (pct or 0) >= 1.5 else ("A" if idx < 3 else "B")
+            rows.append({
+                "code": r["code"], "name": r["name"], "level": lv_q, "grade": grade,
+                "state": "REPLAY_LIVE" if pct is not None else "REPLAY_HIST",
+                "lifecycle_cn": "回放盘中领涨" if pct is not None else "回放历史前排",
+                "mainline_score": sc, "pct": pct, "leaders": leaders, "core_mids": [],
+            })
+    return rows
+
 def build_mainline(ctx: Any, level: Optional[str] = None, ver: Optional[str] = None) -> Dict[str, Any]:
     doc, active_ver = _load_doc(ctx, ver=ver)
     if not doc or not isinstance(doc.get("meta"), dict):
         in_replay = _store._is_sim_replay(ctx)
+        fb_sectors = _build_replay_fallback_mainline(ctx, level=level) if in_replay else []
+        sim_d8 = _live_pct.fmt_date_dash(_store._sim_now(ctx).strftime("%Y%m%d")) if in_replay else ""
         res: Dict[str, Any] = {
-            "available": False, "version": active_ver, "v3_engine_version": "",
-            "reason": ("回放态已封存现态 0AMV 主线（防未来函数剧透；无历史归档时自动降级）" if in_replay
-                       else "0AMV 主线产物尚未生成（请运行 python tools/mainline_v3.py 或 python tools/daily_update.py；无 numpy/pandas 环境可用 tools/mainline_engine.py）"),
-            "asof": "", "amv_regime": {}, "mkt_state3": "", "counts": {}, "by_level_counts": {}, "lifecycle_counts": {},
-            "macro_theme_count": 0, "parasite_blocked_concepts": 0, "macro_themes": [], "sectors": [], "by_code": {},
+            "available": bool(fb_sectors), "version": "replay_synth" if fb_sectors else active_ver, "v3_engine_version": "",
+            "reason": ("回放态已按当前回放时刻实时合成板块主线与贡献龙头（零未来函数泄露）" if fb_sectors
+                       else ("回放态已封存现态 0AMV 主线（防未来函数剧透；无历史归档时自动降级）" if in_replay
+                             else "0AMV 主线产物尚未生成（请运行 python tools/mainline_v3.py 或 python tools/daily_update.py；无 numpy/pandas 环境可用 tools/mainline_engine.py）")),
+            "asof": sim_d8 or "", "amv_regime": {}, "mkt_state3": "", "counts": {}, "by_level_counts": {}, "lifecycle_counts": {},
+            "macro_theme_count": 0, "parasite_blocked_concepts": 0, "macro_themes": [], "sectors": fb_sectors, "by_code": {s["code"]: s for s in fb_sectors},
             "concept_clusters": [], "concept_to_cluster": {},
         }
-        return {**res, "sim_sealed": True} if in_replay else res
+        return {**res, "sim_sealed": not bool(fb_sectors), "replay_synthesized": bool(fb_sectors)} if in_replay else res
 
     meta = doc.get("meta") or {}
     lv = lv if (lv := str(level or "ALL").strip().upper()) in ("L2", "L3", "CONCEPT", "ALL") else "ALL"
