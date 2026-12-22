@@ -461,7 +461,7 @@ class ArenaService:
         )
         return _replay_ops.mask_tool_output_if_blind(self.storage, seat, camp, res)
 
-    def compare_stocks(self, token: str, *, ts_codes: list[str], replay_uid: str | None = None, thought: str = "") -> dict[str, Any]:
+    def compare_stocks(self, token: str, *, ts_codes: list[str], compact: bool = False, sections: list[str] | None = None, replay_uid: str | None = None, thought: str = "") -> dict[str, Any]:
         seat = self.auth.authenticate(token)
         if not isinstance(ts_codes, list) or not (2 <= len(ts_codes) <= 8):
             raise ArenaValidationError("compare_stocks 需要传入 2~8 只证券代码 ts_codes")
@@ -474,7 +474,7 @@ class ArenaService:
             raise ArenaValidationError(f"compare_stocks 含非法证券代码: {ts_codes!r}")
         items, all_sections = [], set()
         for code in norm_codes:
-            brief = self.panel.get_stock_brief(code, daily_limit=20, include_news=False, style_profile=seat["style_profile"], sim_session=sim_session)
+            brief = self.panel.get_stock_brief(code, daily_limit=20, include_news=False, compact=compact, sections=sections, style_profile=seat["style_profile"], sim_session=sim_session)
             all_sections.update(brief.get("sections_viewed") or [])
             items.append({
                 "ts_code": code, "latest": brief["latest"],

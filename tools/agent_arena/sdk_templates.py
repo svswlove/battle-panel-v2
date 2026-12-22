@@ -477,7 +477,7 @@ def get_arena_manual_op(
     http_base = f"http://127.0.0.1:{int(mcp_port)}"
     aid = str(seat.get("agent_id") or "")
     bundle = build_bootstrap_bundle(seat, http_base=http_base, raw_token="")
-    rec_dir = bundle["recommended_skill_dir"]
+    rec_dir = str(seat.get("skill_dir") or "").strip() or bundle["recommended_skill_dir"]
     files: list[dict[str, str]] = []
 
     sections: dict[str, str] = {

@@ -195,12 +195,15 @@ def get_backtest_bars_op(
             series_by_code[out_key] = normalize_time_series(pit_pts, time_keys=("date", "t", "time"), limit=lim)
 
     tracer.record(seat["agent_id"], seat["session_epoch"], tool="get_backtest_bars", ts_codes=norm_codes, sections=["bars", "backtest"])
+    actual_dates = [_norm_d8((s.get("latest") or {}).get("date") or (s.get("latest") or {}).get("trade_date") or (s.get("latest") or {}).get("time_label") or s.get("date")) for s in series_by_code.values() if isinstance(s, dict)]
+    actual_end_d8 = max((d for d in actual_dates if len(d) == 8 and d.isdigit()), default="")
     out = {
         "ok": True,
         "mode": mode,
         "period": per,
         "adjust": adj,
-        "effective_end_date": eff_end_d8,
+        "requested_end_date": req_d8 or eff_end_d8,
+        "effective_end_date": actual_end_d8 or eff_end_d8,
         "clamped_by_replay": clamped_by_replay,
         "pit_guarantee": f"所有返回 K 线严格满足 trade_date <= {eff_end_d8}，按旧→新升序排列，零未来数据泄露。",
         "count": len(norm_codes),

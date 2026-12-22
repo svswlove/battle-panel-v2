@@ -153,6 +153,7 @@ def wait_until_market_time_op(
     if waited > 0 and now1 <= now0:
         now1 = now0 + _dt.timedelta(seconds=waited)
     rem1 = max(0.0, round((target_dt - now1).total_seconds(), 2))
+    already_passed = rem0 < 0
     reached = rem1 <= 0.05
 
     if clean_th := _pacing.clean_thought(thought):
@@ -163,6 +164,8 @@ def wait_until_market_time_op(
         )
 
     out: dict[str, Any] = {
+        "already_passed": already_passed,
+        **({"guidance": f"目标时刻 {norm_target} 已过（当前 {now0.strftime('%H:%M:%S')}），无需等待。"} if already_passed else {}),
         "ok": True, "mode": "live_paper", "target_time": norm_target,
         "now_time": now1.strftime("%H:%M:%S"), "reached": reached,
         "waited_sec": waited, "remaining_sec": 0.0 if reached else rem1,
@@ -196,5 +199,6 @@ def wait_until_market_time_op(
             continue
     if quotes:
         out["watch_quotes"] = quotes
-    out["guidance"] = f"已到达 {norm_target}！请结合最新竞价/盘面快照做最后一次短思考并拍板。"
+    if not already_passed:
+        out["guidance"] = f"已到达 {norm_target}！请结合最新竞价/盘面快照做最后一次短思考并拍板。"
     return out

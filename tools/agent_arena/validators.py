@@ -238,6 +238,11 @@ def validate_place_order(
                         error_code="SLIPPAGE_EXCEEDED",
                     )
 
+    if eff_otype == "limit" and eff_price is not None:
+        if lim_up is not None and eff_price > lim_up + 1e-6:
+            raise ArenaValidationError(f"PRICE_OUT_OF_LIMIT: 限价 {eff_price} 超过涨停价 {lim_up}。", error_code="PRICE_OUT_OF_LIMIT", details={"price": eff_price, "limit_up": lim_up, "limit_down": lim_dn, "fix_hint": f"请将委托价调整至 [{lim_dn or 0}, {lim_up}] 涨跌停区间内。"})
+        if lim_dn is not None and eff_price < lim_dn - 1e-6:
+            raise ArenaValidationError(f"PRICE_OUT_OF_LIMIT: 限价 {eff_price} 低于跌停价 {lim_dn}。", error_code="PRICE_OUT_OF_LIMIT", details={"price": eff_price, "limit_up": lim_up, "limit_down": lim_dn, "fix_hint": f"请将委托价调整至 [{lim_dn}, {lim_up or ''}] 涨跌停区间内。"})
     ref_px = eff_price or last_px
     if side_u == "BUY" and ref_px is not None and sl_val >= ref_px:
         raise ArenaValidationError(

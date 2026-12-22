@@ -278,9 +278,9 @@ def build_mcp_server(service: ArenaService, *, default_token: str | None = None)
         return _run("get_stock_brief", token, ts_code=ts_code, daily_limit=daily_limit, include_news=include_news, compact=compact, sections=sections, replay_uid=replay_uid, thought=thought)
 
     @mcp.tool()
-    def compare_stocks(ts_codes: list[str], replay_uid: str | None = None, thought: str = "", token: str | None = None) -> dict[str, Any]:
-        """2~8 只候选股横向 PK（供选股对比与淘汰备选；盲测支持 STK-*，可传 thought）。"""
-        return _run("compare_stocks", token, ts_codes=ts_codes, replay_uid=replay_uid, thought=thought)
+    def compare_stocks(ts_codes: list[str], compact: bool = False, sections: list[str] | None = None, replay_uid: str | None = None, thought: str = "", token: str | None = None) -> dict[str, Any]:
+        """2~8 只候选股横向 PK（供选股对比与淘汰备选；盲测支持 STK-*，支持 compact/sections，可传 thought）。"""
+        return _run("compare_stocks", token, ts_codes=ts_codes, compact=compact, sections=sections, replay_uid=replay_uid, thought=thought)
 
     @mcp.tool()
     def get_news_brief(query: str = "", ts_code: str = "", limit: int = 15, replay_uid: str | None = None, thought: str = "", token: str | None = None) -> dict[str, Any]:

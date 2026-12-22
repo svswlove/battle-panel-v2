@@ -134,6 +134,7 @@ def place_order_op(
         raise ArenaValidationError(
             f"position_pct={position_pct!r} 越界：必须传入 (0, 1] 小数比例（如 20% 仓位请传 0.2，勿传百分比 20）",
             error_code="invalid_position_pct",
+            details={"fix_hint": "请传 (0, 1] 小数比例，如 0.25 表示 25% 仓位。"},
         )
 
     eff_price = _bm.unscale_price(blind_spec, price) if (blind_spec and price is not None) else price

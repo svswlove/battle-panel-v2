@@ -318,7 +318,7 @@ def register(ctx: Any) -> APIRouter:
             if is_live and ensure_live_date_rolled(st, td, hms) is not None:
                 st = _save_and_sync(st, uid)
             sim_t = hms if is_live else str(st.get("sim_time") or "").strip()
-            rec: dict[str, Any] = {"trade_date": td, "action": "PASS", "ts_code": normalize_ts_code(b.ts_code) if b.ts_code else "", "logic_tag": b.logic_tag, "mood_tag": b.mood_tag, "note": b.note}
+            rec: dict[str, Any] = {"trade_date": td, "action": "PASS", "ts_code": normalize_ts_code(b.ts_code) if b.ts_code else "", "logic_tag": b.logic_tag, "mood_tag": b.mood_tag, "note": b.note, "env_snapshot": {"trade_date": td, "sim_time": sim_t, "mode": st.get("mode"), "equity": st.get("equity"), "cash": st.get("cash")}}
             if sim_t:
                 rec["ts"] = f"{td[:4]}-{td[4:6]}-{td[6:8]} {sim_t}" if len(td) == 8 and td.isdigit() else f"{td} {sim_t}"
             dec = store.append_decision(uid, rec)

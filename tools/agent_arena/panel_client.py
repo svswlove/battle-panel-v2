@@ -38,10 +38,9 @@ def normalize_ts_code(raw: str | None) -> str:
     s = str(raw or "").strip().upper()
     if not s:
         return ""
-    if re.fullmatch(r"\d{6}\.(SH|SZ|BJ)", s):
-        return s
-    m_pref = re.fullmatch(r"(SH|SZ|BJ)(\d{6})", s)
-    if m_pref:
+    if "." in s:
+        return s if re.fullmatch(r"\d{6}\.(SH|SZ|BJ)", s) else ""
+    if m_pref := re.fullmatch(r"(SH|SZ|BJ)(\d{6})", s):
         return f"{m_pref.group(2)}.{m_pref.group(1)}"
     digits = re.sub(r"\D", "", s)
     if len(digits) != 6:
@@ -320,7 +319,8 @@ class PanelClient:
         prof = get_style_profile(style_profile)
         top_n = max(1, min(MAX_SECTOR_TOP_N, int(top_n)))
         ml = self._get_optional("/api/p/sector/mainline", use_cache=True, sim_session=sim_session)
-        rank = self._get_optional("/api/p/sector/rank", params={"level": level, "period": 1}, use_cache=True, sim_session=sim_session)
+        level_u = str(level or "L2").strip().upper()
+        rank = self._get_optional("/api/p/sector/rank", params={"level": level_u, "period": 1}, use_cache=True, sim_session=sim_session)
         raw_sectors = ml.get("sectors") if isinstance(ml.get("sectors"), list) else []
         mainline_top = []
         for s in raw_sectors[:top_n]:
@@ -376,6 +376,8 @@ class PanelClient:
             "rank_top": rank_rows[:top_n],
             "intraday_pct_top": intraday_pct_top,
         }
+        if not rank_rows:
+            out["rank_note"] = f"level={level_u} 暂无排行数据（当前板块排行主库通常提供 level='L2'）。"
         if not mainline_top and ml.get("sim_sealed"):
             out["mainline_sealed_note"] = "回放态已封存现态主线池防剧透，latest.top_mainline 已回退至实时/历史活跃市值榜首（详见 rank_top）。"
         if sector_code:
@@ -387,7 +389,8 @@ class PanelClient:
         ts = normalize_ts_code(ts_code)
         if not ts:
             raise ArenaValidationError(f"非法证券代码: {ts_code!r}")
-        eff_dl = min(int(daily_limit or DEFAULT_DAILY_BARS), 10) if (compact and int(daily_limit or DEFAULT_DAILY_BARS) >= 30) else int(daily_limit or DEFAULT_DAILY_BARS)
+        req_dl = int(daily_limit or DEFAULT_DAILY_BARS)
+        eff_dl = min(req_dl, 10) if (compact and req_dl >= 30) else req_dl
         lim = max(5, min(MAX_DAILY_BARS, eff_dl))
         want = {("bars" if s == "daily_bars" else ("quote5" if s == "quote" else s)) for raw in (sections or []) if (s := str(raw).strip().lower())}
         do_bars = not want or "bars" in want
@@ -450,6 +453,8 @@ class PanelClient:
         }
         if compact:
             out["compact"] = True
+        if lim != req_dl:
+            out["daily_limit_requested"], out["daily_limit_effective"], out["daily_limit_clamped"] = req_dl, lim, True
         if do_q5:
             out["quote"] = quote_view
         if do_bars:
