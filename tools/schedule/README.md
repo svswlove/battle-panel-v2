@@ -1,6 +1,6 @@
 # panel-v2 · 每日自动更新（调度层）
 
-`tools/daily_update.py` 一条命令串行跑完三个取数/生成脚本，`tools/schedule/` 放挂计划任务的脚手架。
+`tools/daily_update.py` 一条命令串行编排全部公开数据取数/生成脚本，`tools/schedule/` 放挂计划任务的脚手架。
 
 | 顺序 | 做什么 | 谁在干 |
 |---|---|---|
@@ -14,8 +14,17 @@
 cd <panel-v2>
 python tools\daily_update.py                  # 最新交易日，默认目录（工作区根 data/）
 python tools\daily_update.py --dry-run        # 只打印每一步的命令，不执行、不落盘
-python tools\daily_update.py --skip boards    # 只更新情绪 + 六格（板块库已有）
+python tools\daily_update.py --skip boards    # 只更新其余步骤（板块库已有）
+python tools\daily_update.py --only index880008,margin_market,dragon_market
 ```
+
+新增公开数据步骤（2026-12-22 补齐，全部免 Key、零私有路径）：
+
+- `margin_market`：全市场两融日序列（`market_temp/margin_market_daily.py`，eltdx F10），紧随 `index880008` 执行以便关联全 A 成交额。
+- `dragon_market`：全市场龙虎榜日汇总（`market_temp/dragon_market_daily.py`，东财公开数据中心）。
+- `etf_minute`：ETF 5 分钟共振检测（`data_sources/build_etf_minute.py`，eltdx 分钟线），紧随 `etf_snapshot` 执行，产出 `etf_minute_flow_<日期>.json` 与 `_latest.json`。
+- 已由现有步骤覆盖：`fupan_all_a`（`amv` 步内 `export_all_a_880008` 产出 `all_a_latest.json`）、`sector_temp`（`boards`/`amv` 产出 `sector_temp_latest.json`）、`sector_ladder` 全市场计数（`sentiment` 步产出 `sector_ladder_<日期>.json`）。
+- 未并入（依赖私有凭据/本地文件或无面板消费端）：`index_flow`（需 TDX L2 280B 凭据，温度计已自动回退 `eltdx money_flow.daily('sh880008')`）、`etfsignal`（私有 `buy_signal/core.py` 未入开源版）、`sector_snap` 与 `sector_anomaly`（依赖私有 `sector_group`/概念追踪文件且 `app/` 无消费端）。
 
 指到别处（沙盒 / 另一套数据）：
 

@@ -28,15 +28,18 @@ _STEP_SPECS: Tuple[Tuple[str, str, str, Tuple[str, ...]], ...] = (
     ("stock_names", "common/build_stock_names.py", "全 A 个股与 ETF 中文名称表（stock_names.json）", ("names",)),
     ("boards", "data_sources/build_boards.py", "板块骨架（清单 / 成分 / 初始份额）", ("board", "b")),
     ("kline", "data_sources/build_kline.py", "全 A 不复权日线 + 流通股本（track_pool.db）", ("klines", "k")),
-    ("amv", "amv_engine.py", "AMV v9 活跃市值引擎 + 三件套", ("amv_engine",)),
+    ("amv", "amv_engine.py", "AMV v9 活跃市值引擎 + 三件套 + 全 A 880008", ("amv_engine", "fupan_all_a")),
     ("mainline", "mainline_engine.py", "0AMV 主线雷达 v3（缺 numpy/pandas 回退降级版）", ("ml",)),
-    ("sentiment", "data_sources/build_sentiment.py", "涨停池 + 情绪 + 两市成交额", ("senti", "s")),
+    ("sentiment", "data_sources/build_sentiment.py", "涨停池 + 情绪 + 两市成交额 + 全市场梯队", ("senti", "s", "sector_ladder")),
     ("panic", "data_sources/build_panic_breadth.py", "恐慌广度（panic_breadth.json）", ("panic_breadth",)),
     ("hcl", "data_sources/build_hcl.py", "HCL 高切低行业离散度（hcl_latest.json）", ("hcl_latest",)),
-    ("index880008", "market_temp/index_880008_daily.py", "温度计轻快照（880008 + 两融 + 龙虎榜）", ("880008", "all_a", "thermometer", "margin", "dragon")),
+    ("index880008", "market_temp/index_880008_daily.py", "温度计·全A指数 880008 日序列", ("880008", "all_a", "thermometer")),
+    ("margin_market", "market_temp/margin_market_daily.py", "温度计·全市场两融日序列（eltdx F10，公开免 Key）", ("margin",)),
+    ("dragon_market", "market_temp/dragon_market_daily.py", "温度计·龙虎榜日汇总（东财公开数据中心，免 Key）", ("dragon",)),
     ("score", "score_engine.py", "个股 v6 六维正交打分 + DNA R3 + 纯量价完美图", ("scores",)),
     ("selection", "selection_engine.py", "盘后选股快照（selection_engine.py）", ("sel",)),
     ("etf_snapshot", "data_sources/build_etf_snapshot.py", "ETF 日度快照（etf_snapshot_latest.json）", ("etf",)),
+    ("etf_minute", "data_sources/build_etf_minute.py", "ETF 5 分钟共振检测（etf_minute_flow_latest.json）", ("etf_min",)),
     ("six", "review/review_six_build.py", "六格生成器", ("review", "review_six", "review_six_build")),
     ("live", "live_collector.py", "盘中指数/广度/板块轨迹快照（live_collector.py --once）", ("intraday",)),
     ("valuation", "build_valuation_peg.py", "PEG 与核心标的估值雷达（peg_dashboard.html）", ("peg",)),
@@ -48,7 +51,7 @@ _STEP_SPECS: Tuple[Tuple[str, str, str, Tuple[str, ...]], ...] = (
 SCRIPTS = {
     **{s[0]: _T / s[1] for s in _STEP_SPECS},
     "sector": _T / "data_sources/build_sector_daily.py", "boards_ths": _T / "data_sources/build_boards_ths.py",
-    "thermo_snap": _T / "market_temp/refresh_thermometer_snapshots.py", "mainline_v3": _T / "mainline_v3.py",
+    "mainline_v3": _T / "mainline_v3.py",
     "score_v6": _T / "stock_score_engine.py", "perfect_chart": _T / "perfect_chart_engine.py",
 }
 STEPS: Tuple[str, ...] = tuple(s[0] for s in _STEP_SPECS)
@@ -229,7 +232,7 @@ def _cmd_for(step: str, py: str, date: str, data_dir: Path, panel_dir: Path, poo
         out = str(data_dir / "panel_v2" / "score")
         return [py, str(SCRIPTS["score_v6"]), *dp_a, "--out", out, *asof_opt] if SCRIPTS["score_v6"].is_file() and _has_np_pd() else [py, str(SCRIPTS["score"]), *d_a, "--out", out]
     if step == "index880008":
-        return [py, str(SCRIPTS["thermo_snap"]), *d_a] if SCRIPTS["thermo_snap"].is_file() else [py, str(SCRIPTS["index880008"]), *d_a, "--out", str(data_dir / "panel_v2/thermometer/index_880008_series.json")]
+        return [py, str(SCRIPTS["index880008"]), *d_a, "--out", str(data_dir / "panel_v2/thermometer/index_880008_series.json")]
     pdoc = read_json(panel_dir / "panic_breadth.json")
     pmode = "--append" if (isinstance(pdoc, dict) and len(pdoc.get("series") or []) >= 30) else "--backfill"
     return {
@@ -237,7 +240,9 @@ def _cmd_for(step: str, py: str, date: str, data_dir: Path, panel_dir: Path, poo
         "kline": [py, str(SCRIPTS["kline"]), *d_a], "amv": [py, str(SCRIPTS["amv"]), *dp_a, *date_opt],
         "sentiment": [py, str(SCRIPTS["sentiment"]), *date_opt, *common], "panic": [py, str(SCRIPTS["panic"]), *d_a, "--out", str(panel_dir / "panic_breadth.json"), pmode],
         "hcl": [py, str(SCRIPTS["hcl"]), *d_a, *date_opt], "daxiao": [py, str(SCRIPTS["daxiao"]), *d_a, *([] if with_daxiao_full else ["--fast"])],
+        "margin_market": [py, str(SCRIPTS["margin_market"]), *d_a], "dragon_market": [py, str(SCRIPTS["dragon_market"]), *d_a],
         "selection": [py, str(SCRIPTS["selection"]), *dp_a, *date_opt], "etf_snapshot": [py, str(SCRIPTS["etf_snapshot"]), *dp_a],
+        "etf_minute": [py, str(SCRIPTS["etf_minute"]), *dp_a, *date_opt],
         "live": [py, str(SCRIPTS["live"]), *dp_a, "--once"], "valuation": [py, str(SCRIPTS["valuation"]), "--ws", str(ws_dir), *d_a],
         "news": [py, str(SCRIPTS["news"]), *wdp, "--install-shim"], "starter_docs": [py, str(SCRIPTS["starter_docs"]), *wdp], "ops_snap": [py, str(SCRIPTS["ops_snap"]), *wdp],
     }.get(step) or [py, str(SCRIPTS["six"]), *date_opt, *common, "--allow-degraded", *(["--caliber-note", caliber_note] if caliber_note else [])]
@@ -251,10 +256,13 @@ def _products(step: str, date: str, data_dir: Path, panel_dir: Path, pool_dir: P
         "amv": [data_dir / "amv_board.db", *(panel_dir / f for f in ("sector_temp_latest.json", "amv_regime_latest.json", "amv_breadth_latest.json", "position_cap_latest.json", "all_a_latest.json"))],
         "sentiment": [pool_dir / f"hithink_{d8}_limitup.json", panel_dir / f"sector_ladder_{d8}.json", data_dir / "track_pool.db", data_dir / "ths_index.db"],
         "panic": [panel_dir / "panic_breadth.json"], "hcl": [data_dir / "hcl_latest.json"],
-        "index880008": [thm / f for f in ("index_880008_series.json", "margin_market_series.json", "dragon_market_series.json")],
+        "index880008": [thm / "index_880008_series.json"],
+        "margin_market": [thm / "margin_market_series.json"],
+        "dragon_market": [thm / "dragon_market_series.json"],
         "daxiao": [data_dir / "panel_v2/daxiao/daxiao_latest.json"], "mainline": [panel_dir / "amv_mainline_v3_latest.json"],
         "score": [data_dir / "panel_v2/score/latest.json", *([data_dir / "panel_v2/perfect_chart/latest.json"] if SCRIPTS["perfect_chart"].is_file() else [])],
         "selection": [panel_dir / "selection_latest.json"], "etf_snapshot": [panel_dir / "etf_snapshot_latest.json"],
+        "etf_minute": [panel_dir / f"etf_minute_flow_{d8}.json", panel_dir / "etf_minute_flow_latest.json"],
         "live": [panel_dir / f for f in ("amv_live.json", "intraday.json", "amv_live_sector_track.json")],
         "valuation": [ws_dir / "夏天-activity/工具/peg/output/peg_dashboard.html"], "news": [data_dir / "news/news.db"],
         "starter_docs": [ws_dir / "夏天-activity/概念追踪/概念与催化总表.md"], "ops_snap": [panel_dir / "ops_status.json"],
@@ -293,7 +301,7 @@ def _print_summary(results: Sequence[Step], date: str, data_dir: Path, panel_dir
 def main(argv: Optional[Sequence[str]] = None) -> int:
     global _COLOR_ON
     ap = argparse.ArgumentParser(prog="daily_update.py", description="panel-v2 每日数据更新调度器")
-    for flag, kw in (("--date", {}), ("--data-dir", {"default": str(DEFAULT_DATA_DIR)}), ("--panel-dir", {}), ("--pool-dir", {}), ("--skip", {"default": ""}),
+    for flag, kw in (("--date", {}), ("--data-dir", {"default": str(DEFAULT_DATA_DIR)}), ("--panel-dir", {}), ("--pool-dir", {}), ("--only", {"default": ""}), ("--skip", {"default": ""}),
                      ("--with-daxiao", {"action": "store_true"}), ("--with-mainline", {"action": "store_true"}), ("--board-source", {"choices": ("auto", "ths", "eltdx"), "default": "auto"}),
                      ("--ths-key-file", {}), ("--caliber-note", {}), ("--dry-run", {"action": "store_true"}), ("--python", {"default": sys.executable}),
                      ("--timeout", {"type": float, "default": 1800.0}), ("--quiet", {"action": "store_true"}), ("--log-dir", {})):
@@ -309,13 +317,14 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     data_dir = resolve_path(args.data_dir, DEFAULT_DATA_DIR)
     panel_dir = resolve_path(args.panel_dir, data_dir / "panel")
     pool_dir = resolve_path(args.pool_dir, DEFAULT_POOL_DIR if data_dir == DEFAULT_DATA_DIR.resolve() else data_dir / "pool")
-    log_dir, skip = resolve_path(args.log_dir, data_dir / "logs"), []
-    for raw in (x.strip().lower() for x in re.split(r"[,，\s]+", args.skip or "") if x.strip()):
-        if raw not in SKIP_ALIAS:
-            print(f"[daily_update] 不认识的 --skip 名：{raw!r}（可选 {', '.join(STEPS)}）")
-            return 2
-        if SKIP_ALIAS[raw] not in skip:
-            skip.append(SKIP_ALIAS[raw])
+    log_dir, only, skip = resolve_path(args.log_dir, data_dir / "logs"), [], []
+    for flag_name, raw_val, target_list in (("--only", args.only, only), ("--skip", args.skip, skip)):
+        for raw in (x.strip().lower() for x in re.split(r"[,，\s]+", raw_val or "") if x.strip()):
+            if raw not in SKIP_ALIAS:
+                print(f"[daily_update] 不认识的 {flag_name} 名：{raw!r}（可选 {', '.join(STEPS)}）")
+                return 2
+            if SKIP_ALIAS[raw] not in target_list:
+                target_list.append(SKIP_ALIAS[raw])
 
     boards_db = data_dir / "amv_board.db"
     caliber_note, date = args.caliber_note, date_arg or fmt_d10(_store_meta(boards_db, "latest_date"))
@@ -336,6 +345,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     print(f"panel-v2 每日更新 · {now_str()} | data={data_dir} | 板块源={board_src_note} | 日期={date or '待定'}\n")
 
     active_steps = list(STEPS) + (["daxiao"] if args.with_daxiao and "daxiao" not in STEPS else [])
+    if only:
+        active_steps = [s for s in active_steps if s in only]
     log_path, results, blocked = (None if args.dry_run else (log_dir / f"daily_update_{datetime.now():%Y%m%d_%H%M%S}.log")), [], ""
     try:
         for i, name in enumerate(active_steps, 1):
