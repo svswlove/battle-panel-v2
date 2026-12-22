@@ -2,7 +2,7 @@
 import { emitArenaToast, openArenaKline } from './spectate_handshake.js?v=0.9.2';
 import { buildEvolutionFrames, createSpectateAnimator, createSpectateSnapshotCache } from './spectate_animator.js?v=0.9.2';
 import { SPECTATE_LAYER_ID, SPECTATE_STYLE_ID, SPECTATE_HUD_MID_ID, SPECTATE_SS_KEY, MAX_BUBBLES, SPECTATE_CSS, ensureSpectateCss, isOrderMutationRequest, nextSpectatePace, computeTradingProgressPct, buildSpectateBubbleHtml, buildSpectateHudMidHtml, buildSpectatePopoverHtml, buildSpectateDockHtml, buildSpectateLedgerAccounts } from './spectate_overlay_view.js?v=0.9.2';
-import { createSimLedgerPopover } from '../../../web/shell_sim_ledger.js';
+import { createSimLedgerPopover } from '/static/shell_sim_ledger.js';
 import { SPECTATE_FIGHTERS_ID, LS_SPECTATE_POS_KEY, FIGHTER_DRAG_THRESHOLD_PX, clampSpectatePetPos, computeSpectatePetPositions, createSpectateFightersController, renderSpectateFightersHtml } from './spectate_fighters.js?v=0.9.2';
 
 export { SPECTATE_LAYER_ID, SPECTATE_STYLE_ID, SPECTATE_HUD_MID_ID, SPECTATE_FIGHTERS_ID, LS_SPECTATE_POS_KEY, FIGHTER_DRAG_THRESHOLD_PX, SPECTATE_SS_KEY, MAX_BUBBLES, SPECTATE_CSS, ensureSpectateCss, isOrderMutationRequest, computeTradingProgressPct, buildSpectateBubbleHtml, buildSpectateHudMidHtml, buildSpectatePopoverHtml, buildSpectateDockHtml, renderSpectateFightersHtml, clampSpectatePetPos, computeSpectatePetPositions, buildEvolutionFrames };
