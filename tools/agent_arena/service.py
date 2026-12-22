@@ -498,6 +498,8 @@ class ArenaService:
         ev_td = str(camp.get("trade_date") or "") if isinstance(camp, dict) else ""
         ev_tm = str(camp.get("sim_time") or "") if isinstance(camp, dict) else ""
         real_ts = _bm.resolve_input_code(blind_spec, ts_code) if (blind_spec and ts_code) else ts_code
+        if str(ts_code or "").strip() and not normalize_ts_code(real_ts):
+            raise ArenaValidationError(f"非法证券代码: {ts_code!r}", error_code="invalid_ts_code", details={"fix_hint": "请传合法 6 位 A 股代码或带 .SH/.SZ/.BJ 后缀代码。"})
         cut_ts = _replay_cutoff_ts(ev_td, ev_tm) if mode == "replay_campaign" else 0
         res = self.panel.get_news_brief(
             query=query, ts_code=real_ts, limit=limit, style_profile=seat["style_profile"],

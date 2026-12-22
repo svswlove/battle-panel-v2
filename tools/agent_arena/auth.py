@@ -321,7 +321,11 @@ class AuthManager:
         if role in ("script", "companion"):
             return current
         if session_epoch is None:
-            raise ArenaEpochConflictError(provided=None, current=current)
+            raise ArenaValidationError(
+                "缺少必填参数 session_epoch。",
+                error_code="missing_session_epoch",
+                details={"fix_hint": "请传当前有效的 session_epoch（通过 arena_checkin() 或 arena_resume() 获取）；后台脚本可传 client_role='script'。"},
+            )
         try:
             provided = int(session_epoch)
         except (TypeError, ValueError):

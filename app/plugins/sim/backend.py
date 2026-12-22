@@ -286,7 +286,14 @@ def register(ctx: Any) -> APIRouter:
         with _locked_st(uid) as st:
             ts, cid, is_live = _require_ts(body.ts_code, body.code), f"cond_{uuid.uuid4().hex[:10]}", st["mode"] == "live_paper"
             d8, hms = (today8() if is_live else str(st.get("trade_date") or today8())), (now_str()[11:19] if is_live else str(st.get("sim_time") or "09:30:00"))
-            rec = {"cond_id": cid, "id": cid, "ts_code": ts, "code": ts, "name": body.name or md.get_stock_name(ts) or ts, "type": body.type, "side": str(body.side or ("BUY" if body.type == "breakout_buy" else "SELL")).upper(), "qty": int(body.qty or 0), "trigger_price": body.trigger_price, "trail_pct": body.trail_pct if body.trail_pct is not None else body.pct, "order_type": str(body.order_type or "market"), "limit_price": float(body.limit_price) if body.limit_price is not None else None, "valid_until": norm_date8(body.valid_until) if body.valid_until else None, "status": "ACTIVE", "created_at": f"{date8_to_iso(d8)} {hms}", "note": body.note}
+            eff_side, req_qty = str(body.side or ("BUY" if body.type == "breakout_buy" else "SELL")).upper(), int(body.qty or 0)
+            if eff_side == "SELL":
+                avail = compute_available_qty((st.get("positions") or {}).get(ts), d8, ts, state=st)
+                if avail <= 0:
+                    raise HTTPException(status_code=400, detail={"error_code": "no_sellable_position", "message": f"当前 {ts} 无可卖持仓（available_qty=0），无法挂出卖出条件单。", "ts_code": ts, "available_qty": avail})
+                if req_qty > 0 and req_qty > avail:
+                    raise HTTPException(status_code=400, detail={"error_code": "insufficient_sellable_qty", "message": f"条件单卖出股数 {req_qty} 大于当前可卖持仓 {avail}。", "ts_code": ts, "requested_qty": req_qty, "available_qty": avail})
+            rec = {"cond_id": cid, "id": cid, "ts_code": ts, "code": ts, "name": body.name or md.get_stock_name(ts) or ts, "type": body.type, "side": eff_side, "qty": req_qty, "trigger_price": body.trigger_price, "trail_pct": body.trail_pct if body.trail_pct is not None else body.pct, "order_type": str(body.order_type or "market"), "limit_price": float(body.limit_price) if body.limit_price is not None else None, "valid_until": norm_date8(body.valid_until) if body.valid_until else None, "status": "ACTIVE", "created_at": f"{date8_to_iso(d8)} {hms}", "note": body.note}
             st.setdefault("cond_orders", []).append(rec)
             st = _save_and_sync(st, uid, mirror=False)
             if is_live:

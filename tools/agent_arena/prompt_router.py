@@ -93,7 +93,7 @@ def build_live_arena_ref_markdown(seat: dict[str, Any], *, http_base: str = "htt
         "## 2. 自治交易工具与伴生脚本",
         f"- **网关直连**：`python scripts/arena_client.py call <tool_name> '{{...}}'`（自动读取 `.arena_secret.json` 连 `{http_base}`）。",
         "- **交易、查挂单与撤单**：`place_order`（必填 `session_epoch`、`ts_code`、`side`、`thesis`、`stop_loss_1r`、`horizon`） / `cancel_order`（传 `session_epoch` + `order_id` 撤销 `account.pending_orders` 中的未成交普通挂单并立即解冻资金/仓位；`09:20-09:25` 与 `14:57-15:00` 禁撤；`tif='DAY'` 日内挂单 15:00 收盘未成交自动过期解冻） / `record_pass` / `manage_cond_order` / `set_wake_rules` / `wait_until_market_time`。",
-        "- **省 Token 裁剪**：`get_market_overview` 与 `get_stock_brief` 均支持 `compact: true` 或 `sections: [\"quote\", \"bars\"]` 按需只拉核心字段；`get_sector_leaders` 提供盘中 `intraday_pct_top` 实时板块涨幅榜与 `latest.stale` 标记。",
+        "- **省 Token 裁剪**：`get_market_overview` 支持 `compact: true` 或 `sections: [\"latest\", \"amv\", \"breadth\", \"emotion\", \"panic\"]`；`get_stock_brief` 支持 `compact: true` 或 `sections: [\"quote\", \"bars\", \"f10\", \"chips\", \"news\"]` 按需只拉核心字段；`get_sector_leaders` 提供盘中 `intraday_pct_top` 实时板块涨幅榜与 `latest.stale` 标记。",
         "- **后台 Python 伴生脚本**：`from arena_client import ArenaClient, ArenaSeatPausedError`；默认携带 `client_role=\"script\"` 免踢与 `client_order_id` 5 分钟幂等防重单（含 `cli.cancel_order(order_id)`）；回测调 `get_backtest_bars`（严格 `<= end_date` 零未来函数）。",
     ])
 

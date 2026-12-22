@@ -2,10 +2,8 @@
 """tools/agent_arena/panel_client.py · :8810 本地 HTTP 桥接、短缓存、时序升序归一与新鲜度守门。"""
 from __future__ import annotations
 
-import copy
-import re
-import threading
-import time
+import copy, re, threading, time
+from datetime import datetime, timedelta, timezone
 from typing import Any
 from urllib.parse import urlencode
 
@@ -121,14 +119,16 @@ def _infer_quote_fresh(q5: dict[str, Any]) -> tuple[bool, str]:
     if q5.get("ok") is False:
         return False, "quote_not_ok"
     src = str(q5.get("source") or "").lower()
-    if "fallback" in src:
-        return False, "local_daily_fallback"
+    if "is_live" in q5 and not bool(q5.get("is_live")): return False, "quote_not_live"
+    if any(k in src for k in ("fallback", "cached", "stale")): return False, "local_daily_fallback" if "fallback" in src else "cached_or_stale_quote"
     stats = q5.get("stats") if isinstance(q5.get("stats"), dict) else {}
     pre_c = q5.get("pre_close") or q5.get("prev_close")
     vol = q5.get("volume") if q5.get("volume") is not None else (stats.get("total_vol") if stats.get("total_vol") is not None else stats.get("now_vol"))
     if pre_c and abs(float(q5["last"]) - float(pre_c)) < 1e-6 and not (vol and float(vol) > 0):
         return False, "prev_close_placeholder"
     if q5.get("quote_time") or q5.get("asks") or q5.get("bids"):
+        if q5.get("asof") and str(q5.get("asof")).replace("-", "")[:8] < datetime.now(timezone(timedelta(hours=8))).strftime("%Y%m%d"):
+            return False, "stale_quote_date"
         return True, "live_or_cached_depth"
     return False, "missing_depth_and_quote_time"
 
@@ -256,7 +256,11 @@ class PanelClient:
     def get_market_overview(
         self, *, sim_session: str | None = None, compact: bool = False, sections: list[str] | None = None,
     ) -> dict[str, Any]:
-        want = {str(x).strip().lower() for x in (sections or []) if str(x).strip()}
+        valid_secs = {"latest", "amv", "breadth", "emotion", "panic"}
+        raw_secs = [sections] if isinstance(sections, str) else (sections or [])
+        want = {str(x).strip().lower() for x in raw_secs if str(x).strip()}
+        if bad := sorted(want - valid_secs):
+            raise ArenaValidationError(f"非法 sections={bad}（可选: {sorted(valid_secs)}）", error_code="invalid_sections", details={"invalid_sections": bad, "valid_sections": sorted(valid_secs), "fix_hint": "请传 sections=['latest'/'amv'/'breadth'/'emotion'/'panic']，或省略返回全部。"})
         need_amv = not want or bool(want & {"latest", "amv", "breadth"})
         need_emo = not want or bool(want & {"latest", "emotion"})
         need_panic = not want or bool(want & {"latest", "panic"})
@@ -379,19 +383,7 @@ class PanelClient:
             out["sector_leaders"] = normalize_time_series(ld.get("rows") if isinstance(ld.get("rows"), list) else [])
         return out
 
-    def get_stock_brief(
-        self,
-        ts_code: str,
-        *,
-        daily_limit: int = DEFAULT_DAILY_BARS,
-        include_news: bool = True,
-        style_profile: str = "balanced",
-        sim_session: str | None = None,
-        compact: bool = False,
-        sections: list[str] | None = None,
-        max_trade_date: str = "",
-        max_source_ts: int = 0,
-    ) -> dict[str, Any]:
+    def get_stock_brief(self, ts_code: str, *, daily_limit: int = DEFAULT_DAILY_BARS, include_news: bool = True, style_profile: str = "balanced", sim_session: str | None = None, compact: bool = False, sections: list[str] | None = None, max_trade_date: str = "", max_source_ts: int = 0) -> dict[str, Any]:
         ts = normalize_ts_code(ts_code)
         if not ts:
             raise ArenaValidationError(f"非法证券代码: {ts_code!r}")
@@ -425,6 +417,9 @@ class PanelClient:
 
         bars_series = normalize_time_series(bars_doc.get("bars") if isinstance(bars_doc.get("bars"), list) else [], limit=lim)
         fresh, fresh_reason = _infer_quote_fresh(q5_doc) if do_q5 else (False, "skipped")
+        if fresh and sim_session is None and isinstance(q5_doc, dict) and "fresh" not in q5_doc:
+            _n = datetime.now(timezone(timedelta(hours=8))); _hm = _n.hour * 60 + _n.minute
+            if _n.weekday() >= 5 or not ((555 <= _hm <= 695) or (775 <= _hm <= 905)): fresh, fresh_reason = False, "off_hours_cached_quote"
         quote_view = {
             "ts_code": ts, "last": q5_doc.get("last"), "pre_close": q5_doc.get("pre_close"), "change_pct": q5_doc.get("change_pct"),
             "high": q5_doc.get("high"), "low": q5_doc.get("low"), "limit_up": q5_doc.get("limit_up"), "limit_down": q5_doc.get("limit_down"),
@@ -481,6 +476,8 @@ class PanelClient:
         _ = style_profile
         lim = max(1, min(MAX_NEWS_LIMIT, int(limit or 15)))
         max_d8 = str(max_trade_date or "").replace("-", "")[:8]
+        if str(ts_code or "").strip() and not normalize_ts_code(ts_code):
+            raise ArenaValidationError(f"非法证券代码: {ts_code!r}", error_code="invalid_ts_code", details={"fix_hint": "请传合法 6 位 A 股代码或带 .SH/.SZ/.BJ 后缀代码。"})
         if ts_code or query:
             l_params: dict[str, Any] = {"q": query.strip(), "code": code6_of(ts_code), "limit": lim, "hide_noise": "true"}
             if max_d8:

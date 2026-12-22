@@ -95,7 +95,7 @@ def place_order_op(
     tracer: ToolTraceRecorder,
     seat: dict[str, Any],
     *,
-    session_epoch: int,
+    session_epoch: int | None = None,
     ts_code: str,
     side: str,
     thesis: str,
@@ -469,6 +469,23 @@ def manage_cond_order_op(
         ts = normalize_ts_code(raw_ts)
         if not ts:
             raise ArenaValidationError("add 条件单必须提供合法 ts_code")
+        eff_side = str(side or ("BUY" if str(cond_type or "stop_loss") == "breakout_buy" else "SELL")).upper()
+        if eff_side not in ("BUY", "SELL"):
+            raise ArenaValidationError(f"非法条件单方向 side={side!r}，仅支持 BUY 或 SELL。", error_code="invalid_side")
+        req_qty = int(qty or 0)
+        if req_qty < 0:
+            raise ArenaValidationError(f"条件单股数 qty={req_qty} 不能为负数。", error_code="invalid_qty")
+        if eff_side == "SELL":
+            det = panel.get_universe_detail(target_uid, sim_session=sim_session)
+            pos_map = ((det.get("universe") or {}).get("positions") if isinstance(det, dict) else None)
+            if not isinstance(pos_map, dict):
+                raise ArenaValidationError("无法读取当前持仓快照，暂拒绝新增卖出条件单。", error_code="position_snapshot_unavailable", details={"ts_code": ts, "fix_hint": "请先调用 get_account_state() 确认持仓后再重试。"})
+            pos = pos_map.get(ts) if isinstance(pos_map.get(ts), dict) else {}
+            avail = int(pos["available_qty"]) if pos.get("available_qty") is not None else max(0, int(pos.get("qty") or 0) - int(pos.get("t1_locked_qty") or 0))
+            if avail <= 0:
+                raise ArenaValidationError(f"当前 {ts} 无可卖持仓（available_qty=0），无法新增卖出条件单。", error_code="no_sellable_position", details={"ts_code": ts, "available_qty": avail, "fix_hint": "请先买入并待 T+1 解锁后再挂卖出止损/止盈条件单。"})
+            if req_qty > 0 and req_qty > avail:
+                raise ArenaValidationError(f"卖出条件单股数 {req_qty} 大于当前可卖持仓 {avail}。", error_code="insufficient_sellable_qty", details={"ts_code": ts, "requested_qty": req_qty, "available_qty": avail, "fix_hint": f"请将 qty 调整为不超过 {avail} 或传 qty=0（触发时全额卖出可用仓位）。"})
         eff_trig = _bm.unscale_price(blind_spec, trigger_price) if (blind_spec and trigger_price is not None) else trigger_price
         eff_lim = _bm.unscale_price(blind_spec, limit_price) if (blind_spec and limit_price is not None) else limit_price
         res = panel.add_cond_order(

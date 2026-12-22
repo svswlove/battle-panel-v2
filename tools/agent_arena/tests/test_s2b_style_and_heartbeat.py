@@ -163,6 +163,7 @@ def test_open_data_access_soft_style_reference_and_flexible_wake_rules(tmp_path:
         force_override=True, override_reason="主线龙头二波强确认",
     )
     assert ov_st["ok"] is True
+    mock["universes"]["arena_st_cat"]["positions"]["000001.SZ"] = {"qty": 2800, "available_qty": 2800}
     co = svc.manage_cond_order(tok_st, action="add", session_epoch=1, ts_code="000001.SZ", cond_type="stop_loss", trigger_price=9.5, qty=2800)
     svc.manage_cond_order(tok_st, action="cancel", session_epoch=1, cond_id=co["cond_order"]["cond_id"])
 

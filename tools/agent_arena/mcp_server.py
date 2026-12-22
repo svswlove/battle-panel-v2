@@ -119,10 +119,10 @@ def dispatch_tool_call(service: ArenaService, tool_name: str, token: str, kwargs
     try:
         return fn(token, **raw_kw)
     except TypeError as exc:
+        if "session_epoch" in str(exc) and "missing" in str(exc):
+            raise ArenaValidationError("缺少必填参数 session_epoch。", error_code="missing_session_epoch", details={"fix_hint": "请传当前有效的 session_epoch（通过 arena_checkin/arena_resume 获取），或后台脚本传 client_role='script'。"}) from None
         raise ArenaValidationError(
-            f"工具 {tool_name} 参数错误: {exc}",
-            error_code="invalid_parameters",
-            details={"allowed_parameters": sorted(allowed)},
+            f"工具 {tool_name} 参数错误: {exc}", error_code="invalid_parameters", details={"allowed_parameters": sorted(allowed)},
         ) from None
 
 
@@ -264,7 +264,7 @@ def build_mcp_server(service: ArenaService, *, default_token: str | None = None)
 
     @mcp.tool()
     def get_market_overview(compact: bool = False, sections: list[str] | None = None, replay_uid: str | None = None, thought: str = "", token: str | None = None) -> dict[str, Any]:
-        """大盘全景：AMV 体制、仓位上限、情绪温度计与恐慌广度（可传 compact=True 或 sections 省 Token；战役中自动防剧透）。"""
+        """大盘全景：AMV 体制、仓位上限、情绪温度计与恐慌广度（compact=True 或 sections=['latest','amv','breadth','emotion','panic']；战役防剧透）。"""
         return _run("get_market_overview", token, compact=compact, sections=sections, replay_uid=replay_uid, thought=thought)
 
     @mcp.tool()

@@ -51,7 +51,7 @@ def test_panel_client_shared_ttl_cache_and_style_profile_scoping() -> None:
         if path.startswith("/api/p/kline/quote5/"):
             return httpx.Response(200, json={
                 "code": "600519.SH", "ok": True, "last": 1520.0, "pre_close": 1510.0,
-                "change_pct": 0.66, "quote_time": "14:30:00", "asks": [{"price": 1520.1, "vol": 10}], "bids": [],
+                "change_pct": 0.66, "quote_time": "14:30:00", "asks": [{"price": 1520.1, "vol": 10}], "bids": [], "fresh": True,
             })
         if path.startswith("/api/f10_brief/"):
             return httpx.Response(200, json={"code": "600519.SH", "pe_ttm": 22.5, "pb_mrq": 8.1})
