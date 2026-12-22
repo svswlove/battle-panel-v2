@@ -4,6 +4,7 @@ import { buildEvolutionFrames, createSpectateAnimator, createSpectateSnapshotCac
 import { SPECTATE_LAYER_ID, SPECTATE_STYLE_ID, SPECTATE_HUD_MID_ID, SPECTATE_SS_KEY, MAX_BUBBLES, SPECTATE_CSS, ensureSpectateCss, isOrderMutationRequest, nextSpectatePace, computeTradingProgressPct, buildSpectateBubbleHtml, buildSpectateHudMidHtml, buildSpectatePopoverHtml, buildSpectateDockHtml, buildSpectateLedgerAccounts } from './spectate_overlay_view.js?v=0.9.2';
 import { SPECTATE_FIGHTERS_ID, LS_SPECTATE_POS_KEY, FIGHTER_DRAG_THRESHOLD_PX, clampSpectatePetPos, computeSpectatePetPositions, createSpectateFightersController, renderSpectateFightersHtml } from './spectate_fighters.js?v=0.9.2';
 import { createSpectatePetCardController } from './spectate_pet_card.js?v=0.9.2';
+import { createMultiBubbleStore, filterBubblesByScope } from './spectate_multi_bubbles.js?v=0.9.2';
 
 export { SPECTATE_LAYER_ID, SPECTATE_STYLE_ID, SPECTATE_HUD_MID_ID, SPECTATE_FIGHTERS_ID, LS_SPECTATE_POS_KEY, FIGHTER_DRAG_THRESHOLD_PX, SPECTATE_SS_KEY, MAX_BUBBLES, SPECTATE_CSS, ensureSpectateCss, isOrderMutationRequest, computeTradingProgressPct, buildSpectateBubbleHtml, buildSpectateHudMidHtml, buildSpectatePopoverHtml, buildSpectateDockHtml, renderSpectateFightersHtml, clampSpectatePetPos, computeSpectatePetPositions, buildEvolutionFrames };
 
@@ -23,15 +24,15 @@ export function createSpectateOverlayController(opts = {}) {
   let lastPopHtml = '', lastHudHtml = '';
   let origFetch = null, guardedFetch = null, captureBound = false;
   let layerEl = null, bubblesEl = null, popEl = null, hudMidEl = null, origExitText = '', origBadgeText = '';
-  const bubbleTimers = new Map();
+  const bubbleStore = createMultiBubbleStore({ setTimer, clearTimer, holdMs, onExpire: () => { renderBubbles(); renderDock(); } });
 
   const model = {
     agentId: '', agentName: '', themeColor: '', chibiSkin: '', avatar: null, replayUid: '', cursorSeq: 0, blindMode: false,
-    menuOpen: false, feedOpen: false,
+    menuOpen: false, feedOpen: false, bubbleScope: 'all', petBubbles: {},
     campaignFinished: false, simSession: null, agentStatus: null,
     animating: false, targetTimeHm: '',
     control: { spectate_active: true, paused: false, pace: 'normal' },
-    feedItems: [], bubbles: [], peerReplays: [],
+    feedItems: [], peerReplays: [],
   };
   const noopLedgerPop = { toggle() {}, close() {}, destroy() {}, isOpen() { return false; } };
   const createLedger = typeof opts.createSimLedgerPopover === 'function' ? opts.createSimLedgerPopover : (typeof win?.__createSimLedgerPopover === 'function' ? win.__createSimLedgerPopover : null);
@@ -266,47 +267,13 @@ export function createSpectateOverlayController(opts = {}) {
     }
   }
 
-  function clearAllBubbles() {
-    for (const tid of bubbleTimers.values()) clearTimer(tid);
-    bubbleTimers.clear();
-    model.bubbles = [];
-    renderBubbles();
-  }
+  function clearAllBubbles() { bubbleStore.clear(); renderBubbles(); }
 
-  function dismissBubble(seq) {
-    const tid = bubbleTimers.get(seq);
-    if (tid) {
-      clearTimer(tid);
-      bubbleTimers.delete(seq);
-    }
-    model.bubbles = model.bubbles.filter((x) => String(x.seq) !== String(seq));
-    renderBubbles();
-  }
+  function dismissBubble(key) { bubbleStore.dismiss(key); renderBubbles(); renderDock(); }
 
   function pushBubbles(items) {
     if (!Array.isArray(items) || !items.length) return;
-    for (const it of items) {
-      if (!it || model.bubbles.some((b) => b.seq === it.seq)) continue;
-      const isSystem = String(it.kind || '').toLowerCase() === 'system' || String(it.source || '').toLowerCase() === 'system';
-      const peer = (it.agent_id && Array.isArray(model.peerReplays)) ? model.peerReplays.find((p) => p?.agent_id === it.agent_id) : null;
-      const isOtherAgent = Boolean(it.agent_id && model.agentId && it.agent_id !== model.agentId);
-      const enriched = isSystem ? { ...it } : {
-        ...it,
-        agent_id: it.agent_id || model.agentId || '',
-        agent_name: it.agent_name || (isOtherAgent ? (peer?.agent_name || '') : (model.agentName || '')),
-        chibi_skin: it.chibi_skin || (isOtherAgent ? (peer?.chibi_skin || '') : (model.chibiSkin || '')),
-      };
-      model.bubbles.push(enriched);
-      while (model.bubbles.length > MAX_BUBBLES) {
-        const dropped = model.bubbles.shift();
-        if (dropped && bubbleTimers.has(dropped.seq)) {
-          clearTimer(bubbleTimers.get(dropped.seq));
-          bubbleTimers.delete(dropped.seq);
-        }
-      }
-      const seq = it.seq;
-      bubbleTimers.set(seq, setTimer(() => dismissBubble(seq), holdMs));
-    }
+    bubbleStore.push(items, model);
     renderBubbles();
   }
 
@@ -334,9 +301,14 @@ export function createSpectateOverlayController(opts = {}) {
     return layerEl;
   }
 
+  function visibleBubbles() {
+    return filterBubblesByScope(bubbleStore.list(), model.bubbleScope, model.agentId).slice(-MAX_BUBBLES);
+  }
+
   function renderBubbles() {
+    model.petBubbles = bubbleStore.petStacks();
     if (!bubblesEl) return;
-    bubblesEl.innerHTML = model.bubbles.map(buildSpectateBubbleHtml).join('');
+    bubblesEl.innerHTML = visibleBubbles().map(buildSpectateBubbleHtml).join('');
   }
 
   function renderDock() {
@@ -409,6 +381,7 @@ export function createSpectateOverlayController(opts = {}) {
       const p = nextSpectatePace(model.control?.pace);
       void setControlPatch({ spectate_active: true, pace: p }, `🎬 观战节拍已切换：${{ slow: '🐢 慢速细品', normal: '▶ 标准观战', fast: '⚡ 全速推演' }[p] || p}`);
     } else if (act === 'toggle-feed') { model.feedOpen = !model.feedOpen; model.menuOpen = false; renderDock(); }
+    else if (act === 'cycle-bubble-scope') { model.bubbleScope = model.bubbleScope === 'current' ? 'all' : 'current'; renderBubbles(); renderDock(); }
     else if (act === 'exit-spectate') { void exitSpectate({ stopCampaign: false }); }
     else if (act === 'stop-campaign') { void exitSpectate({ stopCampaign: true }); }
     else if (act === 'finish-to-report') {
@@ -491,7 +464,7 @@ export function createSpectateOverlayController(opts = {}) {
     if (model.simSession) win?.__v2SimShell?.enterReplay?.(model.simSession, { silent: Boolean(cfg.autoJumpCard) });
     installGuards();
     renderDock();
-    if (Array.isArray(cfg.bubbleItems) && cfg.bubbleItems.length) pushBubbles(cfg.bubbleItems);
+    if (Array.isArray(cfg.bubbleItems) && cfg.bubbleItems.length) { pushBubbles(cfg.bubbleItems); renderDock(); }
     void postJson(`/api/p/agent_arena/seats/${encodeURIComponent(aid)}/spectate/control`, {
       spectate_active: true,
       paused: false,
@@ -542,7 +515,7 @@ export function createSpectateOverlayController(opts = {}) {
     return {
       active, agentId: model.agentId, agentName: model.agentName, replayUid: active ? model.replayUid : '',
       paused: Boolean(model.control?.paused), pace: model.control?.pace || 'normal',
-      cursorSeq: model.cursorSeq, bubblesCount: model.bubbles.length,
+      cursorSeq: model.cursorSeq, bubblesCount: visibleBubbles().length, bubbleScope: model.bubbleScope,
       animating: animator.isAnimating(), displayTime: model.simSession?.as_of_time || '',
     };
   }

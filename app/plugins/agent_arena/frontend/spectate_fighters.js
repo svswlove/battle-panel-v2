@@ -1,6 +1,7 @@
 // app/plugins/agent_arena/frontend/spectate_fighters.js · 全景观战独立可拖拽分体参战桌宠舞台（自由摆放、坐标记忆、点击切视角）
 import { esc, pct, clsSign } from '../../../web/shared/format.js';
 import { CHIBI_SKINS, renderChibiSpriteStack, resolveChibiSkinId } from './companion_sprites.js?v=0.9.2';
+import { buildOverheadStackHtml } from './spectate_multi_bubbles.js?v=0.9.2';
 
 export const SPECTATE_FIGHTERS_ID = 'aa-spectate-fighters';
 export const LS_SPECTATE_POS_KEY = 'v2.aa.spectate.petPos';
@@ -113,8 +114,12 @@ export function normalizeSpectateFighters(m) {
       ? `按住可自由拖拽摆放；点击秒切全景视角跟随「${p.name}」（${CHIBI_SKINS[skinId]?.label || skinId}）`
       : `按住可自由拖拽「${p.name}」（${CHIBI_SKINS[skinId]?.label || skinId}）至任意不挡图位置`;
 
+    const petId = String(p.agent_id || '');
+    const petStack = m.petBubbles && typeof m.petBubbles === 'object' ? m.petBubbles[petId] : null;
     let overheadHtml = '';
-    if (isCur) {
+    if (Array.isArray(petStack) && petStack.length) {
+      overheadHtml = buildOverheadStackHtml(petStack, { isPeer: !isCur });
+    } else if (isCur) {
       const txt = st.thought ? `“${esc(String(st.thought).slice(0, 44))}”` : esc(String(st.label || '推演中').slice(0, 26));
       const kBtn = st.ts_code
         ? ` <button type="button" class="aa-sp-stk" data-sp-kline="${esc(st.ts_code)}" data-sp-kname="${esc(st.stock_name || st.ts_code)}">${esc(st.stock_name || st.ts_code)}</button>`

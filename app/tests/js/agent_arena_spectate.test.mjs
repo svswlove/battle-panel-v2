@@ -16,6 +16,7 @@ import {
   MAX_BUBBLES,
 } from '../../plugins/agent_arena/frontend/spectate_overlay.js';
 import { nextSpectatePace } from '../../plugins/agent_arena/frontend/spectate_overlay_view.js';
+import { MAX_OVERHEAD_BUBBLES } from '../../plugins/agent_arena/frontend/spectate_multi_bubbles.js';
 import {
   PET_CARD_CSS,
   buildPetCardHtml,
@@ -882,4 +883,80 @@ test('cross-plugin companion_overlay imports match plugin.json version and multi
   assert.equal(zxNodes.length, 1, 'zhixia must never appear twice in document.body');
   c1.destroy();
   c2.destroy();
+});
+
+test('multi-pet spectate aggregates full-field bubbles, stacks max two overheads per pet, and toggles 全场/仅当前', async () => {
+  const pollQueue = [{
+    ok: true,
+    cursor_seq: 9,
+    control: { spectate_active: true, paused: false, pace: 'normal' },
+    sim_session: { session_id: 'tm_xq_1', as_of_date: '20261204', as_of_time: '09:45:00', day_index: 1, campaign_days: 5, equity: 501000, return_pct: 0.2, positions: [] },
+    agent_status: { icon: '🔭', label: '盘中侦查', thought: '本人想法5' },
+    feed_items: [],
+    bubble_items: [
+      { seq: 5, agent_id: 'xiaoqiao', agent_name: '狙击游资猫', kind: '盘中侦查', tone: 'dim', icon: '🔭', thought: '本人想法5', sim_time: '09:45' },
+      { seq: 5, agent_id: 'zhixia', agent_name: '趋势跟随猫', kind: '拍板买入', tone: 'up', icon: '🔥', thought: '同行想法5', ts_code: '300308.SZ', stock_name: '中际旭创', sim_time: '09:45' },
+      { seq: 6, agent_id: 'zhixia', agent_name: '趋势跟随猫', kind: '盘中侦查', tone: 'dim', icon: '🔭', thought: '同行想法6', sim_time: '09:45' },
+      { seq: 7, agent_id: 'zhixia', agent_name: '趋势跟随猫', kind: '果断卖出', tone: 'down', icon: '📤', thought: '同行想法7', ts_code: '300308.SZ', stock_name: '中际旭创', sim_time: '09:45' },
+    ],
+  }];
+  const { win, doc } = makeFakeEnv(pollQueue, []);
+  win.innerWidth = 1280; win.innerHeight = 800;
+  const ctl = createSpectateOverlayController({
+    win, doc, storage: null,
+    posStorage: { getItem: () => null, setItem() {}, removeItem() {} },
+    setTimer: () => 1, clearTimer: () => {}, setTick: () => 2, clearTick: () => {},
+  });
+  await ctl.start({
+    agentId: 'xiaoqiao', agentName: '狙击游资猫', replayUid: 'tm_xq_1', cursorSeq: 1, chibiSkin: 'whale',
+    simSession: { session_id: 'tm_xq_1', as_of_date: '20261204', as_of_time: '09:45:00', day_index: 1, campaign_days: 5, equity: 501000, return_pct: 0.2, positions: [] },
+    peerReplays: [
+      { agent_id: 'xiaoqiao', name: '狙击游资猫', replay_uid: 'tm_xq_1', chibi_skin: 'whale', day_index: 1, sim_time: '09:45', return_pct: 0.2, last_thought: '早盘先看戏' },
+      { agent_id: 'zhixia', name: '趋势跟随猫', replay_uid: 'tm_zx_1', chibi_skin: 'gemini', day_index: 1, sim_time: '09:45', return_pct: 1.0, last_thought: '趋势承接稳' },
+    ],
+  });
+  const hudMid = ctl.getHudElement();
+  assert.match(hudMid.innerHTML, /data-sp-bubble-scope="all"/);
+  assert.match(hudMid.innerHTML, /全场播报/);
+  assert.equal(ctl.getState().bubbleScope, 'all');
+
+  await ctl.pollOnce();
+  assert.equal(ctl.getState().bubblesCount, MAX_BUBBLES);
+  const topBubbles = ctl.getElement().children[0];
+  assert.match(topBubbles.innerHTML, /同行想法7/);
+  assert.match(topBubbles.innerHTML, /同行想法6/);
+  assert.match(topBubbles.innerHTML, /同行想法5/);
+  assert.doesNotMatch(topBubbles.innerHTML, /本人想法5/, '全场播报 top-right list keeps the 3 newest bells across all pets');
+  assert.match(topBubbles.innerHTML, /趋势跟随猫/, 'peer bubble carries the owner avatar+name badge');
+  assert.equal((topBubbles.innerHTML.match(/data-sp-bub-seq="zhixia:5"/g) || []).length, 1, 'composite key keeps same-seq bubbles from different pets distinct');
+
+  const fRoot = ctl.getFightersController().getElement();
+  const xqOverhead = fRoot.children[0].children[0];
+  const zxOverhead = fRoot.children[1].children[0];
+  assert.match(xqOverhead.innerHTML, /本人想法5/);
+  assert.equal((zxOverhead.innerHTML.match(/class="aa-sp-overhead/g) || []).length, MAX_OVERHEAD_BUBBLES);
+  assert.match(zxOverhead.innerHTML, /同行想法7/);
+  assert.match(zxOverhead.innerHTML, /同行想法6/);
+  assert.doesNotMatch(zxOverhead.innerHTML, /同行想法5/, 'third bubble evicted from a pet overhead stack');
+  assert.match(zxOverhead.innerHTML, /aa-sp-overhead is-peer is-down/, 'key trade keeps tone border hint');
+  assert.match(zxOverhead.innerHTML, /aa-sp-overhead is-peer is-prev/);
+  const prevPos = zxOverhead.innerHTML.indexOf(' is-prev');
+  const newestPos = zxOverhead.innerHTML.indexOf(' is-down');
+  assert.ok(prevPos > 0 && prevPos < newestPos, '旧条在上、最新条在最下紧贴宠物头顶');
+  assert.equal(fRoot.children[1].children[1].className, 'aa-sp-body-slot', 'right-click detail card anchor slot untouched by overhead stack');
+
+  const clickAct = (act) => hudMid.dispatch('click', { target: { closest: (sel) => (sel === '[data-sp-act]' ? { disabled: false, getAttribute: (k) => (k === 'data-sp-act' ? act : null) } : null) } });
+  clickAct('cycle-bubble-scope');
+  assert.equal(ctl.getState().bubbleScope, 'current');
+  assert.equal(ctl.getState().bubblesCount, 1);
+  assert.match(hudMid.innerHTML, /仅当前/);
+  assert.match(topBubbles.innerHTML, /本人想法5/);
+  assert.doesNotMatch(topBubbles.innerHTML, /同行想法7/);
+  clickAct('cycle-bubble-scope');
+  assert.equal(ctl.getState().bubbleScope, 'all');
+  assert.equal(ctl.getState().bubblesCount, MAX_BUBBLES);
+  assert.match(topBubbles.innerHTML, /同行想法7/);
+
+  await ctl.exitSpectate({ stopCampaign: false, silent: true });
+  ctl.destroy();
 });
