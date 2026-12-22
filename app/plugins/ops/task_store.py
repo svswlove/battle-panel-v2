@@ -9,7 +9,7 @@ import sys
 import threading
 import time
 from contextlib import contextmanager
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Callable, Dict, Iterator, List, Optional, Tuple
 
@@ -50,12 +50,15 @@ def default_ledger_path() -> Path:
     return paths.OUT_DIR / "ops" / "task_ledger.json"
 
 
+CST = timezone(timedelta(hours=8))
+
+
 def _now_iso(now_ts: Optional[float] = None) -> str:
-    return datetime.fromtimestamp(time.time() if now_ts is None else now_ts).strftime("%Y-%m-%d %H:%M:%S")
+    return datetime.fromtimestamp(time.time() if now_ts is None else now_ts, tz=CST).strftime("%Y-%m-%d %H:%M:%S")
 
 
 def _today_ymd() -> str:
-    return datetime.now().strftime("%Y%m%d")
+    return datetime.now(CST).strftime("%Y%m%d")
 
 
 def _pid_alive(pid: Any) -> bool:

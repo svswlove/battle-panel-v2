@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import json
 import re
-from datetime import datetime
 from typing import Any, Dict, Optional
 
 from app.shared.plugin_kit import load_sibling_module
@@ -21,7 +20,7 @@ _DATE_RE = re.compile(r"^\d{8}$")
 def normalize_date(raw: Optional[str]) -> str:
     clean = str(raw or "").strip().replace("-", "")
     if not clean:
-        return datetime.now().strftime("%Y%m%d")
+        return _store._today_ymd()
     if not _DATE_RE.fullmatch(clean):
         raise ValueError(f"日期格式必须为 YYYYMMDD：{raw}")
     return clean
