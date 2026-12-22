@@ -272,6 +272,31 @@ def ensure_live_date_rolled(state: dict[str, Any], d8: str, hms: str) -> dict[st
         return info
     return None
 
+def expire_intraday_day_orders(state: dict[str, Any], d8: str, hms: str) -> list[dict[str, Any]]:
+    """当日收盘后（>= 15:00:30）清理收盘前挂出且未成交的 DAY 挂单，立即释放冻结仓位与现金（保留 15:00 后预埋的隔夜限价单）。"""
+    cur_d8 = norm_date8(d8) or norm_date8(state.get("trade_date"))
+    sec = _am.parse_hms_seconds(hms)
+    if len(cur_d8) != 8 or sec is None or sec < 15 * 3600 + 30:
+        return []
+    expired, keep = [], []
+    for o in (state.get("pending_orders") or []):
+        if not isinstance(o, dict):
+            continue
+        o_d8 = norm_date8(o.get("trade_date")) or cur_d8
+        ca = str(o.get("created_at") or "").strip()
+        ca_hms = ca.split(" ", 1)[1].strip() if " " in ca else ""
+        ca_sec = _am.parse_hms_seconds(ca_hms) if ca_hms else 0
+        placed_before_close = (o_d8 < cur_d8) or (o_d8 == cur_d8 and (ca_sec is None or ca_sec <= 15 * 3600))
+        if str(o.get("tif") or "DAY").upper() == "DAY" and placed_before_close:
+            expired.append({**o, "status": "EXPIRED", "expired_at": f"{cur_d8[:4]}-{cur_d8[4:6]}-{cur_d8[6:8]} {hms[:8]}"})
+        else:
+            keep.append(o)
+    if not expired:
+        return []
+    state["pending_orders"] = keep
+    sync_frozen_fields(state)
+    return expired
+
 # ------------------------------------------------------------ 确定性写实撮合（委托 ashare_matching）
 
 def _outcome(status: str, code: str, reason: str, order: dict[str, Any]) -> dict[str, Any]:

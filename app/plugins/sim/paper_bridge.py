@@ -19,7 +19,7 @@ from app.core.contract import atomic_write_json_file, get_hook, get_sim_context,
 from app.plugins.sim import matching as _matching, replay as _replay
 from app.plugins.sim._helpers import DEFAULT_INITIAL_CASH, active_conds, append_equity_point, date8_to_iso, find_cond as _find_cond, make_pending_rec as _make_pending_rec, norm_date8, now_str, pending_rem, today8, update_partial_fill
 from app.plugins.sim.market_data import SimMarketData
-from app.plugins.sim.matching import apply_fill_to_state, build_spot_bar_from_pack, calc_fees, can_cancel_order, compute_available_qty, compute_equity, ensure_live_date_rolled, evaluate_cond_orders, execute_order, is_etf, is_trading_session, live_can_cancel_status, live_session_status, normalize_ts_code, round_price, sync_frozen_fields, universe_lock
+from app.plugins.sim.matching import apply_fill_to_state, build_spot_bar_from_pack, calc_fees, can_cancel_order, compute_available_qty, compute_equity, ensure_live_date_rolled, evaluate_cond_orders, execute_order, expire_intraday_day_orders, is_etf, is_trading_session, live_can_cancel_status, live_session_status, normalize_ts_code, round_price, sync_frozen_fields, universe_lock
 from app.plugins.sim.store import SimStore
 
 __all__ = ["DEFAULT_LIVE_UID", "SimPaperOrderError", "SimPaperServiceAdapter", "collect_live_wanted_codes", "dispatch_live_quotes", "ensure_live_date_rolled", "ensure_live_universe", "has_duplicate_active_order", "import_legacy_paper", "is_live_paper_takeover_enabled", "load_legacy_paper_executions", "register_paper_bridge", "sync_paper_account_mirror"]
@@ -206,8 +206,7 @@ class SimPaperServiceAdapter:
         self._session_ok = self._default_sess_fn
         self._place_lock, self.broker = universe_lock(uid), _SimBrokerShim(self)
 
-    def _default_session_ok(self) -> bool:
-        return self._session_status()[0]
+    def _default_session_ok(self) -> bool: return self._session_status()[0]
 
     def _session_status(self, state: dict[str, Any] | None = None) -> tuple[bool, str]:
         if self._session_ok is not self._default_sess_fn:
@@ -237,9 +236,14 @@ class SimPaperServiceAdapter:
             _replay.sync_fast_state_to_disk(self.store, self.uid)
         st = self._state()
         d8, hms = self._cur_date_time(st)
-        if roll_live and not self.is_replay_mode and ensure_live_date_rolled(st, d8, hms) is not None:
-            st = self.store.save_universe(st)
-            sync_paper_account_mirror(self.store, st)
+        if roll_live and not self.is_replay_mode:
+            rolled = ensure_live_date_rolled(st, d8, hms) is not None
+            expired = expire_intraday_day_orders(st, d8, hms)
+            for ex_po in expired:
+                self.store.append_decision(self.uid, {"order_id": str(ex_po.get("order_id") or ""), "ts": str(ex_po.get("expired_at") or f"{date8_to_iso(d8)} {hms}"), "trade_date": d8, "action": "CANCEL", "logic_tag": "收盘失效", "ts_code": str(ex_po.get("ts_code") or ""), "note": "日内挂单收盘未成交自动失效解冻"})
+            if rolled or expired:
+                st = self.store.save_universe(st)
+                sync_paper_account_mirror(self.store, st)
         return st, d8, hms
 
     def _read_state_rolled(self) -> tuple[dict[str, Any], str]:
@@ -271,9 +275,7 @@ class SimPaperServiceAdapter:
     def account(self) -> dict[str, Any]: return _state_to_paper_account_dict(*self._read_state_rolled())
     def cash(self) -> float: return round(float(self._state().get("cash") or 0.0), 2)
     def frozen_cash(self) -> float: return _calc_frozen_cash(self._state())
-    def available_cash(self) -> float:
-        st = self._state()
-        return round(max(0.0, round(float(st.get("cash") or 0.0), 2) - _calc_frozen_cash(st)), 2)
+    def available_cash(self) -> float: return round(max(0.0, round(float((st := self._state()).get("cash") or 0.0), 2) - _calc_frozen_cash(st)), 2)
     def position(self, code: str) -> dict[str, Any]: return (self.account().get("positions") or {}).get(normalize_ts_code(code)) or {}
     def account_view(self) -> dict[str, Any]: return self._build_account_view(*self._read_state_rolled())
     def wanted_codes(self) -> list[str]: return sorted(_extract_state_codes(self._state(), include_positions=True, normalize=False))
@@ -544,18 +546,19 @@ class SimPaperServiceAdapter:
                     keep.append(po)
             st["pending_orders"] = keep
             self._sync_frozen_fields(st)
-            if changed:
-                self._commit_state(st, mirror=True)
+            if changed: self._commit_state(st, mirror=True)
             return filled
 
     def maybe_drive_pending(self, throttle_s: float = 2.0) -> dict[str, Any]:
-        if self.is_replay_mode:
-            return {"driven": False, "reason": "replay"}
-        now_m = time.monotonic()
+        if self.is_replay_mode or not self._session_status()[0]:
+            return {"driven": False, "reason": "replay" if self.is_replay_mode else "closed"}
+        now_m, (d8, hms) = time.monotonic(), self._cur_date_time(self._state())
+        cur_clk = int(_dt.datetime.strptime(f"{d8} {hms[:8]}", "%Y%m%d %H:%M:%S").timestamp()) if len(d8) == 8 else 0
         with _DRIVE_LOCK:
-            if throttle_s > 0 and (now_m - _LAST_DRIVE_TS.get(self.uid, 0.0)) < float(throttle_s):
+            prev_m, prev_clk = _LAST_DRIVE_TS.get(self.uid, (0.0, 0)) if isinstance(_LAST_DRIVE_TS.get(self.uid), tuple) else (float(_LAST_DRIVE_TS.get(self.uid) or 0.0), cur_clk)
+            if throttle_s > 0 and (now_m - prev_m) < float(throttle_s) and 0 <= (cur_clk - prev_clk) < float(throttle_s):
                 return {"driven": False, "reason": "throttled"}
-            _LAST_DRIVE_TS[self.uid] = now_m
+            _LAST_DRIVE_TS[self.uid] = (now_m, cur_clk)
         try:
             if not (codes := sorted(_extract_state_codes(self._state(), include_positions=False, normalize=True))):
                 return {"driven": False, "reason": "idle"}
@@ -567,14 +570,9 @@ class SimPaperServiceAdapter:
 
     def on_quotes(self, quotes: dict[str, dict[str, Any]]) -> None:
         if not self.is_replay_mode and isinstance(quotes, dict) and quotes:
-            with contextlib.suppress(Exception):
-                self.evaluate(quotes)
-                self.match_pending(quotes)
+            with contextlib.suppress(Exception): self.evaluate(quotes); self.match_pending(quotes)
 
-# ------------------------------------------------------------ paper.service 钩子注册与旧流水导入
-
-def is_live_paper_takeover_enabled() -> bool:
-    return (not os.environ.get("PANEL_V2_PAPER_DIR", "").strip()) and os.environ.get("PANEL_V2_SIM_TAKEOVER_PAPER", "0").strip() == "1"
+def is_live_paper_takeover_enabled() -> bool: return (not os.environ.get("PANEL_V2_PAPER_DIR", "").strip()) and os.environ.get("PANEL_V2_SIM_TAKEOVER_PAPER", "0").strip() == "1"
 
 def register_paper_bridge(ctx: Any, store: SimStore, md: SimMarketData, *, fallback_hook: Callable[[], Any] | None = None) -> Callable[[], Any]:
     prev_hook = fallback_hook if callable(fallback_hook) else get_hook("paper.service")

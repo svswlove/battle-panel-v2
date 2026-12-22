@@ -165,6 +165,13 @@ def register(ctx: Any) -> APIRouter:
             _paper_bridge.sync_paper_account_mirror(store, saved)
         return saved
 
+    def _refresh_live_st(uid: str, *, throttle_s: float = 1.5) -> dict[str, Any]:
+        adp = _paper_bridge.SimPaperServiceAdapter(store, md, ctx, uid=uid, is_replay_mode=False)
+        with universe_lock(uid):
+            adp._prepare_state(sync_fast=False, roll_live=True)  # noqa: SLF001
+        adp.maybe_drive_pending(throttle_s=throttle_s)
+        return _require_universe(store, uid)
+
     @router.get("/bootstrap")
     def bootstrap() -> dict[str, Any]:
         live_st, replay_sess, idx = _paper_bridge.ensure_live_universe(store), _replay.get_active_replay(store, md), store.get_index()
@@ -186,11 +193,7 @@ def register(ctx: Any) -> APIRouter:
     def get_universe_detail(uid: str) -> dict[str, Any]:
         st = _require_universe(store, uid)
         if st.get("mode") == "live_paper":
-            with universe_lock(uid):
-                st, cur_bj = _require_universe(store, uid), _matching.now_beijing()
-                if ensure_live_date_rolled(st, cur_bj.strftime("%Y%m%d"), cur_bj.strftime("%H:%M:%S")) is not None:
-                    st = store.save_universe(st)
-                    _paper_bridge.sync_paper_account_mirror(store, st)
+            st = _refresh_live_st(uid, throttle_s=1.0)
         return _build_universe_detail(ctx, store, md, st)
 
     @router.post("/universe/{uid}/reset")
@@ -229,6 +232,8 @@ def register(ctx: Any) -> APIRouter:
 
     @router.post("/universe/{uid}/order")
     def place_universe_order(uid: str, body: OrderBody) -> dict[str, Any]:
+        if _require_universe(store, uid).get("mode") == "live_paper":
+            _refresh_live_st(uid, throttle_s=0.0)
         with _locked_st(uid) as st:
             ts, side = _require_ts(body.ts_code, body.code), str(body.side or "BUY").upper()
             is_live, d8, hms, *_ = _session_ctx(st, ctx)
@@ -298,10 +303,14 @@ def register(ctx: Any) -> APIRouter:
 
     @router.post("/universe/{uid}/pass")
     def record_universe_pass(uid: str, body: Optional[PassBody] = None) -> dict[str, Any]:  # type: ignore[valid-type]
+        if _require_universe(store, uid).get("mode") == "live_paper":
+            _refresh_live_st(uid, throttle_s=1.5)
         with _locked_st(uid) as st:
             b = body or PassBody()
-            td = str(st.get("trade_date") or today8())
-            sim_t = str(st.get("sim_time") or "").strip()
+            is_live, td, hms, *_ = _session_ctx(st, ctx)
+            if is_live and ensure_live_date_rolled(st, td, hms) is not None:
+                st = _save_and_sync(st, uid)
+            sim_t = hms if is_live else str(st.get("sim_time") or "").strip()
             rec: dict[str, Any] = {"trade_date": td, "action": "PASS", "ts_code": normalize_ts_code(b.ts_code) if b.ts_code else "", "logic_tag": b.logic_tag, "mood_tag": b.mood_tag, "note": b.note}
             if sim_t:
                 rec["ts"] = f"{td[:4]}-{td[4:6]}-{td[6:8]} {sim_t}" if len(td) == 8 and td.isdigit() else f"{td} {sim_t}"
