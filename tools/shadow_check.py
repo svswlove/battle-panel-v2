@@ -50,6 +50,7 @@ DECLARED_NEW_ROUTES: dict[str, str] = {
     "/api/ops/topology": "后台动态运维拓扑聚合与因果故障传播（ops，2026-12-10）",
     "/api/ops/pulse": "后台 5 秒轻量真实心跳脉动（ops，2026-12-10）",
     "/api/ops/log": "后台白名单脱敏只读日志读取（ops，2026-12-10）",
+    **_prefixed("/api/ops/tasks", ("", "/{job_id}/log", "/{job_id}/pause", "/{job_id}/run"), "Phase 1 影子期运维任务中心查询/日志/暂停/单跑接口（ops，2026-12-21）"),
     "/api/p/amv/research": "AMV 板块与个股研究（迁入 amv 插件）",
     "/api/p/thermometer/breadth_880": "880005/880006 涨跌家数（迁入 thermometer 插件）",
     "/api/p/dashboard/dashboard": "仪表盘状态快照（迁入 dashboard 插件）",

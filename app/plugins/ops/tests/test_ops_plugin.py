@@ -318,9 +318,19 @@ def test_ops_json_passthrough(env: Env) -> None:
     assert body == _OPS_SAMPLE, "只读透传，不改形状不补键"
 
 
-def test_ops_json_refresh_param_is_compatible(env: Env) -> None:
+def test_ops_json_refresh_param_is_compatible(env: Env, monkeypatch: pytest.MonkeyPatch) -> None:
+    seen: dict[str, object] = {}
+
+    class _FakeOpsStatus:
+        @staticmethod
+        def build(force: bool = False, write: bool = True) -> dict[str, object]:
+            seen.update({"force": force, "write": write})
+            return {"meta": {"updated_at": "2026-10-23 20:00:13"}, "summary": {"tasks_total": 22}}
+
+    monkeypatch.setattr(core_ops_run, "_load_legacy", lambda: _FakeOpsStatus())
     env.put_panel("ops", _OPS_SAMPLE)
     assert env.client.get("/api/ops.json?refresh=1").json() == _OPS_SAMPLE
+    assert seen == {"force": True, "write": True}
 
 
 def test_ops_json_missing_404(env: Env) -> None:

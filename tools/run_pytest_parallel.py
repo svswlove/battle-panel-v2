@@ -124,8 +124,9 @@ def _run_shard(shard_idx: int, files: list[str], timeout_s: int, *, isolate_out_
     paper_dir = tmp_dir / "paper"
     cache_dir = tmp_dir / "pytest_cache"
     paper_dir.mkdir(parents=True, exist_ok=True)
+    base_env = {k: v for k, v in os.environ.items() if k != "PANEL_KLINE_LOCAL"}
     env = {
-        **os.environ,
+        **base_env,
         "PANEL_V2_PYTHON": PY,
         "PANEL_V2_PAPER_DIR": str(paper_dir),
         "PANEL_V2_FEED": "0",

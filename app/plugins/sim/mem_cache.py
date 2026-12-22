@@ -187,12 +187,18 @@ class SimMemCache:
     def hist_call(self, fn_name: str, *args: Any, **kwargs: Any) -> Any:
         if (fn := self._hist_call_fn()) is None:
             return None
-        try:
-            return fn(fn_name, *args, **kwargs)
-        except PermissionError:
-            raise
-        except Exception:  # noqa: BLE001
-            return None
+        for attempt in range(3):
+            try:
+                return fn(fn_name, *args, **kwargs)
+            except PermissionError:
+                raise
+            except Exception as exc:  # noqa: BLE001
+                msg = f"{type(exc).__name__} {exc}".lower()
+                if attempt < 2 and (isinstance(exc, (TimeoutError, ConnectionError)) or any(t in msg for t in ("timeout", "timed out", "transport", "connection", "eof", "reset"))):
+                    time.sleep(0.25 * (attempt + 1))
+                    continue
+                return None
+        return None
 
     def has_hist_call(self) -> bool:
         return self._hist_call_fn() is not None

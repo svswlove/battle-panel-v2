@@ -27,9 +27,17 @@ function Write-LogTee {
 
 try {
     Log "ensure 8810"
-    & (Join-Path $PSScriptRoot "ensure_8810.ps1") -Once *>&1 | Write-LogTee -Path $log
-    if ($LASTEXITCODE -ne 0) {
-        Log "ensure_8810 FAILED exit=$LASTEXITCODE"
+    $prevFeed = $env:PANEL_V2_FEED
+    $prevKlineLocal = $env:PANEL_KLINE_LOCAL
+    try {
+        & (Join-Path $PSScriptRoot "ensure_8810.ps1") -Once *>&1 | Write-LogTee -Path $log
+        $ensureExit = $LASTEXITCODE
+    } finally {
+        $env:PANEL_V2_FEED = $prevFeed
+        $env:PANEL_KLINE_LOCAL = $prevKlineLocal
+    }
+    if ($ensureExit -ne 0) {
+        Log "ensure_8810 FAILED exit=$ensureExit"
         exit 1
     }
 

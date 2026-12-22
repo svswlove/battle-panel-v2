@@ -372,3 +372,15 @@ def test_backfill_status_running_reads_state_file(monkeypatch: pytest.MonkeyPatc
     path.write_text(json.dumps({"ts": time.strftime("%Y-%m-%d %H:%M:%S"),
                                 "status": "done"}), encoding="utf-8")
     assert ops_run._backfill_status_running() is False
+
+
+def test_with_engine_path_evicts_shadow_namespace_common(monkeypatch: pytest.MonkeyPatch) -> None:
+    """当 tools/common 命名空间包先被缓存到 sys.modules['common'] 时，_with_engine_path 必须清理并还原 engine/common。"""
+    if not (core_paths.WS / "engine" / "common" / "__init__.py").is_file():
+        pytest.skip("engine/common 不在当前工作区")
+    fake_ns = types.ModuleType("common")
+    fake_ns.__file__ = None  # 模拟 PEP 420 命名空间包（如 tools/common）
+    monkeypatch.setitem(sys.modules, "common", fake_ns)
+    with ops_run._with_engine_path():
+        import common.trading_calendar as tc  # noqa: PLC0415
+        assert callable(getattr(tc, "is_trading_day", None))

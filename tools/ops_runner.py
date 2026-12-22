@@ -101,14 +101,29 @@ def _backfill_status_running() -> bool:
 
 @contextmanager
 def _with_engine_path() -> Iterator[None]:
-    engine_dir = str(paths.WS / "engine")
+    engine_path = (paths.WS / "engine").resolve()
+    engine_dir = str(engine_path)
     if inserted := (engine_dir not in sys.path):
-        sys.path.append(engine_dir)
+        sys.path.insert(0, engine_dir)
+    saved_common: dict[str, Any] = {}
+    if (engine_path / "common" / "__init__.py").is_file():
+        bad = [
+            k for k, m in list(sys.modules.items())
+            if (k == "common" or k.startswith("common."))
+            and (not getattr(m, "__file__", None) or engine_path not in Path(getattr(m, "__file__")).resolve().parents)
+        ]
+        if bad:
+            for k in [m for m in list(sys.modules) if m == "common" or m.startswith("common.")]:
+                saved_common[k] = sys.modules.pop(k)
     try:
         yield
     finally:
         if inserted:
             sys.path[:] = [p for p in sys.path if p != engine_dir]
+        if saved_common:
+            for k in [m for m in list(sys.modules) if m == "common" or m.startswith("common.")]:
+                sys.modules.pop(k, None)
+            sys.modules.update(saved_common)
 
 def _load_module(path: Path, module_name: str, required: tuple[str, ...], cache_key: str | None = None,
                  add_legacy_paths: bool = True, missing_msg: str = "旧仓模块不存在：%s") -> Any:

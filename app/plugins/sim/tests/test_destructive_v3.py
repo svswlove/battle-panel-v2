@@ -529,10 +529,14 @@ def test_v3_panic_all_session_boundaries_and_flat_freeze(tmp_path: Path, monkeyp
         app = core_main.create_app()
         client = TestClient(app)
 
-        # 选取 panic_breadth.json 中最新且有真机 1m 的交易日（优先 20261211）
+        # 选取 panic_breadth.json 中近期已完成且在真机 TDX 1m 留存窗口内的交易日（取倒数第2或最新已完成日，保证 campaign_days=2 始终有足够样本且不随自然日滑出 1m 窗口）
         pb_doc = json.loads(paths.panel_path("panic_breadth").read_text(encoding="utf-8"))
-        pb_series = pb_doc.get("series") or []
-        target_row = next((r for r in reversed(pb_series) if str(r.get("date") or "") == "20261211"), pb_series[-1])
+        pb_series = [
+            r for r in (pb_doc.get("series") or [])
+            if isinstance(r, dict) and r.get("date") and r.get("panic") is not None and r.get("limit_down") is not None
+        ]
+        assert pb_series, "panic_breadth.json 缺少有效历史序列"
+        target_row = pb_series[-2] if len(pb_series) >= 2 else pb_series[-1]
         target_d8 = str(target_row["date"])
 
         r_start = client.post(
