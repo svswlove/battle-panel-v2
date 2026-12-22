@@ -227,11 +227,13 @@ export function buildSpectatePopoverHtml(m) {
   const positions = Array.isArray(sess.positions) ? sess.positions : [];
 
   const posChips = positions.length
-    ? positions.slice(0, 4).map((p) => {
+    ? positions.slice(0, 6).map((p) => {
         const pCls = clsSign(p.pnl_pct, 'aa-up', 'aa-down');
         return `<button type="button" class="aa-sp-stk" data-sp-kline="${esc(p.ts_code)}" data-sp-kname="${esc(p.name)}" title="点击查看回放 K 线（自动绘出 AI 买卖点与止损线）">${esc(p.name || p.ts_code)} <span class="aa-num ${pCls}">${pct(p.pnl_pct)}</span>${p.stop_loss_1r ? `<small class="aa-mono">止${fmtNum(p.stop_loss_1r, 2)}</small>` : ''}</button>`;
       }).join('')
     : '<span class="aa-sub">当前空仓盯盘中</span>';
+
+  const recentOps = (m.feedItems || []).slice().reverse().slice(0, 5).map((f) => `<div class="aa-sp-feed-row"><span class="aa-mono">${esc(f.sim_time || '--:--')}</span><span>${esc(f.icon)}</span><b>${esc(f.kind)}</b>${f.ts_code ? `<button type="button" class="aa-sp-stk" data-sp-kline="${esc(f.ts_code)}" data-sp-kname="${esc(f.stock_name)}">${esc(f.stock_name || f.ts_code)}</button>` : ''}<span>${esc((f.thought || f.detail || '').slice(0, 32))}</span></div>`).join('');
 
   const feedRows = (m.feedItems || []).slice().reverse().slice(0, 10).map((f) => `
     <div class="aa-sp-feed-row">
@@ -250,11 +252,13 @@ export function buildSpectatePopoverHtml(m) {
         ${m.blindMode ? '<span class="aa-badge is-sleeping">🕶️ 盲测传译</span>' : ''}
       </div>
       <div class="aa-sp-pos-row" style="width:100%">${posChips}</div>
+      ${recentOps ? `<div style="width:100%;display:flex;flex-direction:column;gap:3px;border-top:1px dashed var(--line-soft);padding-top:5px"><span class="aa-sub" style="font-size:0.64rem">最近操作</span>${recentOps}</div>` : ''}
       <div class="aa-sp-bar" style="width:100%;justify-content:space-between">
         <div class="aa-sp-pos-row">
           <button type="button" class="aa-sp-chip" data-sp-jump="intraday.main">盘中</button>
           <button type="button" class="aa-sp-chip" data-sp-jump="sector.board">板块</button>
           <button type="button" class="aa-sp-chip" data-sp-jump="event.main">快讯</button>
+          <button type="button" class="aa-sp-chip" data-sp-jump="sim.dojo" title="前往模拟道场查看完整账本">道场</button>
         </div>
         <div class="aa-sp-pos-row">
           <button type="button" class="aa-sp-ibtn" data-sp-act="exit-spectate" title="退出全屏观战回实盘（AI 在后台继续跑完战役）">🚪 退出观战</button>

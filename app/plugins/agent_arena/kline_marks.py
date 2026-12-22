@@ -211,15 +211,27 @@ def _collect_universe_marks_and_stop(
         positions = (st_doc.get("positions") or {}) if isinstance(st_doc, dict) else {}
         matched_pos = next((pos for c, pos in positions.items() if _code_matches(c, target_code) and isinstance(pos, dict) and int(pos.get("qty") or 0) > 0), None)
         if matched_pos is not None:
-            stop_px = _sf(matched_pos.get("stop_loss_1r"))
+            initial_stop_px = _sf(matched_pos.get("stop_loss_1r"))
+            stop_px = initial_stop_px
+            stop_src = "position_1r" if stop_px else ""
             if not stop_px and mode == "live_paper" and isinstance(soul, dict):
                 plan = next((p for p in reversed(soul.get("open_plans") or []) if isinstance(p, dict) and _code_matches(p.get("ts_code"), target_code) and _sf(p.get("stop_loss_1r"))), None)
                 if plan:
                     stop_px = _sf(plan.get("stop_loss_1r"))
+                    stop_src = "plan"
             if not stop_px:
                 last_buy = next((m for m in reversed(marks) if m["side"] == "BUY" and _sf(m.get("stop_loss_1r"))), None)
                 if last_buy:
                     stop_px = _sf(last_buy.get("stop_loss_1r"))
+                    stop_src = "last_buy"
+            cond_orders = (st_doc.get("cond_orders") or []) if isinstance(st_doc, dict) else []
+            active_stop_co = next(
+                (co for co in reversed(cond_orders) if isinstance(co, dict) and str(co.get("status") or "ACTIVE").upper() == "ACTIVE" and str(co.get("side") or "SELL").upper() == "SELL" and str(co.get("type") or "").lower() in ("stop_loss", "trailing_sell") and _code_matches(co.get("ts_code") or co.get("code"), target_code) and (_sf(co.get("trigger_price")) or 0) > 0),
+                None,
+            )
+            if active_stop_co:
+                stop_px = _sf(active_stop_co.get("trigger_price"))
+                stop_src = "cond_order"
             if stop_px and stop_px > 0:
                 cost = _sf(matched_pos.get("avg_cost") or matched_pos.get("cost_price")) or 0.0
                 lp = _sf(matched_pos.get("last_price")) or cost
@@ -232,6 +244,8 @@ def _collect_universe_marks_and_stop(
                     "css_var": c_var,
                     "avatar_rows": av_rows,
                     "stop_loss_1r": round(stop_px, 3),
+                    "initial_stop_loss_1r": round(initial_stop_px, 3) if initial_stop_px else None,
+                    "stop_source": stop_src,
                     "avg_cost": round(cost, 3) if cost > 0 else None,
                     "qty": int(matched_pos.get("qty") or 0),
                     "pnl_pct": round((lp / cost - 1.0) * 100.0, 2) if cost > 0 else None,

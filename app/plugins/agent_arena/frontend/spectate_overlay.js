@@ -43,6 +43,10 @@ export function createSpectateOverlayController(opts = {}) {
       }
     },
     onOpenKline: (code, sname) => openArenaKline(code, sname, doc),
+    onContextPet: (aid, uid) => {
+      if (aid && uid && (aid !== model.agentId || uid !== model.replayUid)) void switchSpectateSeat(aid, uid).then(() => { model.menuOpen = true; renderDock(); });
+      else { model.menuOpen = !model.menuOpen; renderDock(); }
+    },
   });
 
   function showReplayNews(items) {
@@ -248,7 +252,12 @@ export function createSpectateOverlayController(opts = {}) {
 
   function onDocCaptureClick(ev) {
     if (!active) return;
-    if (model.menuOpen && !ev.target?.closest?.('.aa-sp-menu,[data-sp-act="toggle-menu"]')) { model.menuOpen = false; renderDock(); }
+    if (model.menuOpen && !ev.target?.closest?.('.aa-sp-menu,[data-sp-act="toggle-menu"],[data-sim-act="open_sim"]')) { model.menuOpen = false; renderDock(); }
+    const ledgerHit = ev.target?.closest?.('[data-sim-act="open_sim"]');
+    if (ledgerHit && ledgerHit.closest?.('.sim-hud')) {
+      ev.preventDefault?.(); ev.stopPropagation?.(); ev.stopImmediatePropagation?.();
+      model.menuOpen = !model.menuOpen; renderDock(); return;
+    }
     const exitHit = ev.target?.closest?.('[data-sim-act="exit"]');
     const inHud = exitHit && exitHit.closest?.('.sim-hud');
     if (inHud) {
@@ -545,7 +554,7 @@ export function createSpectateOverlayController(opts = {}) {
     try {
       const r = await rawFetch(`/api/p/agent_arena/seats/${encodeURIComponent(nextAid)}/spectate/poll?since_seq=-1&replay_uid=${encodeURIComponent(nextUid)}&heartbeat=1`, { headers: { Accept: 'application/json' }, cache: 'no-store' });
       const poll = r.ok ? await r.json() : null;
-      if (!poll?.sim_session) { emitArenaToast('切换视角失败：目标席位暂不可用', doc); return; }
+      if (!poll?.sim_session) { try { storage?.removeItem?.(SPECTATE_SS_KEY); } catch {} emitArenaToast('切换视角失败：目标席位暂不可用', doc); return; }
       if (prevAid && prevAid !== nextAid) void postJson(`/api/p/agent_arena/seats/${encodeURIComponent(prevAid)}/spectate/control`, { spectate_active: false, paused: false }).catch(() => null);
       await start({
         agentId: poll.agent_id || nextAid, agentName: poll.agent_name || nextAid,
@@ -559,7 +568,16 @@ export function createSpectateOverlayController(opts = {}) {
     } catch (err) { emitArenaToast(`切换视角失败：${err?.message || err}`, doc); }
   }
 
-  return { start, exitSpectate, pollOnce, togglePause, destroy, getState, getElement: () => layerEl, getHudElement: () => hudMidEl, getFightersController: () => fightersCtl };
+  function restoreFromStorage() {
+    if (active) return false;
+    try {
+      const saved = JSON.parse(storage?.getItem?.(SPECTATE_SS_KEY) || 'null');
+      if (saved?.agentId && saved?.replayUid) { void switchSpectateSeat(String(saved.agentId), String(saved.replayUid)); return true; }
+    } catch {}
+    return false;
+  }
+
+  return { start, exitSpectate, pollOnce, togglePause, restoreFromStorage, destroy, getState, getElement: () => layerEl, getHudElement: () => hudMidEl, getFightersController: () => fightersCtl };
 }
 
 const GLOBAL_SPECTATE_KEY = '__v2ArenaSpectateOverlay';
@@ -575,5 +593,6 @@ export function getSpectateOverlay(onStateChange) {
     if (gWin) gWin[GLOBAL_SPECTATE_KEY] = singletonCtl;
   }
   if (typeof onStateChange === 'function') singletonCtl._subs?.add?.(onStateChange);
+  if (gWin && !singletonCtl._restoreAttempted) { singletonCtl._restoreAttempted = true; singletonCtl.restoreFromStorage?.(); }
   return singletonCtl;
 }

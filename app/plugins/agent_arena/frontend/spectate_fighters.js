@@ -263,6 +263,11 @@ export function createSpectateFightersController(opts = {}) {
     unitEl.addEventListener?.('pointerup', (ev) => finishDrag(ev, false));
     unitEl.addEventListener?.('pointercancel', (ev) => finishDrag(ev, true));
     unitEl.addEventListener?.('dragstart', (ev) => ev.preventDefault?.());
+    unitEl.addEventListener?.('contextmenu', (ev) => {
+      ev.preventDefault?.();
+      ev.stopPropagation?.();
+      opts.onContextPet?.(entry.agentId, entry.replayUid);
+    });
     unitEl.addEventListener?.('click', (ev) => {
       if (entry.suppressNextClick) {
         entry.suppressNextClick = false;
