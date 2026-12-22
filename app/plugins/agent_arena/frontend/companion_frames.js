@@ -418,7 +418,7 @@ export function renderBubbleInnerHtml(m, pose, tcCls, nowMs = Date.now()) {
   }
   const sigHtml = m.scoreSignal ? renderScoreSignalBubbleHtml(m.scoreSignal, tcCls) : '';
   if (sigHtml) return sigHtml;
-  const clashHtml = renderClashSideBubbleHtml(m.snapshot?.companion?.clash, m.snapshot?.seat?.agent_id || '', Boolean(m.isPrimary));
+  const clashHtml = renderClashSideBubbleHtml(m.snapshot?.companion?.clash, m.snapshot?.seat?.agent_id || '');
   if (clashHtml) {
     const isSolo = clashHtml.includes('is-solo');
     return `<div class="aa-cp-clash-strip${isSolo ? ' is-solo' : ''}">${clashHtml}</div>`;

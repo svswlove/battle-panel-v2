@@ -75,14 +75,11 @@ test('floating bubble renders only each pet own stance without duplicating VS ca
   assert.notEqual(bubA, bubB);
 });
 
-test('unmatched agent falls back to full VS strip only on primary pet', () => {
+test('unmatched agent returns empty string on both primary and secondary pets', () => {
   const primaryBub = renderBubbleInnerHtml(makeModel('other_pet', true), BASE_POSE, 'is-blue');
   const secondaryBub = renderBubbleInnerHtml(makeModel('third_pet', false), BASE_POSE, 'is-teal');
 
-  assert.match(primaryBub, /aa-cp-clash-strip"/);
-  assert.match(primaryBub, /aa-cp-clash-vs/);
-  assert.match(primaryBub, /狙击游资猫/);
-  assert.match(primaryBub, /趋势跟随猫/);
+  assert.equal(primaryBub, '');
   assert.equal(secondaryBub, '');
 });
 

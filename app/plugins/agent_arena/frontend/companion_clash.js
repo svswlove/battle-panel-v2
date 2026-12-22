@@ -44,7 +44,7 @@ export function renderClashSideBubbleHtml(clash, activeAgentId = '', isPrimary =
   if (mine) {
     return `<div class="aa-cp-clash is-solo" role="status" aria-label="${esc(mine.name)}：${esc(mine.bubble || mine.stance_label)}">${renderClashSideItemHtml(mine, activeAgentId, true)}</div>`;
   }
-  return isPrimary ? renderClashStripHtml(clash, activeAgentId) : '';
+  return '';
 }
 
 export function renderScoreSignalBubbleHtml(sig, tcCls = '') {
