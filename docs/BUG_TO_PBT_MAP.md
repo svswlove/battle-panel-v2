@@ -14,10 +14,11 @@ Complete 100% traceability matrix mapping all **75 historical commits** matching
 | `app/tests/pbt_security_contracts.py` | Review/concept/alert/news XSS & SVG path containment, `check_panel_consistency` C1/C2, frontend ESM/STYLE_ID/theme/DOM contracts, ops freshness/off-hours, desktop workspace guard & CI hygiene |
 | `app/tests/test_historical_bugs_pbt.py` | Pytest entrypoint, framework self-tests, and 100% traceability gate against this document |
 
-## Complete 80/80 Commit Matrix
+## Complete 81/81 Commit Matrix
 
 | Commit | Date | Root Cause | Property Invariant | Test Function |
 |---|---|---|---|---|
+| `960150a` | 2026-12-22 | `ops_runner.check_script()` dialed `_load_legacy()` on invalid/injected script names in CI without legacy `engine/`, and `task_store._now_iso()`/`_today_ymd()`/`task_runner.normalize_date()` used OS local naive time instead of CST, bypassing scheduler cooldown on UTC runners | Invalid script names rejected with `ValueError` before legacy load; CST ledger timestamps preserve scheduler cooldown and date-boundary invariants | `test_pbt_ops_portable_ci_and_optional_dep_hygiene` |
 | `21db338` | 2026-12-22 | Arena gateway lacked `cancel_order`, `pending_orders` details, `compact`/`sections` brief trimming, gateway-side fail-closed replay news cutoff, and defaulted multi-pet campaigns to `blind_mode=True` | Cancel-lock window, replay PIT non-leakage, and frontend ESM/theme contracts preserved | `test_pbt_blind_synth_dates_and_alias_non_leakage` |
 | `e0a61a3` | 2026-12-22 | Replay sealed `mainline_top` to empty when historical mainline artifacts were absent, and `1.0s` live snapshot wait timed out into stale static sector dates | Sector mainline/ranking and selection filter contracts preserved | `test_pbt_selection_filters_and_sector_ma10_contracts` |
 | `9d6655e` | 2026-12-22 | `/api/p/news/latest` queried unclipped `MAX(trade_date)` in replay mode and empty `as_of_time` fell back to `15:00:00` instead of fail-closed `00:00:00` | Replay PIT strict time cutoff and news contract invariants preserved | `test_pbt_blind_synth_dates_and_alias_non_leakage` |
