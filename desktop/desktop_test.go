@@ -1632,3 +1632,93 @@ HTTPServer(("127.0.0.1", port), H).serve_forever()
 		t.Fatalf("expected v1-old after rollback, got code=%d body=%s", code, body)
 	}
 }
+
+func TestShouldTriggerWeeklyBoardSundayGate(t *testing.T) {
+	// 2026-12-20 is Sunday; 2026-12-19 is Saturday; 2026-12-21 is Monday.
+	sat := time.Date(2026, 12, 19, 21, 0, 0, 0, time.FixedZone("CST", 8*3600))
+	sunBefore := time.Date(2026, 12, 20, 19, 59, 0, 0, time.FixedZone("CST", 8*3600))
+	sunAt := time.Date(2026, 12, 20, 20, 0, 0, 0, time.FixedZone("CST", 8*3600))
+	sunAfter := time.Date(2026, 12, 20, 22, 15, 0, 0, time.FixedZone("CST", 8*3600))
+	mon := time.Date(2026, 12, 21, 20, 30, 0, 0, time.FixedZone("CST", 8*3600))
+
+	if shouldTriggerWeeklyBoard(sat, "20:00", "") {
+		t.Fatal("Saturday must not trigger weekly board refresh")
+	}
+	if shouldTriggerWeeklyBoard(sunBefore, "20:00", "") {
+		t.Fatal("Sunday before 20:00 must not trigger weekly board refresh")
+	}
+	if !shouldTriggerWeeklyBoard(sunAt, "20:00", "") {
+		t.Fatal("Sunday at 20:00 must trigger weekly board refresh")
+	}
+	if shouldTriggerWeeklyBoard(sunAfter, "20:00", "2026-12-20") {
+		t.Fatal("Already executed Sunday must not re-trigger")
+	}
+	if !shouldTriggerWeeklyBoard(sunAfter, "20:00", "2026-12-13") {
+		t.Fatal("Prior week Sunday must allow triggering current Sunday")
+	}
+	if shouldTriggerWeeklyBoard(mon, "20:00", "") {
+		t.Fatal("Monday must not trigger weekly board refresh")
+	}
+}
+
+func TestResolveWeeklyBoardPlanGuards(t *testing.T) {
+	// 1. Production workspace must always be skipped.
+	prodWS := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(prodWS, "projects", "panel-v2"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	prodData := filepath.Join(prodWS, "data")
+	if err := os.MkdirAll(prodData, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	_ = os.WriteFile(filepath.Join(prodData, "ths_board.db"), []byte("SQLite format 3\x00tdxhy-x2"), 0o644)
+
+	cfg := DefaultLauncherConfig()
+	cfg.Mode = "REAL"
+	cfg.AutoDailyUpdate = true
+	prodPaths := PortablePaths{WorkspaceDir: prodWS, DataDir: prodData}
+	if _, ok := resolveWeeklyBoardPlan(cfg, prodPaths, true); ok {
+		t.Fatal("production workspace must skip weekly board refresh")
+	}
+
+	// 2. Portable THS-90 without key must be blocked (never downgrade to eltdx).
+	portWS := t.TempDir()
+	portData := filepath.Join(portWS, "data")
+	if err := os.MkdirAll(portData, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	_ = os.WriteFile(filepath.Join(portData, "ths_board.db"), []byte("SQLite format 3\x00ths-90"), 0o644)
+	portPaths := PortablePaths{WorkspaceDir: portWS, DataDir: portData}
+	if dec, ok := resolveWeeklyBoardPlan(cfg, portPaths, false); ok || !dec.SkipBoards {
+		t.Fatalf("THS-90 without key must be blocked from weekly refresh, got ok=%v dec=%+v", ok, dec)
+	}
+
+	// 3. Portable THS-90 with key resolves to locked ths.
+	if dec, ok := resolveWeeklyBoardPlan(cfg, portPaths, true); !ok || dec.BoardSourceArg != "ths" {
+		t.Fatalf("THS-90 with key must resolve to ths, got ok=%v dec=%+v", ok, dec)
+	}
+
+	// 4. Portable eltdx-128 resolves to locked eltdx without requiring THS key.
+	eltdxWS := t.TempDir()
+	eltdxData := filepath.Join(eltdxWS, "data")
+	if err := os.MkdirAll(eltdxData, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	_ = os.WriteFile(filepath.Join(eltdxData, "ths_board.db"), []byte("SQLite format 3\x00tdxhy-x2"), 0o644)
+	eltdxPaths := PortablePaths{WorkspaceDir: eltdxWS, DataDir: eltdxData}
+	if dec, ok := resolveWeeklyBoardPlan(cfg, eltdxPaths, false); !ok || dec.BoardSourceArg != "eltdx" {
+		t.Fatalf("eltdx-128 must resolve to eltdx, got ok=%v dec=%+v", ok, dec)
+	}
+
+	// 5. AutoDailyUpdate disabled or DEMO mode must skip.
+	cfgOff := cfg
+	cfgOff.AutoDailyUpdate = false
+	if _, ok := resolveWeeklyBoardPlan(cfgOff, eltdxPaths, false); ok {
+		t.Fatal("AutoDailyUpdate=false must skip weekly board refresh")
+	}
+	cfgDemo := cfg
+	cfgDemo.Mode = "DEMO"
+	if _, ok := resolveWeeklyBoardPlan(cfgDemo, eltdxPaths, false); ok {
+		t.Fatal("DEMO mode must skip weekly board refresh")
+	}
+}

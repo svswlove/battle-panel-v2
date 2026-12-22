@@ -221,6 +221,8 @@ TASK_REGISTRY: Tuple[TaskSpec, ...] = (
         windows_task="OH_BoardWeekly",
         log_node_id="task:OH_BoardWeekly",
         timeout_s=14400,
+        auto_schedule_default=False,
+        cutover_note="本地生产工作区仍由 Windows OH_BoardWeekly 实跑（含概念追踪等本地 Agent 步骤）；GitHub/便携版仅跑成分股周更 tools/board_weekly.py。",
     ),
     # ── 外部 OS 任务（保持 Windows 计划任务托管）──
     TaskSpec(

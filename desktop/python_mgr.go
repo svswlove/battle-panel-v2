@@ -117,6 +117,8 @@ type AppRuntime struct {
 	lastDailyAttemptNano  atomic.Int64
 	lastDragonAttemptNano atomic.Int64
 	dragonUpdateBusy      atomic.Bool
+	lastWeeklyAttemptNano atomic.Int64
+	weeklyBoardBusy       atomic.Bool
 	bootstrapBusy         atomic.Bool
 	updateBusy            atomic.Bool // 热更/离线导入/版本回退统一单飞锁：防重入
 	swapFrozen            atomic.Bool // app/ 目录原子替换冻结锁：期间禁止网关/定时器自动唤醒 Python
@@ -400,6 +402,10 @@ func (r *AppRuntime) hasBlockingDataTask() bool {
 // runAuxPython 运行受监管的旁路短生命周期 Python 脚本（bootstrap / live_collector / dragon 等），
 // 统一使用 state/ 作为工作目录并纳入 auxCancels + Job Object，确保热更前可被立即终止并等待退出。
 func (r *AppRuntime) runAuxPython(timeout time.Duration, pyExe string, args []string, cfg LauncherConfig, paths PortablePaths) error {
+	return r.runAuxPythonWithEnv(timeout, pyExe, args, cfg, paths, nil)
+}
+
+func (r *AppRuntime) runAuxPythonWithEnv(timeout time.Duration, pyExe string, args []string, cfg LauncherConfig, paths PortablePaths, extraEnv map[string]string) error {
 	if r.IsBackendFrozen() {
 		return errBackendFrozen
 	}
@@ -438,7 +444,7 @@ func (r *AppRuntime) runAuxPython(timeout time.Duration, pyExe string, args []st
 
 	cmd := exec.CommandContext(ctx, pyExe, args...)
 	cmd.Dir = pythonWorkDir(paths)
-	cmd.Env = buildPythonEnv(cfg, paths, nil)
+	cmd.Env = buildPythonEnv(cfg, paths, extraEnv)
 	ApplyNoWindow(cmd)
 	if err := cmd.Start(); err != nil {
 		return err
@@ -1143,6 +1149,7 @@ func (r *AppRuntime) StartBackgroundLoops() {
 				r.tickLiveRefresh()
 				r.tickDailySchedule()
 				r.tickDragonSchedule()
+				r.tickWeeklyBoardSchedule()
 				r.SyncArenaGatewayOnDemand()
 			}
 		}
@@ -1371,6 +1378,95 @@ func (r *AppRuntime) tickDragonSchedule() {
 		if asOf >= today || NowCST().Hour() >= 23 {
 			_ = r.UpdateConfig(func(c *LauncherConfig) {
 				c.LastDragonDate = today
+			})
+		}
+	}()
+}
+
+// shouldTriggerWeeklyBoard 判断是否到达每周日 >= weeklyTime（CST）且当日未执行。
+func shouldTriggerWeeklyBoard(now time.Time, weeklyTime, lastDoneDate string) bool {
+	if now.Weekday() != time.Sunday {
+		return false
+	}
+	today := now.Format("2006-01-02")
+	if lastDoneDate == today {
+		return false
+	}
+	hh, mm := 20, 0
+	if strings.TrimSpace(weeklyTime) != "" {
+		var ph, pm int
+		if n, err := fmt.Sscanf(strings.TrimSpace(weeklyTime), "%d:%d", &ph, &pm); err == nil && n == 2 && ph >= 0 && ph <= 23 && pm >= 0 && pm <= 59 {
+			hh, mm = ph, pm
+		}
+	}
+	return now.Hour()*60+now.Minute() >= hh*60+mm
+}
+
+// resolveWeeklyBoardPlan 复用 ResolveBoardSourceLock 裁决便携版周日成分股刷新口径。
+func resolveWeeklyBoardPlan(cfg LauncherConfig, paths PortablePaths, hasTHSKey bool) (BoardLockDecision, bool) {
+	if !cfg.AutoDailyUpdate || strings.EqualFold(cfg.Mode, "DEMO") || IsProductionWorkspace(paths.WorkspaceDir) {
+		return BoardLockDecision{}, false
+	}
+	dec := ResolveBoardSourceLock(paths.DataDir, cfg.BoardSourceLock, false, true, hasTHSKey, false, false)
+	if !dec.Allowed || dec.SkipBoards {
+		return dec, false
+	}
+	if dec.BoardSourceArg != "ths" && dec.BoardSourceArg != "eltdx" {
+		return dec, false
+	}
+	return dec, true
+}
+
+// tickWeeklyBoardSchedule 在非 DEMO、非生产主工作区模式下，每周日 >= WeeklyBoardTime 执行成分股周更。
+func (r *AppRuntime) tickWeeklyBoardSchedule() {
+	cfg, paths := r.GetConfig()
+	if !cfg.AutoDailyUpdate || strings.EqualFold(cfg.Mode, "DEMO") || IsProductionWorkspace(paths.WorkspaceDir) {
+		return
+	}
+	if !dirExists(paths.DataDir) || r.isTaskRunning() || r.IsBackendFrozen() {
+		return
+	}
+	if last := r.lastWeeklyAttemptNano.Load(); last > 0 && time.Since(time.Unix(0, last)) < 30*time.Minute {
+		return
+	}
+	now := NowCST()
+	if !shouldTriggerWeeklyBoard(now, cfg.WeeklyBoardTime, cfg.LastWeeklyBoardDate) {
+		return
+	}
+	today := now.Format("2006-01-02")
+	dec, ok := resolveWeeklyBoardPlan(cfg, paths, HasTHSKey(r.Root))
+	if !ok {
+		return
+	}
+	script := filepath.Join(paths.AppDir, "tools", "board_weekly.py")
+	if !fileExistsNonEmpty(script) {
+		return
+	}
+	pyExe, err := ResolvePythonExe(r.Root, cfg)
+	if err != nil {
+		return
+	}
+	if !r.weeklyBoardBusy.CompareAndSwap(false, true) {
+		return
+	}
+	r.lastWeeklyAttemptNano.Store(time.Now().UnixNano())
+	go func() {
+		defer r.weeklyBoardBusy.Store(false)
+		extraEnv := map[string]string{}
+		if dec.BoardSourceArg == "ths" {
+			if keyBytes, err := LoadTHSKeyBytes(r.Root); err == nil && len(keyBytes) > 0 {
+				extraEnv["HITHINK_KEY"] = string(keyBytes)
+				ZeroBytes(keyBytes)
+			} else {
+				return
+			}
+		}
+		args := []string{"-X", "utf8", script, "--ws", paths.WorkspaceDir, "--data-dir", paths.DataDir, "--board-source", dec.BoardSourceArg}
+		err := r.runAuxPythonWithEnv(15*time.Minute, pyExe, args, cfg, paths, extraEnv)
+		delete(extraEnv, "HITHINK_KEY")
+		if err == nil {
+			_ = r.UpdateConfig(func(c *LauncherConfig) {
+				c.LastWeeklyBoardDate = today
 			})
 		}
 	}()

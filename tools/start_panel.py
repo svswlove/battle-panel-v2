@@ -23,6 +23,29 @@ from tools._common import ROOT, now_sh, read_json, resolve_path, utf8_stdout, wr
 
 SEED_DEMO_PY, LIVE_COLLECTOR_PY = ROOT / "tools/seed_demo.py", ROOT / "tools/live_collector.py"
 DAILY_UPDATE_PY, DRAGON_BUILD_PY, BOOTSTRAP_PY = ROOT / "tools/daily_update.py", ROOT / "tools/dragon_penetration_build.py", ROOT / "tools/bootstrap_standalone.py"
+BOARD_WEEKLY_PY = ROOT / "tools/board_weekly.py"
+
+
+def _is_production_workspace(ws_dir: Path, data_dir: Optional[Path] = None) -> bool:
+    candidates = [Path(ws_dir).expanduser().resolve()]
+    ws = candidates[0]
+    if ws.parent.name == "projects" and len(ws.parents) >= 2:
+        candidates.append(ws.parents[1])
+    if data_dir is not None:
+        candidates.append(Path(data_dir).expanduser().resolve().parent)
+    return any((c / "projects" / "panel-v2").is_dir() or (c / "engine").is_dir() for c in candidates)
+
+
+def should_trigger_weekly(now: dt.datetime, weekly_hhmm: str, last_done_date: str) -> bool:
+    if now.weekday() != 6 or last_done_date == now.strftime("%Y-%m-%d"):
+        return False
+    try:
+        hh, mm = (int(x) for x in weekly_hhmm.split(":", 1))
+    except ValueError:
+        hh, mm = 20, 0
+    if not (0 <= hh <= 23 and 0 <= mm <= 59):
+        hh, mm = 20, 0
+    return (now.hour * 60 + now.minute) >= (hh * 60 + mm)
 
 
 def is_cn_trading_window(now: Optional[dt.datetime] = None) -> bool:
@@ -67,22 +90,25 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                      ("--ws", {}), ("--data-dir", {}), ("--host", {"default": "127.0.0.1"}), ("--port", {"type": int, "default": 8810}),
                      ("--init", {"action": "store_true"}), ("--no-live", {"action": "store_true"}), ("--live-interval", {"type": float, "default": 60.0}),
                      ("--no-daily", {"action": "store_true"}), ("--daily-at", {"default": "16:15"}), ("--no-dragon", {"action": "store_true"}),
-                     ("--dragon-at", {"default": "22:15"}), ("--no-browser", {"action": "store_true"}), ("--dry-run", {"action": "store_true"})):
+                     ("--dragon-at", {"default": "22:15"}), ("--no-weekly", {"action": "store_true"}), ("--weekly-at", {"default": "20:00"}),
+                     ("--no-browser", {"action": "store_true"}), ("--dry-run", {"action": "store_true"})):
         ap.add_argument(flag, **kw)
     args, py = ap.parse_args(argv), sys.executable
     if args.demo:
         ws_dir = resolve_path(args.demo_dir, (Path(tempfile.gettempdir()) / "panel_demo_ws").resolve())
-        data_dir, enable_live, enable_daily, enable_dragon = ws_dir / "data", False, False, False
+        data_dir, enable_live, enable_daily, enable_dragon, enable_weekly = ws_dir / "data", False, False, False, False
     else:
         ws_dir = resolve_path(args.ws or os.environ.get("PANEL_V2_WS"), ROOT)
         data_dir, enable_live, enable_daily = resolve_path(args.data_dir, ws_dir / "data"), not args.no_live, not args.no_daily
         enable_dragon = enable_daily and (not args.no_dragon)
+        enable_weekly = enable_daily and (not args.no_weekly) and (not _is_production_workspace(ws_dir, data_dir))
 
     panel_dir, url = data_dir / "panel", f"http://{args.host}:{args.port}/v2/"
     print(f"{'=' * 60}\npanel-v2 启动器 · 模式={'DEMO' if args.demo else 'REAL'}\n  工作区   : {ws_dir}\n  数据目录 : {data_dir}\n  访问地址 : {url}\n"
           f"  盘中刷新 : {'开启（交易日 09:25-15:05 每 %.0fs）' % args.live_interval if enable_live else '关闭'}\n"
           f"  盘后日更 : {'开启（交易日 %s 自动跑 daily_update.py）' % args.daily_at if enable_daily else '关闭'}\n"
-          f"  龙队穿透 : {'开启（交易日 %s 自动跑 dragon_penetration_build.py --update-today）' % args.dragon_at if enable_dragon else '关闭'}\n{'=' * 60}", flush=True)
+          f"  龙队穿透 : {'开启（交易日 %s 自动跑 dragon_penetration_build.py --update-today）' % args.dragon_at if enable_dragon else '关闭'}\n"
+          f"  板块周更 : {'开启（周日 %s 自动跑 board_weekly.py，仅成分股）' % args.weekly_at if enable_weekly else '关闭'}\n{'=' * 60}", flush=True)
     if args.dry_run:
         print("[start_panel] --dry-run：以上配置已校验，未启动任何子进程。")
         return 0
@@ -168,6 +194,33 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                         print(f"[start_panel][dragon] 补检仍未放数（exit={rc}, as_of={as_of or 'none'}），今日保留旧官档不造假", flush=True)
                 stop_event.wait(30.0)
         spawn(_dragon_worker, "panel_dragon_worker")
+    if enable_weekly and BOARD_WEEKLY_PY.is_file():
+        def _weekly_worker() -> None:
+            from tools import board_weekly as _bw
+            last_done = ""
+            while not stop_event.is_set():
+                now = now_sh()
+                if should_trigger_weekly(now, args.weekly_at, last_done):
+                    today = now.strftime("%Y-%m-%d")
+                    key_file = os.environ.get("HITHINK_KEY_FILE") or None
+                    plan = _bw.resolve_board_weekly_plan(
+                        data_dir=data_dir,
+                        requested_source=None,
+                        key_file=key_file,
+                    )
+                    if not plan.allowed:
+                        last_done = today
+                        print(f"[start_panel][weekly] 已跳过（{today}）：{plan.reason}", flush=True)
+                    else:
+                        print(f"[start_panel][weekly] 到达周日 {args.weekly_at}，执行 board_weekly.py（{today}, source={plan.board_source}）...", flush=True)
+                        cmd = [py, "-X", "utf8", str(BOARD_WEEKLY_PY), "--ws", str(ws_dir), "--data-dir", str(data_dir), "--board-source", plan.board_source]
+                        if plan.board_source == "ths" and key_file:
+                            cmd.extend(["--ths-key-file", key_file])
+                        rc = _run_managed(cmd)
+                        last_done = today
+                        print(f"[start_panel][weekly] 完成（exit={rc}）", flush=True)
+                stop_event.wait(30.0)
+        spawn(_weekly_worker, "panel_weekly_worker")
     if not args.no_browser:
         spawn(lambda: (time.sleep(2.0), webbrowser.open(url)), "panel_open_browser")
 
