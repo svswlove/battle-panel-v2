@@ -22,10 +22,12 @@ export function renderMoodAccessorySvg(moodObj) {
 }
 
 function renderClashSideItemHtml(s, activeAgentId = '', isSolo = false) {
-  const isBull = s.stance === 'bullish';
+  const st = String(s.stance || '').toLowerCase();
+  const isBull = st === 'bullish';
+  const isCautious = st === 'cautious';
   const isAct = Boolean(activeAgentId && s.agent_id === activeAgentId);
-  const toneCls = isBull ? 'is-up' : 'is-warn';
-  const icon = isBull ? '▲' : '◎';
+  const toneCls = isBull ? 'is-up' : (isCautious ? 'is-warn' : 'is-dim');
+  const icon = isBull ? '▲' : (isCautious ? '◎' : '•');
   const soloCls = isSolo ? ' is-solo' : '';
   return `<div class="aa-cp-clash-btn ${themeColorClass(s.theme_color)} ${toneCls}${isAct ? ' is-active' : ''}${soloCls}" data-cp-clash-agent="${esc(s.agent_id)}" title="${esc(s.name)}：${esc(s.bubble || s.stance_label)}"><span class="aa-cp-clash-nm">${esc(s.name)}</span><span class="aa-cp-clash-txt">${icon} ${esc(s.bubble || s.stance_label)}</span></div>`;
 }
@@ -39,8 +41,8 @@ export function renderClashStripHtml(clash, activeAgentId = '') {
 
 export function renderClashSideBubbleHtml(clash, activeAgentId = '', isPrimary = false) {
   if (!clash?.has_clash || !Array.isArray(clash.sides) || clash.sides.length < 2) return '';
-  const sides = clash.sides.slice(0, 2);
-  const mine = activeAgentId ? sides.find((s) => s && s.agent_id === activeAgentId) : null;
+  const pool = Array.isArray(clash.all_sides) && clash.all_sides.length ? clash.all_sides : clash.sides;
+  const mine = activeAgentId ? pool.find((s) => s && s.agent_id === activeAgentId) : null;
   if (mine) {
     return `<div class="aa-cp-clash is-solo" role="status" aria-label="${esc(mine.name)}：${esc(mine.bubble || mine.stance_label)}">${renderClashSideItemHtml(mine, activeAgentId, true)}</div>`;
   }
@@ -70,6 +72,7 @@ export const COMPANION_MOOD_CSS = `
 .aa-cp-clash-btn{flex:1 1 0;min-width:0;display:flex;flex-direction:column;align-items:flex-start;gap:1px;padding:4px 7px;border-radius:var(--radius-sm);border:1px solid var(--line-soft);background:var(--card2);color:var(--fg);font-family:inherit;cursor:default}
 .aa-cp-clash-btn.is-up{border-color:color-mix(in srgb,var(--up) 45%,var(--line));background:var(--up-bg);color:var(--up-ink)}
 .aa-cp-clash-btn.is-warn{border-color:color-mix(in srgb,var(--warn) 45%,var(--line));background:var(--warn-bg);color:var(--warn-ink)}
+.aa-cp-clash-btn.is-dim{border-color:var(--line-soft);background:var(--card2);color:var(--dim)}
 .aa-cp-clash-btn.is-active{box-shadow:var(--focus-ring)}
 .aa-cp-clash-nm{font-size:0.62rem;font-weight:700;line-height:1.1;opacity:.88;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:100%}
 .aa-cp-clash-txt{font-size:0.66rem;font-weight:600;line-height:1.2;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:100%}

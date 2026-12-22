@@ -250,4 +250,5 @@ def derive_multi_pet_clash(
         "stock_name": stock_name,
         "headline": f"对 {target} 有分歧",
         "sides": [a, b],
+        "all_sides": views,
     }

@@ -75,12 +75,35 @@ test('floating bubble renders only each pet own stance without duplicating VS ca
   assert.notEqual(bubA, bubB);
 });
 
-test('unmatched agent returns empty string on both primary and secondary pets', () => {
-  const primaryBub = renderBubbleInnerHtml(makeModel('other_pet', true), BASE_POSE, 'is-blue');
-  const secondaryBub = renderBubbleInnerHtml(makeModel('third_pet', false), BASE_POSE, 'is-teal');
+test('every pet in all_sides renders its own badge while unknown agent returns empty', () => {
+  const multiClash = {
+    ...CLASH,
+    all_sides: [
+      ...CLASH.sides,
+      {
+        agent_id: 'third_pet',
+        name: '夏天猫猫',
+        theme_color: 'teal',
+        stance: 'neutral',
+        stance_label: '中性',
+        bubble: '盘中观察中',
+      },
+    ],
+  };
+  const thirdModel = makeModel('third_pet', false);
+  thirdModel.snapshot.companion.clash = multiClash;
+  thirdModel.snapshot.seat.name = '夏天猫猫';
+  const bubC = renderBubbleInnerHtml(thirdModel, BASE_POSE, 'is-teal');
+  assert.match(bubC, /aa-cp-clash-strip is-solo/);
+  assert.match(bubC, /夏天猫猫/);
+  assert.match(bubC, /盘中观察中/);
+  assert.match(bubC, /is-dim/);
+  assert.doesNotMatch(bubC, /狙击游资猫|趋势跟随猫|aa-cp-clash-vs|>VS</);
 
+  const primaryBub = renderBubbleInnerHtml(makeModel('other_pet', true), BASE_POSE, 'is-blue');
+  const unknownBub = renderBubbleInnerHtml(makeModel('ghost_pet', false), BASE_POSE, 'is-teal');
   assert.equal(primaryBub, '');
-  assert.equal(secondaryBub, '');
+  assert.equal(unknownBub, '');
 });
 
 test('inside-menu renderClashStripHtml still renders both sides with VS', () => {
