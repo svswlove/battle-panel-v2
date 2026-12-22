@@ -16,6 +16,14 @@ import {
   MAX_BUBBLES,
 } from '../../plugins/agent_arena/frontend/spectate_overlay.js';
 import { nextSpectatePace } from '../../plugins/agent_arena/frontend/spectate_overlay_view.js';
+import {
+  PET_CARD_CSS,
+  buildPetCardHtml,
+  buildPetCardModel,
+  computePetAssetBars,
+  computePetCardPos,
+  createSpectatePetCardController,
+} from '../../plugins/agent_arena/frontend/spectate_pet_card.js';
 import { createCompanionOverlayController } from '../../plugins/agent_arena/frontend/companion_overlay.js';
 import { normalizeIntradayPayload } from '../../plugins/kline/frontend/v2/chart_intraday.js';
 import { sliceIntradayAtTime, synthesizeDayBarFromPoints } from '../../plugins/kline/frontend/v2/replay_tween.js';
@@ -134,6 +142,9 @@ function makeFakeEnv(pollQueue, controlLog) {
         if (stopped) break;
       }
       return stopped;
+    },
+    dispatch(type, ev) {
+      for (const fn of (docListeners.get(`${type}:false`) || []).slice()) fn(ev);
     },
     dispatchEvent(ev) {
       dispatchedEvents.push({ type: ev.type, detail: ev.detail });
@@ -522,6 +533,308 @@ test('top #sim-chrono-hud mounts time progress bar, updates badge on pet switch,
   await ctl.exitSpectate({ stopCampaign: false, silent: true });
   assert.equal(hudMid.parentNode, null);
   assert.equal(fRoot.hidden, true);
+  ctl.destroy();
+});
+
+test('pet detail card anchors above pet, flips below near top, clamps to viewport, and builds compact asset/position/op sections', () => {
+  const above = computePetCardPos({ left: 900, top: 620, width: 112, height: 108, right: 1012, bottom: 728 }, 1280, 800, 256, 236);
+  assert.equal(above.placement, 'above');
+  assert.equal(above.x, 828);
+  assert.equal(above.y, 376);
+  const flipped = computePetCardPos({ left: 1200, top: 10, width: 112, height: 108, right: 1312, bottom: 118 }, 1280, 800, 256, 236);
+  assert.equal(flipped.placement, 'below');
+  assert.equal(flipped.x, 1016);
+  assert.equal(flipped.y, 126);
+  const leftClamp = computePetCardPos({ left: 10, top: 500, width: 112, height: 108, right: 122, bottom: 608 }, 1280, 800, 256, 236);
+  assert.equal(leftClamp.x, 8);
+
+  const bars = computePetAssetBars({ equity: 101100, cash: 78000, frozen_cash: 0, positions: [{ qty: 200, available_qty: 0, market_value: 23100 }] });
+  assert.equal(bars.sellablePct, 0);
+  assert.equal(bars.frozenPct, 22.8);
+  assert.equal(bars.availPct, 77.2);
+  const emptyBars = computePetAssetBars({ equity: 0 });
+  assert.deepEqual([emptyBars.sellablePct, emptyBars.frozenPct, emptyBars.availPct], [0, 0, 100]);
+
+  const model = {
+    agentId: 'xiaoqiao', agentName: '小乔', replayUid: 'tm_self',
+    simSession: {
+      as_of_time: '09:45:00', day_index: 1, equity: 101100, cash: 78000, frozen_cash: 0, return_pct: 1.1, day_pnl_pct: 0.6,
+      positions: [{ ts_code: '300308.SZ', name: '中际旭创', qty: 200, available_qty: 0, market_value: 23100, last_price: 115.5, pnl_pct: 5.0, stop_loss_1r: 103.5 }],
+    },
+    peerReplays: [
+      { agent_id: 'xiaoqiao', name: '小乔', replay_uid: 'tm_self', chibi_skin: 'whale' },
+      {
+        agent_id: 'zhixia', name: '趋势跟随猫', replay_uid: 'tm_zx', chibi_skin: 'gemini', day_index: 2, sim_time: '10:15',
+        equity: 205000, cash: 50000, frozen_cash: 25000, return_pct: 2.5, day_pnl_pct: -0.4,
+        positions: [{ ts_code: '300502.SZ', name: '新易盛', qty: 100, available_qty: 100, market_value: 80000, last_price: 80, pnl_pct: -1.25, stop_loss_1r: 76 }],
+        recent_ops: [
+          { sim_time: '10:05', side: 'SELL', ts_code: '300308.SZ', stock_name: '中际旭创', reason: '冲高止盈落袋' },
+          { sim_time: '09:50', side: 'BUY', ts_code: '300502.SZ', stock_name: '新易盛', reason: '放量突破分时均线先试错' },
+        ],
+      },
+    ],
+    feedItems: [],
+  };
+  const peerData = buildPetCardModel(model, 'zhixia', 'tm_zx');
+  assert.equal(peerData.isCur, false);
+  const pb = computePetAssetBars(peerData);
+  assert.equal(pb.sellablePct, 39);
+  assert.equal(pb.frozenPct, 12.2);
+  assert.equal(pb.availPct, 48.8);
+  const peerHtml = buildPetCardHtml(peerData);
+  assert.match(peerHtml, /趋势跟随猫/);
+  assert.match(peerHtml, /aa-sp-pc-posbar-seg is-sellable/);
+  assert.match(peerHtml, /aa-sp-pc-posbar-seg is-frozen/);
+  assert.match(peerHtml, /aa-sp-pc-posbar-seg is-avail/);
+  assert.match(peerHtml, /data-sp-kline="300502\.SZ"/);
+  assert.match(peerHtml, /止损5\.0%/);
+  assert.match(peerHtml, /冲高止盈落袋/);
+  assert.match(peerHtml, /data-sp-pc="switch"/);
+  assert.match(peerHtml, /切到 TA 视角/);
+
+  const curData = buildPetCardModel(model, 'xiaoqiao', 'tm_self');
+  assert.equal(curData.isCur, true);
+  const curHtml = buildPetCardHtml(curData);
+  assert.match(curHtml, /T\+1/);
+  assert.doesNotMatch(curHtml, /切到 TA 视角/);
+
+  assert.match(PET_CARD_CSS, /\.aa-sp-pc-posbar-seg\.is-sellable/);
+  assert.match(PET_CARD_CSS, /\.aa-sp-pc-posbar-seg\.is-frozen/);
+  assert.match(PET_CARD_CSS, /\.aa-sp-pc-posbar-seg\.is-avail/);
+  assert.match(PET_CARD_CSS, /max-height:calc\(100vh - 16px\);overflow:auto/);
+  assert.doesNotMatch(PET_CARD_CSS, /#[0-9a-fA-F]{3,6}\b|rgba?\(/);
+
+  // 新→旧排序、>4 截断、持仓占比 clamp 与 equity<=0 兑底
+  const manyOps = [6, 5, 4, 3, 2, 1].map((n) => ({ sim_time: `09:${30 + n}`, side: n % 2 ? 'SELL' : 'BUY', ts_code: '300308.SZ', stock_name: '中际旭创', reason: `op${n}` }));
+  const manyModel = { ...model, peerReplays: [{ ...model.peerReplays[1], recent_ops: manyOps }] };
+  const manyData = buildPetCardModel(manyModel, 'zhixia', 'tm_zx');
+  assert.deepEqual(manyData.recentOps.map((o) => o.reason), ['op6', 'op5', 'op4', 'op3']);
+  const manyHtml = buildPetCardHtml(manyData);
+  assert.match(manyHtml, /op6/);
+  assert.doesNotMatch(manyHtml, /op2/);
+
+  const noEqHtml = buildPetCardHtml(buildPetCardModel({
+    agentId: 'zhixia', peerReplays: [{ ...model.peerReplays[1], equity: 0, cash: 0, frozen_cash: 0, positions: [{ ts_code: '300502.SZ', name: '新易盛', qty: 100, available_qty: 100, market_value: 0, last_price: 0, pnl_pct: -1.25 }] }],
+  }, 'zhixia', 'tm_zx'));
+  assert.match(noEqHtml, /<span class="aa-sp-pc-pw">—<\/span>/);
+
+  // 当前席位从 feedItems 兼容回退取买卖操作，卖单不能被误判为买
+  const feedModel = {
+    ...model,
+    feedItems: [
+      { seq: 1, sim_time: '09:31', kind: '拍板买入', event_type: 'ORDER_SUBMIT', ts_code: '300308.SZ', stock_name: '中际旭创', thought: '首笔买入' },
+      { seq: 2, sim_time: '09:40', kind: '果断卖出', event_type: 'ORDER_SUBMIT', ts_code: '300308.SZ', stock_name: '中际旭创', thought: '冲高卖出' },
+      { seq: 3, sim_time: '09:41', kind: '卖出落袋', event_type: 'ORDER_FILL', side: 'SELL', ts_code: '300308.SZ', stock_name: '中际旭创', detail: '止盈落袋' },
+      { seq: 4, sim_time: '09:42', kind: '布设保护条件单', ts_code: '300308.SZ', thought: '条件单不该出现' },
+      { seq: 5, sim_time: '09:43', kind: '普通扫描', thought: '不算' },
+    ],
+  };
+  const feedData = buildPetCardModel(feedModel, 'xiaoqiao', 'tm_self');
+  assert.deepEqual(feedData.recentOps.map((o) => o.simTime), ['09:41', '09:40', '09:31']);
+  assert.deepEqual(feedData.recentOps.map((o) => o.side), ['SELL', 'SELL', 'BUY']);
+  const feedHtml = buildPetCardHtml(feedData);
+  assert.match(feedHtml, /is-sell">卖/);
+  assert.match(feedHtml, /is-buy">买/);
+  assert.doesNotMatch(feedHtml, /条件单不该出现|不算/);
+
+  // computePetAssetBars 对齐 dojo：available_qty 缺省=0、支持 available_cash、T0 分支、equity<=0 兑底
+  const noAvail = computePetAssetBars({ equity: 100000, cash: 50000, positions: [{ qty: 100, market_value: 50000 }] });
+  assert.equal(noAvail.sellablePct, 0);
+  assert.equal(noAvail.frozenPct, 50);
+  assert.equal(noAvail.availPct, 50);
+  const t0 = computePetAssetBars({ equity: 100000, cash: 50000, t_plus_zero: true, positions: [{ qty: 100, available_qty: 0, market_value: 50000 }] });
+  assert.equal(t0.sellablePct, 50);
+  assert.equal(t0.frozenPct, 0);
+  assert.equal(t0.availPct, 50);
+  const withAvailCash = computePetAssetBars({ equity: 100000, cash: 60000, frozen_cash: 20000, available_cash: 35000, positions: [] });
+  assert.equal(withAvailCash.frozenPct, 20);
+  assert.equal(withAvailCash.availPct, 80);
+});
+
+test('pet detail card controller anchors above pet unit, switches seat or opens kline, refreshes on update and destroys cleanly', () => {
+  const { win, doc } = makeFakeEnv([], []);
+  win.innerWidth = 1280; win.innerHeight = 800;
+  const opened = [];
+  const switched = [];
+  const ctl = createSpectatePetCardController({
+    win, doc,
+    onOpenKline: (c, n) => opened.push([c, n]),
+    onSwitchSeat: (a, u) => switched.push([a, u]),
+  });
+  const anchor = makeFakeElement('DIV', doc);
+  anchor.getBoundingClientRect = () => ({ left: 900, top: 620, width: 112, height: 108, right: 1012, bottom: 728 });
+  const peer = {
+    agent_id: 'zhixia', name: '趋势跟随猫', replay_uid: 'tm_zx', chibi_skin: 'gemini', day_index: 2, sim_time: '10:15',
+    equity: 205000, cash: 50000, frozen_cash: 25000, return_pct: 2.5, day_pnl_pct: -0.4,
+    positions: [{ ts_code: '300502.SZ', name: '新易盛', qty: 100, available_qty: 100, market_value: 80000, last_price: 80, pnl_pct: -1.25, stop_loss_1r: 76 }],
+    recent_ops: [{ sim_time: '10:05', side: 'SELL', ts_code: '300308.SZ', stock_name: '中际旭创', reason: '冲高止盈落袋' }],
+  };
+  const model = { agentId: 'xiaoqiao', agentName: '小乔', replayUid: 'tm_self', simSession: { as_of_time: '10:30:00', equity: 500000, positions: [] }, peerReplays: [peer], feedItems: [] };
+  assert.equal(ctl.open('zhixia', 'tm_zx', anchor, model), true);
+  const card = ctl.getElement();
+  assert.equal(card.hidden, false);
+  assert.equal(card.style.left, '828px');
+  assert.equal(card.style.top, '376px');
+  assert.equal(card.getAttribute('data-placement'), 'above');
+  assert.equal(ctl.isOpen(), true);
+
+  card.dispatch('click', {
+    target: { closest: (sel) => (sel === '[data-sp-kline]' ? { getAttribute: (k) => (k === 'data-sp-kline' ? '300502.SZ' : '新易盛') } : null) },
+    preventDefault() {}, stopPropagation() {},
+  });
+  assert.deepEqual(opened, [['300502.SZ', '新易盛']]);
+  assert.equal(card.hidden, true);
+
+  ctl.open('zhixia', 'tm_zx', anchor, model);
+  card.dispatch('click', {
+    target: { closest: (sel) => (sel === '[data-sp-pc="switch"]' ? {} : null) },
+    preventDefault() {}, stopPropagation() {},
+  });
+  assert.deepEqual(switched, [['zhixia', 'tm_zx']]);
+  assert.equal(ctl.isOpen(), false);
+
+  ctl.open('zhixia', 'tm_zx', anchor, model);
+  const fresh = { ...model, peerReplays: [{ ...peer, equity: 999000 }] };
+  ctl.update(fresh);
+  assert.match(card.innerHTML, /999000/);
+
+  ctl.open('zhixia', 'tm_zx', anchor, model);
+  doc.dispatchCaptureClick({});
+  assert.equal(card.hidden, true);
+  ctl.open('zhixia', 'tm_zx', anchor, model);
+  doc.dispatch('keydown', { key: 'Escape' });
+  assert.equal(card.hidden, true);
+
+  // 锚点已脱离 DOM 或尺寸归零时，自动关闭而不钉在左上角
+  ctl.open('zhixia', 'tm_zx', anchor, model);
+  assert.equal(card.hidden, false);
+  anchor.isConnected = false;
+  ctl.update(model);
+  assert.equal(card.hidden, true);
+  assert.equal(ctl.isOpen(), false);
+  anchor.isConnected = true;
+  const saveRect = anchor.getBoundingClientRect;
+  anchor.getBoundingClientRect = () => ({ left: 0, top: 0, width: 0, height: 0, right: 0, bottom: 0 });
+  assert.equal(ctl.open('zhixia', 'tm_zx', anchor, model), false);
+  assert.equal(card.hidden, true);
+  assert.equal(ctl.isOpen(), false);
+  ctl.open('zhixia', 'tm_zx', anchor, model);
+  assert.equal(card.hidden, true);
+  anchor.getBoundingClientRect = saveRect;
+
+  ctl.destroy();
+  assert.equal(ctl.getElement(), null);
+  assert.equal(doc.body.children.some((c) => c.id === 'aa-sp-pet-card'), false);
+});
+
+test('right-click on pet unit opens an anchored pet detail card instead of the global menu while ⋯ entry still works', async () => {
+  const { win, doc } = makeFakeEnv([], []);
+  win.innerWidth = 1280; win.innerHeight = 800;
+  const posStorage = { getItem: () => null, setItem() {}, removeItem() {} };
+  let ledgerToggles = 0;
+  const ctl = createSpectateOverlayController({
+    win, doc, storage: null, posStorage,
+    createSimLedgerPopover: () => ({ toggle() { ledgerToggles += 1; }, close() {}, destroy() {}, update() {}, isOpen: () => false }),
+    setTimer: () => 1, clearTimer: () => {}, setTick: () => 2, clearTick: () => {},
+  });
+  const startCfg = {
+    agentId: 'xiaoqiao', agentName: '狙击游资猫', replayUid: 'tm_xq_1', cursorSeq: 1,
+    simSession: { session_id: 'tm_xq_1', as_of_date: '20261204', as_of_time: '10:30:00', day_index: 1, campaign_days: 5, equity: 501000, cash: 300000, frozen_cash: 0, return_pct: 0.2, day_pnl_pct: 0.1, positions: [] },
+    peerReplays: [
+      { agent_id: 'xiaoqiao', name: '狙击游资猫', replay_uid: 'tm_xq_1', chibi_skin: 'whale', day_index: 1, sim_time: '10:30', return_pct: 0.2, positions: [] },
+      {
+        agent_id: 'zhixia', name: '趋势跟随猫', replay_uid: 'tm_zx_1', chibi_skin: 'gemini', day_index: 2, sim_time: '10:15',
+        equity: 205000, cash: 50000, frozen_cash: 25000, return_pct: 2.5, day_pnl_pct: -0.4,
+        positions: [{ ts_code: '300502.SZ', name: '新易盛', qty: 100, available_qty: 100, market_value: 80000, last_price: 80, pnl_pct: -1.25, stop_loss_1r: 76 }],
+        recent_ops: [{ sim_time: '10:05', side: 'SELL', ts_code: '300308.SZ', stock_name: '中际旭创', reason: '冲高止盈落袋' }],
+      },
+    ],
+  };
+  await ctl.start(startCfg);
+  const fRoot = ctl.getFightersController().getElement();
+  const peerEl = fRoot.children[1];
+  const peerBody = peerEl.children[1];
+  const baseLeft = parseFloat(peerEl.style.left) || 0;
+  const baseTop = parseFloat(peerEl.style.top) || 0;
+  const offX = 760 - baseLeft;
+  const offY = 560 - baseTop;
+  // 整列 unitEl 含头顶气泡槽（顶部 120px 是气泡），锚点必须用宠物本体 bodySlot
+  peerEl.getBoundingClientRect = () => ({ left: baseLeft, top: baseTop - 120, width: 112, height: 280, right: baseLeft + 112, bottom: baseTop + 160 });
+  peerBody.getBoundingClientRect = () => {
+    const l = (parseFloat(peerEl.style.left) || 0) + offX;
+    const t = (parseFloat(peerEl.style.top) || 0) + offY;
+    return { left: l, top: t, width: 112, height: 108, right: l + 112, bottom: t + 108 };
+  };
+  peerEl.dispatch('contextmenu', { preventDefault() {}, stopPropagation() {} });
+
+  const cards = doc.body.children.filter((c) => c.id === 'aa-sp-pet-card');
+  assert.equal(cards.length, 1);
+  const card = cards[0];
+  assert.equal(card.hidden, false);
+  assert.match(card.innerHTML, /趋势跟随猫/);
+  assert.match(card.innerHTML, /aa-sp-pc-posbar-seg is-sellable/);
+  assert.match(card.innerHTML, /aa-sp-pc-posbar-seg is-frozen/);
+  assert.match(card.innerHTML, /aa-sp-pc-posbar-seg is-avail/);
+  assert.match(card.innerHTML, /data-sp-kline="300502\.SZ"/);
+  assert.match(card.innerHTML, /切到 TA 视角/);
+  assert.match(card.innerHTML, /冲高止盈落袋/);
+  assert.equal(card.style.left, '688px');
+  assert.equal(card.style.top, '316px');
+  assert.equal(card.getAttribute('data-placement'), 'above');
+  assert.equal(ctl.getElement().children[1].hidden, true, 'right-click must not open the top global menu anymore');
+
+  // 拖拽宠物时卡片跟随 bodySlot 实时重定位
+  peerEl.dispatch('pointerdown', { button: 0, pointerId: 21, clientX: 900, clientY: 700, preventDefault() {} });
+  peerEl.dispatch('pointermove', { pointerId: 21, buttons: 1, clientX: 820, clientY: 640 });
+  assert.equal(card.style.left, '608px');
+  assert.equal(card.style.top, '256px');
+  peerEl.dispatch('pointerup', { pointerId: 21, clientX: 820, clientY: 640 });
+
+  const curEl = fRoot.children[0];
+  const curBody = curEl.children[1];
+  curEl.getBoundingClientRect = () => ({ left: 900, top: -180, width: 112, height: 300, right: 1012, bottom: 120 });
+  curBody.getBoundingClientRect = () => ({ left: 900, top: 10, width: 112, height: 108, right: 1012, bottom: 118 });
+  curEl.dispatch('contextmenu', { preventDefault() {}, stopPropagation() {} });
+  assert.equal(doc.body.children.filter((c) => c.id === 'aa-sp-pet-card').length, 1, 'only one pet detail card may stay open');
+  assert.match(card.innerHTML, /狙击游资猫/);
+  assert.doesNotMatch(card.innerHTML, /切到 TA 视角/);
+  assert.equal(card.getAttribute('data-placement'), 'below');
+  assert.equal(card.style.left, '828px');
+  assert.equal(card.style.top, '126px');
+
+  doc.dispatch('keydown', { key: 'Escape' });
+  assert.equal(card.hidden, true);
+  curEl.dispatch('contextmenu', { preventDefault() {}, stopPropagation() {} });
+  assert.equal(card.hidden, false);
+  card.dispatch('click', {
+    target: { closest: (sel) => (sel === '[data-sp-pc="close"]' ? {} : null) },
+    preventDefault() {}, stopPropagation() {},
+  });
+  assert.equal(card.hidden, true, '× closes the pet detail card');
+
+  // 原有顶部全局菜单（⋯）入口保持可用
+  ctl.getElement().dispatch('click', {
+    target: { closest: (sel) => (sel === '[data-sp-act]' ? { disabled: false, getAttribute: () => 'toggle-menu' } : null) },
+  });
+  assert.equal(ctl.getElement().children[1].hidden, false, '⋯ button still opens the global top menu');
+
+  // start() 切换席位时关闭旧席位卡片
+  curEl.dispatch('contextmenu', { preventDefault() {}, stopPropagation() {} });
+  assert.equal(card.hidden, false);
+  await ctl.start(startCfg);
+  assert.equal(card.hidden, true, 'start() must close stale pet detail card from previous seat');
+
+  // 点击顶栏账本按钮时显式关闭宠物卡片
+  curEl.dispatch('contextmenu', { preventDefault() {}, stopPropagation() {} });
+  assert.equal(card.hidden, false);
+  const ledgerTarget = { closest: (sel) => (sel === '[data-sim-act="open_sim"]' ? { closest: (s2) => (s2 === '.sim-hud' ? {} : null) } : null) };
+  doc.dispatchCaptureClick(ledgerTarget);
+  assert.equal(card.hidden, true, 'ledger button click closes pet detail card');
+  assert.equal(ledgerToggles, 1);
+
+  curEl.dispatch('contextmenu', { preventDefault() {}, stopPropagation() {} });
+  await ctl.exitSpectate({ stopCampaign: false, silent: true });
+  assert.equal(card.hidden, true, 'exiting spectate closes the pet detail card');
   ctl.destroy();
 });
 

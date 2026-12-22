@@ -1,4 +1,4 @@
-// app/plugins/agent_arena/frontend/css.js · Agent Arena 主题合规样式（零裸色、全语义 token、z-index <= 200）
+// app/plugins/agent_arena/frontend/css.js · Agent Arena 主题合规样式（零裸色、全语义 token、z-index <= 200；弹窗 scrim 走 calc(var(--z-news-banner) - 1)=205 压过悬浮宠物层）
 const STYLE_ATTR = 'data-agent-arena-css';
 
 export const CSS = `
@@ -104,7 +104,7 @@ export const CSS = `
 .aa-gem-chip{padding:3px 8px;border-radius:var(--radius-sm);font-size:0.72rem;background:var(--up-bg);color:var(--up-ink);border:1px solid color-mix(in srgb,var(--up) 35%,transparent)}
 .aa-mis-chip{padding:3px 8px;border-radius:var(--radius-sm);font-size:0.72rem;background:var(--warn-bg);color:var(--warn-ink);border:1px solid color-mix(in srgb,var(--warn) 38%,transparent)}
 .aa-empty{padding:18px 10px;text-align:center;color:var(--dim);font-size:0.76rem;border:1px dashed var(--line);border-radius:var(--radius-sm)}
-.aa-modal-scrim{position:fixed;inset:0;z-index:var(--z-scrim);background:color-mix(in srgb,var(--bg) 62%,transparent);backdrop-filter:var(--pop-blur);-webkit-backdrop-filter:var(--pop-blur);display:flex;align-items:center;justify-content:center;padding:16px}
+.aa-modal-scrim{position:fixed;inset:0;z-index:calc(var(--z-news-banner) - 1);background:color-mix(in srgb,var(--bg) 62%,transparent);backdrop-filter:var(--pop-blur);-webkit-backdrop-filter:var(--pop-blur);display:flex;align-items:center;justify-content:center;padding:16px}
 .aa-modal-scrim[hidden]{display:none}
 .aa-modal{position:relative;z-index:var(--z-drawer);width:min(596px,94vw);max-height:88vh;overflow:auto;background:var(--card);border:1px solid var(--line);border-radius:var(--radius-md);box-shadow:var(--shadow-pop),var(--card-hairline);padding:14px 16px;display:flex;flex-direction:column;gap:10px}
 .aa-field{display:flex;flex-direction:column;gap:4px}

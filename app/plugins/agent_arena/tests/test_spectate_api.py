@@ -162,7 +162,25 @@ def test_spectate_handshake_cursor_delta_and_blind_translation(tmp_path: Path) -
     assert p2["sim_session"]["session_id"] == ruid
     assert p2["sim_session"]["as_of_time"] == "09:45:00"
     assert p2["sim_session"]["equity"] == 101100.0
+    assert p2["sim_session"]["frozen_cash"] == 0.0
     assert len(p2["triggered_news"]) == 1
+
+    # 2b. 桌宠详情卡片所需的同行快照字段：权益/现金/冻结/当日盈亏 + 最近买卖操作（盲测已传译）
+    peer = next(p for p in p2["peer_active_replays"] if p["agent_id"] == "xiaoqiao")
+    assert peer["equity"] == 101100.0
+    assert peer["cash"] == 78000.0
+    assert peer["frozen_cash"] == 0.0
+    assert peer["day_pnl_pct"] == 1.1
+    assert peer["blind_mode"] is True
+    assert peer["positions"][0]["available_qty"] == 0
+    assert peer["positions"][0]["market_value"] == 23100.0
+    assert len(peer["recent_ops"]) == 1
+    op = peer["recent_ops"][0]
+    assert op["side"] == "BUY"
+    assert op["ts_code"] == "300308.SZ"
+    assert op["sim_time"] == "09:45"
+    assert op["stock_name"] == "中际旭创"
+    assert "中际旭创" in op["reason"] and "STK-" not in op["reason"]
 
     # 验证盲测同声传译：STK-A / STK-B / SEC-NA / Day-001 已还原为真实中文简称与历史日期
     order_bub = next(b for b in p2["bubble_items"] if b["event_type"] == "ORDER_SUBMIT")
@@ -203,3 +221,95 @@ def test_spectate_handshake_cursor_delta_and_blind_translation(tmp_path: Path) -
     assert live_st["funnel"]["stage1_wake"] == []
     hw_st = client.get("/api/p/agent_arena/seats/xiaoqiao/homework").json()
     assert hw_st["coaching"] == []
+
+
+def test_recent_peer_ops_orders_newest_first_truncates_filters_cancels_dedupes_and_tolerates_bad_qty() -> None:
+    from app.plugins.agent_arena.spectate import _recent_peer_ops
+
+    def ev(et: str, sim_time: str, payload: dict[str, Any], *, mode: str = "replay_campaign", uid: str = "ruid") -> dict[str, Any]:
+        return {"event_type": et, "mode": mode, "sim_uid": uid, "sim_time": sim_time, "trade_date": "20261201", "payload": payload}
+
+    events = [
+        ev("ORDER_SUBMIT", "09:31:00", {"ts_code": "300308.SZ", "side": "BUY", "qty": 100, "price": 10.0, "order_id": "o1", "thesis": "first"}),
+        ev("ORDER_CANCEL", "09:32:00", {"ts_code": "300308.SZ", "side": "BUY", "order_id": "o1"}),
+        ev("ORDER_SUBMIT", "09:33:00", {"ts_code": "300308.SZ", "side": "SELL", "qty": "bad", "price": 11.0, "order_id": "o2", "thesis": "sell one"}),
+        ev("ORDER_FILL", "09:34:00", {"ts_code": "300308.SZ", "side": "SELL", "order_id": "o2", "execution": {"side": "SELL", "price": 11.2, "qty": 50}}),
+        ev("ORDER_SUBMIT", "09:35:00", {"ts_code": "300502.SZ", "side": "BUY", "qty": 200, "price": 20.0, "order_id": "o3", "kind": "order_cancel", "thesis": "cancelled"}),
+        ev("ORDER_SUBMIT", "09:36:00", {"ts_code": "300502.SZ", "side": "BUY", "qty": 200, "price": 20.0, "order_id": "o4", "thesis": "buy four"}),
+        ev("ORDER_SUBMIT", "09:37:00", {"ts_code": "300502.SZ", "side": "BUY", "qty": 100, "price": 21.0, "order_id": "o5", "thesis": "buy five"}),
+        ev("ORDER_SUBMIT", "09:38:00", {"ts_code": "300502.SZ", "side": "BUY", "qty": 100, "price": 22.0, "order_id": "o6", "thesis": "buy six"}),
+        ev("ORDER_SUBMIT", "09:39:00", {"ts_code": "300502.SZ", "side": "BUY", "qty": 100, "price": 23.0, "order_id": "o7", "thesis": "buy seven"}),
+        ev("ORDER_SUBMIT", "09:40:00", {"ts_code": "300502.SZ", "side": "BUY", "qty": 100, "price": 24.0, "order_id": "o8", "thesis": "buy eight"}),
+        ev("ORDER_SUBMIT", "09:41:00", {"ts_code": "600519.SH", "side": "BUY", "qty": "oops", "price": 5.0, "order_id": "o9", "thesis": "bad qty"}),
+        ev("ORDER_SUBMIT", "09:42:00", {"ts_code": "600519.SH", "side": "BUY", "qty": 1, "price": 6.0, "order_id": "x1", "thesis": "other mode"}, mode="live_paper", uid="other"),
+    ]
+    names = {"300308.SZ": "中际旭创", "300502.SZ": "新易盛"}
+    top = _recent_peer_ops(events, "ruid", None, names, limit=4)
+    assert [o["sim_time"] for o in top] == ["09:41", "09:40", "09:39", "09:38"]
+    assert top[0]["qty"] == 0 and top[0]["ts_code"] == "600519.SH"
+    assert all(o["side"] == "BUY" for o in top)
+
+    all_ops = _recent_peer_ops(events, "ruid", None, names, limit=10)
+    assert [o["sim_time"] for o in all_ops] == ["09:41", "09:40", "09:39", "09:38", "09:37", "09:36", "09:34", "09:31"]
+    assert len([o for o in all_ops if o["sim_time"] == "09:35"]) == 0  # kind=order_cancel filtered
+    assert all(o["sim_time"] not in ("09:32", "09:33") for o in all_ops)  # ORDER_CANCEL event & deduped submit filtered
+    sell = next(o for o in all_ops if o["side"] == "SELL")
+    assert sell["sim_time"] == "09:34" and sell["qty"] == 50 and sell["price"] == 11.2
+    assert "中际旭创" in sell["reason"]
+    assert all(o["ts_code"] != "600519.SH" or o["sim_time"] == "09:41" for o in all_ops)
+
+
+def test_list_peer_active_replays_isolates_broken_seat_and_marks_blind_mode(tmp_path: Path, monkeypatch: Any) -> None:
+    from app.plugins.agent_arena import spectate
+
+    class _StubStore:
+        def list_seats(self) -> list[dict[str, Any]]:
+            return [
+                {"agent_id": "bad", "name": "坏席", "active_replay_uid": "u_bad"},
+                {"agent_id": "good", "name": "好席", "active_replay_uid": "u_good", "chibi_skin": "whale"},
+            ]
+
+        def load_replay_campaigns(self, aid: str) -> dict[str, Any]:
+            return {"campaigns": {"u_bad": {"status": "ACTIVE"}, "u_good": {
+                "status": "ACTIVE", "blind_mode": True,
+                "blind_spec": {"enabled": True, "alias_to_code": {"STK-A": "300308.SZ"}, "code_to_name": {"300308.SZ": "中际旭创"}},
+            }}}
+
+        def read_events(self, aid: str, limit: int = 80) -> list[dict[str, Any]]:
+            if aid == "good":
+                return [{"event_type": "ORDER_SUBMIT", "mode": "replay_campaign", "sim_uid": "u_good", "sim_time": "09:35:00", "payload": {"ts_code": "300308.SZ", "side": "SELL", "qty": "oops", "price": 12.5, "thesis": "STK-A 冲高卖出"}}]
+            return []
+
+    def fake_sess(ruid: str, sim_dir: Path, stock_names: dict[str, str], *, agent_name: str = "AI") -> dict[str, Any]:
+        if ruid == "u_bad":
+            raise RuntimeError("broken seat")
+        return {"day_index": 2, "campaign_days": 5, "as_of_time": "10:00:00", "return_pct": 1.5, "day_pnl_pct": 0.3,
+                "equity": 102000.0, "cash": 30000.0, "frozen_cash": 5000.0, "initial_cash": 100000.0, "market_value": 67000.0,
+                "positions": [], "cond_orders": [], "pending_orders": []}
+
+    monkeypatch.setattr(spectate, "build_sim_session_for_shell", fake_sess)
+    peers = spectate._list_peer_active_replays(_StubStore(), tmp_path, {"300308.SZ": "中际旭创"})
+    assert [p["agent_id"] for p in peers] == ["good"]
+    p = peers[0]
+    assert p["blind_mode"] is True
+    assert p["equity"] == 102000.0 and p["frozen_cash"] == 5000.0
+    assert p["recent_ops"][0]["side"] == "SELL"
+    assert p["recent_ops"][0]["qty"] == 0
+    assert "中际旭创" in p["recent_ops"][0]["reason"]
+
+
+def test_peer_snapshot_frozen_cash_tolerates_non_numeric_state(tmp_path: Path) -> None:
+    sim_dir = tmp_path / "sim"
+    u_dir = sim_dir / "universes" / "u_bad_fc"
+    u_dir.mkdir(parents=True)
+    (u_dir / "state.json").write_text(json.dumps({
+        "uid": "u_bad_fc", "name": "脏冻结", "mode": "tm_campaign", "initial_cash": 100000.0,
+        "cash": "not-a-number", "frozen_cash": "oops", "trade_date": "20261201", "sim_time": "09:45:00",
+        "positions": {}, "meta": {"replay": {"day_index": 1, "campaign_days": 3}},
+    }, ensure_ascii=False), encoding="utf-8")
+    from app.plugins.agent_arena.spectate import build_sim_session_for_shell
+
+    sess = build_sim_session_for_shell("u_bad_fc", sim_dir, {})
+    assert sess is not None
+    assert sess["frozen_cash"] == 0.0
+    assert sess["cash"] == 100000.0

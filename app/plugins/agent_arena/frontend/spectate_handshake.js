@@ -276,10 +276,23 @@ export async function submitCampaignLaunchForm(card, fd, onConnected) {
   if (!agentIds.length) { emitArenaToast('请至少勾选 1 只参战伙伴'); return; }
   card._campaignBusy = true;
   const campaignDays = Math.max(2, Math.min(30, Number(fd.get('campaign_days') || 5)));
+  const launchForm = card._root?.querySelector?.('[data-aa-campaign-form]') || null;
+  const startDate = String(fd.get('start_date') || '').trim().replace(/-/g, '');
+  let presetId = String(fd.get('preset_id') || '').trim();
+  if (presetId) {
+    const presetBtn = Array.from(launchForm?.querySelectorAll?.('[data-aa-pick-preset]') || [])
+      .find((el) => el.getAttribute('data-aa-pick-preset') === presetId);
+    const presetDate = String(presetBtn?.getAttribute('data-aa-pdate') || '').trim().replace(/-/g, '');
+    if (presetDate && startDate !== presetDate) {
+      presetId = '';
+      const presetInput = launchForm?.querySelector?.('input[name="preset_id"]');
+      if (presetInput) presetInput.value = '';
+    }
+  }
   const payload = {
     agent_ids: agentIds,
-    preset_id: String(fd.get('preset_id') || '').trim(),
-    start_date: String(fd.get('start_date') || '').trim(),
+    preset_id: presetId,
+    start_date: startDate,
     campaign_days: campaignDays,
     initial_cash: Number(fd.get('initial_cash') || 500000),
     blind_mode: fd.get('blind_mode') === '1',

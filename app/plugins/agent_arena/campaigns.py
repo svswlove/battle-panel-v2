@@ -436,10 +436,10 @@ def render_campaign_exam_prompt(
     name = str(seat.get("name") or aid)
     http_base = f"http://127.0.0.1:{int(mcp_port)}"
     args_parts = ["session_epoch=<你当前的会话轮次>"]
-    if preset_id:
+    if start_date:
+        args_parts.append(f'start_date="{str(start_date).replace("-", "")}"')
+    elif preset_id:
         args_parts.append(f'preset_id="{preset_id}"')
-    elif start_date:
-        args_parts.append(f'start_date="{start_date.replace("-", "")}"')
     eff_days = max(2, min(30, int(campaign_days or 5)))
     args_parts.append(f"campaign_days={eff_days}")
     args_parts.append(f"initial_cash={int(initial_cash or 500000)}")
@@ -459,7 +459,7 @@ def render_campaign_exam_prompt(
         "## 实况直播与执行纪律（务必遵守）",
         "1. **立刻握手亮灯**：若为新会话先调用 `arena_resume()` 接管最新 `session_epoch`，随后**立即调用** "
         f"`replay_start({', '.join(args_parts)})` 让主人面板完成连接握手并自动切入全景画面！",
-        "2. **每步附带一句话盘感 `thought`**：调用侦查（`get_market_overview` / `get_sector_leaders` / `get_stock_brief` / `compare_stocks` / `get_news_brief`）和步进（`replay_step` / `replay_jump_anomaly` / `replay_reveal`）时，请传入口语化的 `thought`（≤45 字，如 `\"早盘情绪偏暖，重点对比两只主线前排承接\"`），主人屏幕上会实时弹出你的内心独白气泡。",
+        "2. **每步附带一句话盘感 `thought`（安静推演）**：调用侦查（`get_market_overview` / `get_sector_leaders` / `get_stock_brief` / `compare_stocks` / `get_news_brief`）和步进（`replay_step` / `replay_jump_anomaly` / `replay_reveal`）时，请传入口语化的 `thought`（≤45 字，如 `\"早盘情绪偏暖，重点对比两只主线前排承接\"`），主人屏幕上会实时弹出你的内心独白气泡。推演期间有想说的都在作战面板界面说（写进 `thought`），**不要在 Agent 聊天界面频繁发过程消息**，仅在遇错阻断或 `replay_stop` 收尾时统一汇报。",
         "3. **渐进式盘中推演（勿一步跳收盘）**：",
         "   - 08:30 盘前侦查后先推进至 `09:30` 看开盘承接，盘中每次用 `replay_step(minutes=15, thought=...)` 或 `replay_jump_anomaly(thought=...)` 渐进推演；",
         "   - 若返回 `paused_by_viewer=True`（主人暂停细看盘面）或 `waiting_for_peers=True`（多宠同场同步等待同伴跟上/齐步跨日），网关已自动短等数秒，请稍候再继续调用步进或跨日工具；",

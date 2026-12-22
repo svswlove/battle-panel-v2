@@ -182,6 +182,7 @@ export function createSpectateFightersController(opts = {}) {
       const t = setTimeout(() => { cur.entry.suppressNextClick = false; }, 120);
       t?.unref?.();
       saveAllPositions();
+      opts.onMovePet?.(cur.entry.agentId);
     } else if (!cancelled && cur.entry.multi && cur.entry.replayUid) {
       opts.onSelectPet?.(cur.entry.agentId, cur.entry.replayUid);
     }
@@ -259,6 +260,7 @@ export function createSpectateFightersController(opts = {}) {
       entry.x = pt.x; entry.y = pt.y;
       unitEl.style.left = `${pt.x}px`;
       unitEl.style.top = `${pt.y}px`;
+      opts.onMovePet?.(entry.agentId);
     });
     unitEl.addEventListener?.('pointerup', (ev) => finishDrag(ev, false));
     unitEl.addEventListener?.('pointercancel', (ev) => finishDrag(ev, true));
@@ -266,7 +268,7 @@ export function createSpectateFightersController(opts = {}) {
     unitEl.addEventListener?.('contextmenu', (ev) => {
       ev.preventDefault?.();
       ev.stopPropagation?.();
-      opts.onContextPet?.(entry.agentId, entry.replayUid);
+      opts.onContextPet?.(entry.agentId, entry.replayUid, entry.bodySlot);
     });
     unitEl.addEventListener?.('click', (ev) => {
       if (entry.suppressNextClick) {

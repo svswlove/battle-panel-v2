@@ -256,3 +256,33 @@ def test_campaign_derby_blind_translation_batch_prompts_and_peer_replays(tmp_pat
     peers = r_poll.json()["peer_active_replays"]
     assert len(peers) == 2
     assert {p["agent_id"] for p in peers} == {"pet_one", "pet_two"}
+
+
+def test_campaign_prompts_manual_start_date_beats_preset(tmp_path: Path) -> None:
+    """手填 start_date 与遗留默认 preset_id 同时到达时，start_date 必须优先下发，不得被预设静默覆盖。"""
+    client, _, _ = _make_client(tmp_path)
+    client.post("/api/p/agent_arena/seats", json={"agent_id": "pet_manual", "name": "手填日期猫", "style_profile": "balanced"})
+
+    r_both = client.post("/api/p/agent_arena/derby/campaign_prompts", json={
+        "preset_id": "ff_recent_5d",
+        "start_date": "20261118",
+        "campaign_days": 5,
+        "initial_cash": 100000,
+        "title": "手填日期战役",
+    })
+    assert r_both.status_code == 200
+    prompt = r_both.json()["items"][0]["exam_prompt"]
+    assert 'start_date="20261118"' in prompt
+    assert "preset_id=" not in prompt
+
+    # 未填 start_date 时，预设仍作为唯一口径下发
+    r_preset_only = client.post("/api/p/agent_arena/derby/campaign_prompts", json={
+        "preset_id": "ff_recent_5d",
+        "start_date": "",
+        "campaign_days": 5,
+        "initial_cash": 100000,
+    })
+    assert r_preset_only.status_code == 200
+    preset_prompt = r_preset_only.json()["items"][0]["exam_prompt"]
+    assert 'preset_id="ff_recent_5d"' in preset_prompt
+    assert "start_date=" not in preset_prompt

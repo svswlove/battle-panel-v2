@@ -3,6 +3,7 @@ import { emitArenaToast, openArenaKline } from './spectate_handshake.js?v=0.9.2'
 import { buildEvolutionFrames, createSpectateAnimator, createSpectateSnapshotCache } from './spectate_animator.js?v=0.9.2';
 import { SPECTATE_LAYER_ID, SPECTATE_STYLE_ID, SPECTATE_HUD_MID_ID, SPECTATE_SS_KEY, MAX_BUBBLES, SPECTATE_CSS, ensureSpectateCss, isOrderMutationRequest, nextSpectatePace, computeTradingProgressPct, buildSpectateBubbleHtml, buildSpectateHudMidHtml, buildSpectatePopoverHtml, buildSpectateDockHtml, buildSpectateLedgerAccounts } from './spectate_overlay_view.js?v=0.9.2';
 import { SPECTATE_FIGHTERS_ID, LS_SPECTATE_POS_KEY, FIGHTER_DRAG_THRESHOLD_PX, clampSpectatePetPos, computeSpectatePetPositions, createSpectateFightersController, renderSpectateFightersHtml } from './spectate_fighters.js?v=0.9.2';
+import { createSpectatePetCardController } from './spectate_pet_card.js?v=0.9.2';
 
 export { SPECTATE_LAYER_ID, SPECTATE_STYLE_ID, SPECTATE_HUD_MID_ID, SPECTATE_FIGHTERS_ID, LS_SPECTATE_POS_KEY, FIGHTER_DRAG_THRESHOLD_PX, SPECTATE_SS_KEY, MAX_BUBBLES, SPECTATE_CSS, ensureSpectateCss, isOrderMutationRequest, computeTradingProgressPct, buildSpectateBubbleHtml, buildSpectateHudMidHtml, buildSpectatePopoverHtml, buildSpectateDockHtml, renderSpectateFightersHtml, clampSpectatePetPos, computeSpectatePetPositions, buildEvolutionFrames };
 
@@ -35,6 +36,7 @@ export function createSpectateOverlayController(opts = {}) {
   const noopLedgerPop = { toggle() {}, close() {}, destroy() {}, isOpen() { return false; } };
   const createLedger = typeof opts.createSimLedgerPopover === 'function' ? opts.createSimLedgerPopover : (typeof win?.__createSimLedgerPopover === 'function' ? win.__createSimLedgerPopover : null);
   const snapCache = createSpectateSnapshotCache(); const ledgerPop = createLedger ? createLedger({ win, doc, popId: 'sim-ledger-popover-spectate', onOpenKline: (code, sname) => openArenaKline(code, sname, doc), onOpenDojo: () => emitCardJump('sim.main') }) : noopLedgerPop;
+  const petCard = createSpectatePetCardController({ win, doc, onOpenKline: (code, sname) => openArenaKline(code, sname, doc), onSwitchSeat: (aid, uid) => { void switchSpectateSeat(aid, uid); } });
   const fightersCtl = createSpectateFightersController({
     win,
     doc,
@@ -44,11 +46,8 @@ export function createSpectateOverlayController(opts = {}) {
         void switchSpectateSeat(nextAid, nextUid);
       }
     },
-    onOpenKline: (code, sname) => openArenaKline(code, sname, doc),
-    onContextPet: (aid, uid) => {
-      if (aid && uid && (aid !== model.agentId || uid !== model.replayUid)) void switchSpectateSeat(aid, uid).then(() => { model.menuOpen = true; renderDock(); });
-      else { model.menuOpen = !model.menuOpen; renderDock(); }
-    },
+    onOpenKline: (code, sname) => openArenaKline(code, sname, doc), onMovePet: () => petCard.reposition(),
+    onContextPet: (aid, uid, anchorEl) => { petCard.open(aid, uid, anchorEl, model); },
   });
 
   function showReplayNews(items) {
@@ -256,7 +255,7 @@ export function createSpectateOverlayController(opts = {}) {
     if (!active) return;
     if (model.menuOpen && !ev.target?.closest?.('.aa-sp-menu,[data-sp-act="toggle-menu"]')) { model.menuOpen = false; renderDock(); }
     const ledgerHit = ev.target?.closest?.('[data-sim-act="open_sim"]');
-    if (ledgerHit && ledgerHit.closest?.('.sim-hud')) { ev.preventDefault?.(); ev.stopPropagation?.(); ev.stopImmediatePropagation?.(); ledgerPop.toggle(ledgerHit, buildSpectateLedgerAccounts(model), { title: '参战持仓总览' }); return; }
+    if (ledgerHit && ledgerHit.closest?.('.sim-hud')) { ev.preventDefault?.(); ev.stopPropagation?.(); ev.stopImmediatePropagation?.(); petCard.close(); ledgerPop.toggle(ledgerHit, buildSpectateLedgerAccounts(model), { title: '参战持仓总览' }); return; }
     const exitHit = ev.target?.closest?.('[data-sim-act="exit"]');
     const inHud = exitHit && exitHit.closest?.('.sim-hud');
     if (inHud) {
@@ -342,6 +341,7 @@ export function createSpectateOverlayController(opts = {}) {
 
   function renderDock() {
     if (!active) {
+      petCard.close();
       if (layerEl) layerEl.hidden = true;
       fightersCtl.render(model, false);
       lastPopHtml = '';
@@ -359,6 +359,7 @@ export function createSpectateOverlayController(opts = {}) {
       }
     }
     fightersCtl.render(model, true);
+    if (petCard.isOpen()) petCard.update(model);
     syncHudChrome(true);
   }
 
@@ -463,7 +464,7 @@ export function createSpectateOverlayController(opts = {}) {
     const aid = String(cfg.agentId || '').trim();
     const ruid = String(cfg.replayUid || cfg.simSession?.session_id || '').trim();
     if (!aid || !ruid) return false;
-    if (pollTimer) { clearTick(pollTimer); pollTimer = null; }
+    if (pollTimer) { clearTick(pollTimer); pollTimer = null; } petCard.close();
     clearAllBubbles();
     snapCache.clear();
     Object.assign(model, {
@@ -511,7 +512,7 @@ export function createSpectateOverlayController(opts = {}) {
     active = false; polling = false; lastPopHtml = ''; lastHudHtml = '';
     if (pollTimer) { clearTick(pollTimer); pollTimer = null; }
     animator.reset(null); snapCache.clear(); clearAllBubbles(); ledgerPop.close();
-    fightersCtl.render(model, false); syncHudChrome(false); removeGuards();
+    fightersCtl.render(model, false); petCard.close(); syncHudChrome(false); removeGuards();
     doc?.documentElement?.removeAttribute?.('data-aa-spectate');
     if (layerEl) layerEl.hidden = true;
     try { storage?.removeItem?.(SPECTATE_SS_KEY); } catch {}
@@ -533,7 +534,7 @@ export function createSpectateOverlayController(opts = {}) {
     if (active) void exitSpectate({ stopCampaign: false, silent: true });
     if (pollTimer) { clearTick(pollTimer); pollTimer = null; }
     animator.reset(null); snapCache.clear(); clearAllBubbles(); ledgerPop.destroy();
-    fightersCtl.destroy(); syncHudChrome(false); removeGuards();
+    fightersCtl.destroy(); petCard.destroy(); syncHudChrome(false); removeGuards();
     layerEl?.remove?.(); layerEl = bubblesEl = popEl = hudMidEl = null;
   }
 
