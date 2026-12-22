@@ -258,7 +258,7 @@ export function buildSpectatePopoverHtml(m) {
           <button type="button" class="aa-sp-chip" data-sp-jump="intraday.main">盘中</button>
           <button type="button" class="aa-sp-chip" data-sp-jump="sector.board">板块</button>
           <button type="button" class="aa-sp-chip" data-sp-jump="event.main">快讯</button>
-          <button type="button" class="aa-sp-chip" data-sp-jump="sim.dojo" title="前往模拟道场查看完整账本">道场</button>
+          <button type="button" class="aa-sp-chip" data-sp-jump="sim.main" title="前往模拟道场查看完整账本">道场</button>
         </div>
         <div class="aa-sp-pos-row">
           <button type="button" class="aa-sp-ibtn" data-sp-act="exit-spectate" title="退出全屏观战回实盘（AI 在后台继续跑完战役）">🚪 退出观战</button>

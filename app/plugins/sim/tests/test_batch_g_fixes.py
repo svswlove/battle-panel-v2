@@ -77,7 +77,7 @@ def test_compute_pct_5m_at_0930_uses_prev_close():
     assert md.compute_pct_5m_from_1m("600036.SH", "20261127", "09:29:00") is None
 
 
-def test_breadth_880_replay_fills_limit_down_when_open_distinct():
+def test_breadth_880_replay_keeps_limit_down_none_without_real_down_limit_feed():
     md = SimMarketData.__new__(SimMarketData)
     md.get_daily_bars = MagicMock(return_value=[])
 
@@ -98,7 +98,7 @@ def test_breadth_880_replay_fills_limit_down_when_open_distinct():
     md.get_intraday_1m = MagicMock(side_effect=_fake_1m)
     res = md.get_breadth_880_replay("20261127", "10:00:00")
     assert res["today"]["limit_up"] == 65
-    assert res["today"]["limit_down"] == 12
+    assert res["today"]["limit_down"] is None
 
 
 def test_breadth_880_replay_keeps_limit_down_none_when_1m_hist_flat():

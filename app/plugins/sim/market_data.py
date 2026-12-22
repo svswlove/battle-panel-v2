@@ -327,14 +327,8 @@ class SimMarketData:
                     cand_tot = max(int(round(max(float(x["high"]) for x in b5))), up_m + flat_m)
                 amt_sum = round(sum(float(x.get("amount") or 0.0) for x in b5), 2)
                 today.update({"up": up_m, "flat": flat_m, "total": cand_tot or None, "down": max(0, cand_tot - up_m - flat_m) if cand_tot > 0 else None, **({"amount": amt_sum} if amt_sum > 0 else {})})
-        if today["limit_up"] is None or today["limit_down"] is None:
-            m6 = self.get_intraday_1m("880006.SH", d8, as_of_time=cutoff, session_id=session_id)
-            if b6 := m6.get("bars") or []:
-                last6 = b6[-1]
-                if today["limit_up"] is None:
-                    today["limit_up"] = int(round(float(last6["close"])))
-                if today["limit_down"] is None and last6.get("open") is not None and (m6.get("freq") != "1m_hist" or abs(float(last6["open"]) - float(last6["close"])) > 1e-6):
-                    today["limit_down"] = int(round(float(last6["open"])))
+        if today["limit_up"] is None and (b6 := self.get_intraday_1m("880006.SH", d8, as_of_time=cutoff, session_id=session_id).get("bars") or []):
+            today["limit_up"] = int(round(float(b6[-1]["close"])))
         return {"today": today, "prev": prev, "source": "sim:breadth_880", "sim_sealed": False}
 
     def get_daily_bars(self, ts_code: str, as_of_date: str, *, limit: int = 180, adjust: str = "qfq_at_asof", strict_before: bool = False, anchor_date: str | None = None, session_id: str = "default") -> list[dict[str, Any]]:

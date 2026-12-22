@@ -194,10 +194,11 @@ export function createSimLedgerPopover({ win, doc, onOpenKline, onOpenDojo } = {
 
   function ensureEl() {
     if (popEl || !gDoc?.createElement || !gDoc?.body) return popEl;
-    const existing = gDoc.getElementById?.(POP_ID);
+    const pid = String(opts.popId || POP_ID);
+    const existing = gDoc.getElementById?.(pid);
     if (existing) existing.remove?.();
     popEl = gDoc.createElement('div');
-    popEl.id = POP_ID;
+    popEl.id = pid;
     popEl.className = 'sim-ledger-pop';
     popEl.hidden = true;
     popEl.setAttribute('data-un', '1');

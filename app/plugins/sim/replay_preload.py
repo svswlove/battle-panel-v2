@@ -113,8 +113,7 @@ def panic_prev_day_amt(md: SimMarketData, sid: str, date8: str, hist_before: lis
 def panic_compute_intraday(md: SimMarketData, sid: str, date8: str, cap_hm: int, hist_before: list[dict[str, Any]], legacy: Any, wins: dict[str, list[float]], min_sample: int, *, allow_fallback_max: bool = False) -> tuple[str, float | None, list[int], list[dict[str, Any]], list[dict[str, Any]], list[float]] | None:
     m5 = md.get_intraday_1m("880005.SH", date8, as_of_time=cap_hm, session_id=sid)
     b5 = m5.get("bars") or []
-    m6 = md.get_intraday_1m("880006.SH", date8, as_of_time=cap_hm, session_id=sid)
-    b6 = m6.get("bars") or []
+    b6 = md.get_intraday_1m("880006.SH", date8, as_of_time=cap_hm, session_id=sid).get("bars") or []
     b9 = md.get_intraday_1m("880009.SH", date8, as_of_time=cap_hm, session_id=sid).get("bars") or []
     freq5 = str(m5.get("freq") or "none")
     total_est = (int(round(float(b5[0]["high"]))) if freq5 == "1m" else (int(round(2.0 * float(m5["prev_close"]))) if (freq5 == "1m_hist" and m5.get("prev_close")) else 0)) if b5 else 0
@@ -141,21 +140,16 @@ def panic_compute_intraday(md: SimMarketData, sid: str, date8: str, cap_hm: int,
         if (denom := up_i + down_i) <= 0:
             continue
         up_pct = round(up_i / denom * 100.0, 4)
-        ld_i: int | None = None
         if (b6_c := map6.get(hm)) is not None:
             last_lup = int(round(float(b6_c["close"])))
-            b6_open = b6_c.get("open")
-            if b6_open is not None and (m6.get("freq") != "1m_hist" or abs(float(b6_open) - float(b6_c["close"])) > 1e-6):
-                ld_i = int(round(float(b6_open)))
-        ld_pct = round(ld_i / denom * 100.0, 4) if (ld_i is not None and denom > 0) else None
         if (b9_c := map9.get(hm)) is not None and float(b9_c["close"]) > 0:
             last_b9_c = float(b9_c["close"])
         med_pct = round((last_b9_c / pc9 - 1.0) * 100.0, 4) if (last_b9_c is not None and pc9 and pc9 > 0) else None
         cum_amt += float(bx.get("amount") or 0.0)
-        pt_raw = {"up": up_i, "down": down_i, "up_pct": up_pct, "limit_down": ld_i, "limit_down_pct": ld_pct, "median_pct": med_pct, "limit_up": last_lup}
+        pt_raw = {"up": up_i, "down": down_i, "up_pct": up_pct, "limit_down": None, "limit_down_pct": None, "median_pct": med_pct, "limit_up": last_lup}
         sc_pt = panic_score_safe(legacy, wins, min_sample, pt_raw)
         hhmm_list.append(hm)
-        intraday_pts.append({"t": str(bx["time"]), "value": sc_pt["panic"], "state": sc_pt["state"], "up_pct": up_pct, "limit_down_pct": ld_pct, "limit_down": ld_i, "median_pct": med_pct})
+        intraday_pts.append({"t": str(bx["time"]), "value": sc_pt["panic"], "state": sc_pt["state"], "up_pct": up_pct, "limit_down_pct": None, "limit_down": None, "median_pct": med_pct})
         raw_pts.append(pt_raw)
         cum_amt_list.append(cum_amt)
     return freq5, pc9, hhmm_list, intraday_pts, raw_pts, cum_amt_list

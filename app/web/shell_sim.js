@@ -168,7 +168,8 @@ export function createSimShellBridge({ el, state, selectCard, syncNavActive, toa
   const bindRailClick = (on) => { railClickBound = toggleEv(el?.railTabs, 'click', onRailClick, true, railClickBound, on); utilClickBound = toggleEv(el?.railUtilTabs, 'click', onRailClick, true, utilClickBound, on); };
   const openSimDojo = () => { const pool = (state?.allCards?.length ? state.allCards : state?.cards) || []; selectCard?.(pool.find((c) => c && (c.key === 'sim::sim.main' || c.pluginId === 'sim'))?.key || 'sim::sim.main'); };
   const buildHumanLedgerAccounts = () => (session ? [{ id: 'human', name: '我', isHuman: true, positions: Array.isArray(session.positions) ? session.positions : [], cond_orders: Array.isArray(session.cond_orders) ? session.cond_orders : [], pending_orders: Array.isArray(session.pending_orders) ? session.pending_orders : [] }] : []);
-  const ensureLedgerPop = () => (ledgerPop || (ledgerPop = createSimLedgerPopover({ win, doc, onOpenKline: (code, name) => { if (code && typeof CustomEvent === 'function') doc?.dispatchEvent?.(new CustomEvent('panel:open-kline', { detail: { code, name: name || '' }, bubbles: true, cancelable: true })); }, onOpenDojo: openSimDojo })));
+  const ensureLedgerPop = () => (ledgerPop || (ledgerPop = createSimLedgerPopover({ win, doc, popId: 'sim-ledger-popover-human', onOpenKline: (code, name) => { if (code && typeof CustomEvent === 'function') doc?.dispatchEvent?.(new CustomEvent('panel:open-kline', { detail: { code, name: name || '' }, bubbles: true, cancelable: true })); }, onOpenDojo: openSimDojo })));
+  if (win && !win.__createSimLedgerPopover) win.__createSimLedgerPopover = createSimLedgerPopover;
   function ensureHud() {
     const host = doc?.body || el?.main; if (hudEl || !doc?.createElement || !host) return hudEl;
     const bar = doc.createElement('div'); if (!bar) return null;
