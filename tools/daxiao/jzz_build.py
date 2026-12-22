@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import argparse, gzip, json, math, os, sqlite3, ssl, statistics, sys, time, urllib.parse, urllib.request
 from collections import Counter
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
@@ -38,12 +38,13 @@ INDEX_DEFS: Tuple[Tuple[str, str, str, str, Optional[str]], ...] = (
 )
 GDP_RATIO = {"上证综指": 55.0, "深证成指": 34.0, "上证50": 48.0, "沪深300": 50.0, "中证500": 25.0, "中证1000": 18.0, "中证全指": 75.0}
 BENCHMARK_CODES = ("300750", "600000", "600036", "600519", "601318", "601857", "601899", "000001", "000002", "002415")
-DEFAULT_INTERVAL, MAX_SCORE_POOL, ELT_BUDGET_S, DISABLE_HTTP_CACHE = 0.5, 80, 960, False
+DEFAULT_INTERVAL, MAX_SCORE_POOL, ELT_BUDGET_S, WALL_CAP_S, DISABLE_HTTP_CACHE = 0.25, 80, 960, 1140, False
 _DOMESTIC_DIRECT_HOSTS = ("csindex.com.cn", "danjuanfunds.com", "eastmoney.com", "gtimg.cn", "stats.gov.cn")
+_BAR_CLIENT: Any = None
 
 _r = lambda v, n=2: None if v is None else round(v, n)
 _prev_yr = lambda rq: f"{int(rq[:4]) - 1}-{rq[5:]}"
-_ts_iso = lambda ts: datetime.utcfromtimestamp(float(ts) / 1000.0 + 8 * 3600).strftime("%Y-%m-%d")
+_ts_iso = lambda ts: datetime.fromtimestamp(float(ts) / 1000.0 + 8 * 3600, timezone.utc).strftime("%Y-%m-%d")
 _fresh_json = lambda p, age: read_json(p) if (p.is_file() and time.time() - p.stat().st_mtime < age) else None
 _band = lambda v, full, zero, rev=False: None if v is None else max(0.0, min(100.0, ((zero - v) / (zero - full) if rev else (v - zero) / (full - zero)) * 100.0))
 _pct_chg = lambda a, b: (a / b - 1.0) * 100.0 if (a is not None and b is not None and b > 0) else None
@@ -51,18 +52,17 @@ _pick_series = lambda rows, p, fb, rq: ed._series(rows, fb) if (s := ed._series(
 _em_kline_url = lambda secid, lmt: "http://push2his.eastmoney.com/api/qt/stock/kline/get?" + urllib.parse.urlencode(
     {"secid": secid, "ut": "fa5fd1943c7b386f172d6893dbfba10b", "fields1": "f1,f2,f3,f4,f5,f6", "fields2": "f51,f52,f53,f54,f55,f56,f57,f58", "klt": "101", "fqt": "1", "end": "20500101", "lmt": str(lmt)})
 
-def log(msg: str) -> None:
-    print(time.strftime("%H:%M:%S"), msg, flush=True)
-def is_st(name: str) -> bool:
-    return ("ST" in (name or "").upper()) or ("退" in (name or ""))
+def log(msg: str) -> None: print(time.strftime("%H:%M:%S"), msg, flush=True)
+def is_st(name: str) -> bool: return ("ST" in (name or "").upper()) or ("退" in (name or ""))
+def _cache_fresh(cache: ed.EltCache, code6: str, interface: str, days: int = 7, ref_iso: Optional[str] = None) -> bool: return ed.cache_fresh(cache, code6, interface, days=days, ref_iso=ref_iso)
+def compute_elt_deadline(proc_t0_mono: float, elt_t0_mono: float, *, full: bool = False, budget_s: float = ELT_BUDGET_S, wall_cap_s: float = WALL_CAP_S) -> float:
+    return (elt_t0_mono + 3600.0) if full else min(elt_t0_mono + budget_s, proc_t0_mono + wall_cap_s)
 def _prefer_direct(url: str) -> bool:
     host = (urllib.parse.urlparse(url).hostname or "").lower()
     return any(host == d or host.endswith("." + d) for d in _DOMESTIC_DIRECT_HOSTS)
 def days_between(d8: str, d8b: str) -> int:
-    try:
-        return (datetime.strptime(d8b[:8], "%Y%m%d") - datetime.strptime(d8[:8], "%Y%m%d")).days
-    except (TypeError, ValueError):
-        return 0
+    try: return (datetime.strptime(d8b[:8], "%Y%m%d") - datetime.strptime(d8[:8], "%Y%m%d")).days
+    except (TypeError, ValueError): return 0
 def _weighted_bands(parts: Sequence[Tuple[Optional[float], float]]) -> Optional[float]:
     valid = [(s, w) for s, w in parts if s is not None]
     return round(sum(s * w for s, w in valid) / sum(w for _, w in valid), 2) if valid else None
@@ -74,11 +74,6 @@ def _sq_val(cum: Dict[str, Optional[float]], rq: str) -> Optional[float]:
         return v
     prev_md = {"06-30": "03-31", "09-30": "06-30", "12-31": "09-30"}.get(rq[5:])
     return None if (vp := cum.get(f"{rq[:4]}-{prev_md}") if prev_md else None) is None else (v - vp)
-def _cache_fresh(cache: ed.EltCache, code6: str, interface: str, days: int = 7) -> bool:
-    try:
-        return bool(last := cache.last_ok(code6, interface)) and (datetime.now() - datetime.strptime(last[:10], "%Y-%m-%d")).days < days
-    except ValueError:
-        return False
 def market_of(code6: str) -> str:
     return next((lbl for pfxs, lbl in ((("600", "601", "603", "605"), "沪市主板"), (("688", "689"), "科创板"),
                  (("300", "301", "302"), "创业板"), (("000", "001", "002", "003"), "深市主板"), (("4", "8", "92"), "北交所")) if code6.startswith(pfxs)), "其他")
@@ -103,10 +98,8 @@ def write_outputs(artifact: Dict[str, Any], run_date8: str, keep: int) -> Path:
     for p in (OUT_DIR / f"hist/daxiao_{run_date8}.json", latest, OUT_DIR / "latest.json"):
         write_json_atomic(p, artifact, compact=True)
     for old in sorted((OUT_DIR / "hist").glob("daxiao_*.json"), key=lambda p: p.stat().st_mtime, reverse=True)[keep:]:
-        try:
-            old.unlink()
-        except OSError:
-            pass
+        try: old.unlink()
+        except OSError: pass
     log(f"7/7 已写入 {latest}（{latest.stat().st_size / 1024:.1f} KB，耗时 {artifact['duration_s']:.1f}s）")
     return latest
 def cached_json(key: str, url: str, headers: Dict[str, str], max_age_s: float = 6 * 3600, force: bool = False, timeout: float = 30.0, retries: int = 2) -> Any:
@@ -115,6 +108,11 @@ def cached_json(key: str, url: str, headers: Dict[str, str], max_age_s: float = 
         return cached
     write_json_atomic(path, doc := http_json(url, headers, timeout=timeout, retries=retries), compact=True)
     return doc
+def _fresh_bar_cache(path: Path, target_iso: str, min_bars: int, hot_s: float = 8 * 3600, warm_s: float = 600) -> Optional[Dict[str, Any]]:
+    if path.is_file() and (age := time.time() - path.stat().st_mtime) < hot_s and (doc := read_json(path)):
+        if len(dates := (doc.get("dates") or [])) >= min_bars and ((target_iso and dates[-1] >= target_iso) or age < warm_s):
+            return doc
+    return None
 def _load_latest_http_cache(prefix: str) -> Tuple[Optional[Any], Optional[str]]:
     for p in (sorted(HTTP_CACHE_DIR.glob(prefix + "*.json"), key=lambda p: (p.name, p.stat().st_mtime), reverse=True) if HTTP_CACHE_DIR.is_dir() else ()):
         if p.stat().st_size > 2 and (doc := read_json(p)):
@@ -122,25 +120,26 @@ def _load_latest_http_cache(prefix: str) -> Tuple[Optional[Any], Optional[str]]:
             return doc, (tag[:8] if len(tag) >= 8 and tag[:8].isdigit() else None)
     return None, None
 def _cached_or_stale(key: str, url: str, headers: Dict[str, str], max_age_s: float, force: bool, timeout: float, retries: int, prefix: str, err_label: str) -> Tuple[Any, bool]:
-    try:
-        return cached_json(key, url, headers, max_age_s=max_age_s, force=force, timeout=timeout, retries=retries), False
+    try: return cached_json(key, url, headers, max_age_s=max_age_s, force=force, timeout=timeout, retries=retries), False
     except Exception as exc:  # noqa: BLE001
-        if doc := _load_latest_http_cache(prefix)[0]:
-            return doc, True
+        if doc := _load_latest_http_cache(prefix)[0]: return doc, True
         raise RuntimeError(f"{err_label}：{exc}") from exc
 def _parse_em_klines(doc: Any) -> Tuple[List[str], List[float], List[float], str]:
     data = (doc or {}).get("data") or {}
     rows = [p for line in (data.get("klines") or []) if len(p := line.split(",")) >= 7]
     return [p[0] for p in rows], [float(p[2]) for p in rows], [float(p[6]) for p in rows], (data.get("name") or "沪深300")
 def _fetch_eltdx_index_kline(symbol: str, min_bars: int = 200) -> Optional[Dict[str, Any]]:
+    global _BAR_CLIENT
     try:
         import eltdx  # noqa: PLC0415
-        ser = eltdx.Client().bars.get(symbol, period="day", all_pages=True, page_size=800)
+        _BAR_CLIENT = _BAR_CLIENT or eltdx.Client()
+        ser = _BAR_CLIENT.bars.get(symbol, period="day", all_pages=True, page_size=800)
         bars = [b for b in (getattr(ser, "bars", None) or getattr(ser, "items", None) or []) if getattr(b, "time", None) is not None and getattr(b, "close", None) is not None]
         if len(bars) >= min_bars:
             return {"dates": [b.time.strftime("%Y-%m-%d") if hasattr(b.time, "strftime") else str(b.time)[:10] for b in bars],
                     "closes": [float(b.close) for b in bars], "amounts": [float(getattr(b, "amount", 0.0) or 0.0) for b in bars], "source": "eltdx"}
     except Exception as exc:  # noqa: BLE001
+        _BAR_CLIENT = None
         log(f"  eltdx 指数日线 {symbol} 失败（转备用源）：{exc}")
     return None
 def _fetch_tencent_index_kline(symbol: str, count: int = 800) -> Optional[Dict[str, Any]]:
@@ -151,16 +150,16 @@ def _fetch_tencent_index_kline(symbol: str, count: int = 800) -> Optional[Dict[s
     except Exception as exc:  # noqa: BLE001
         log(f"  腾讯指数日线 {symbol} 失败：{exc}")
     return None
-def fetch_hs300() -> Dict[str, Any]:
-    end, eltdx_cache = today_d8(), HTTP_CACHE_DIR / f"hs300_eltdx_{today_d8()}.json"
-    if not DISABLE_HTTP_CACHE and (cached := _fresh_json(eltdx_cache, 600)) and len(cached.get("dates") or []) >= 800:
-        return cached
+def fetch_hs300(target_d8: Optional[str] = None) -> Dict[str, Any]:
+    end = target_d8 or today_d8()
+    target_iso, eltdx_cache = fmt_d10(end), HTTP_CACHE_DIR / f"hs300_eltdx_{end}.json"
+    if not DISABLE_HTTP_CACHE and (cached := _fresh_bar_cache(eltdx_cache, target_iso, min_bars=800)): return cached
     if res := _fetch_eltdx_index_kline("sh000300", min_bars=800):
-        return write_json_atomic(eltdx_cache, out := {"name": "沪深300", **res}, compact=True) and out or out
+        write_json_atomic(eltdx_cache, out := {"name": "沪深300", **res}, compact=True)
+        return out
     try:
         dates, closes, amounts, name = _parse_em_klines(cached_json(f"hs300_{end}", _em_kline_url("1.000300", 8000), UA_EM, max_age_s=600))
-        if len(dates) >= 800:
-            return {"name": name, "dates": dates, "closes": closes, "amounts": amounts, "source": "eastmoney"}
+        if len(dates) >= 800: return {"name": name, "dates": dates, "closes": closes, "amounts": amounts, "source": "eastmoney"}
     except Exception as exc:  # noqa: BLE001
         log(f"  东财沪深300日线失败（尝试缓存兜底）：{exc}")
     for prefix in ("hs300_eltdx_", "hs300_"):
@@ -181,15 +180,20 @@ def _parse_csi_doc(code: str, doc: Any) -> Dict[str, Any]:
     if not dates:
         raise RuntimeError(f"中证 {code} 返回空序列")
     return {"code": code, "dates": dates, "closes": closes, "pe": pe_pairs}
-def fetch_csi(code: str, start: str = "20120101", force: bool = False, timeout: float = 30.0, retries: int = 2) -> Dict[str, Any]:
+def fetch_csi(code: str, start: str = "20120101", force: bool = False, timeout: float = 30.0, retries: int = 2, max_age_s: float = 7200) -> Dict[str, Any]:
     end = today_d8()
-    return _parse_csi_doc(code, cached_json(f"csi_{code}_{end}", f"https://www.csindex.com.cn/csindex-home/perf/index-perf?indexCode={code}&startDate={start}&endDate={end}", UA_CS, max_age_s=600, force=force, timeout=timeout, retries=retries))
+    return _parse_csi_doc(code, cached_json(f"csi_{code}_{end}", f"https://www.csindex.com.cn/csindex-home/perf/index-perf?indexCode={code}&startDate={start}&endDate={end}", UA_CS, max_age_s=max_age_s, force=force, timeout=timeout, retries=retries))
 def fetch_sz_index(code: str, dj_code: str, force: bool = False, timeout: float = 30.0, retries: int = 2) -> Dict[str, Any]:
     end, stale = today_d8(), False
-    if ek := _fetch_eltdx_index_kline("sz" + code, min_bars=120):
+    target_iso, sz_cache = fmt_d10(end), HTTP_CACHE_DIR / f"sz_idx_{code}_{end}.json"
+    if not (DISABLE_HTTP_CACHE or force) and (cached_k := _fresh_bar_cache(sz_cache, target_iso, min_bars=120, warm_s=1800)):
+        dates, closes = cached_k["dates"], [float(x) for x in cached_k["closes"]]
+    elif ek := _fetch_eltdx_index_kline("sz" + code, min_bars=120):
         dates, closes = ek["dates"][-2500:], [float(x) for x in ek["closes"][-2500:]]
+        write_json_atomic(sz_cache, {"dates": dates, "closes": closes, "source": "eltdx"}, compact=True)
     elif tk := _fetch_tencent_index_kline("sz" + code, count=800):
         dates, closes = tk["dates"], [float(x) for x in tk["closes"]]
+        write_json_atomic(sz_cache, {"dates": dates, "closes": closes, "source": "tencent"}, compact=True)
     else:
         kdoc, stale = _cached_or_stale(f"idx_kline_{code}_{end}", _em_kline_url("0." + code, 2500), UA_EM, 600, force, timeout, retries, f"idx_kline_{code}_", f"深市指数 {code} 日线空")
         dates, closes, _, _ = _parse_em_klines(kdoc)
@@ -206,12 +210,18 @@ def fetch_sz_index(code: str, dj_code: str, force: bool = False, timeout: float 
     except Exception:  # noqa: BLE001
         pass
     return {"code": code, "dates": dates, "closes": closes, "pe": sorted((d, v) for d, v in pe_map.items() if v > 0), **({"stale_cache": True} if (stale or pe_stale) else {})}
-def fetch_all_indices(target_iso: str, target_trade: bool, attempts: int = 1, no_cache: bool = False, retry_wait_s: float = 60.0, rescue_wait_s: float = 2.5) -> Dict[str, Dict[str, Any]]:
+def fetch_all_indices(target_iso: str, target_trade: bool, attempts: int = 1, no_cache: bool = False, retry_wait_s: float = 60.0, rescue_wait_s: float = 2.5, prefer_cache: bool = False) -> Dict[str, Dict[str, Any]]:
     csi: Dict[str, Dict[str, Any]] = {}
-    def _try(item, force: bool, timeout: float = 30.0, retries: int = 2, rescue: bool = False) -> bool:
+    t_d8 = (target_iso or "").replace("-", "")[:8]
+    def _try(item, force: bool, timeout: float = 15.0, retries: int = 1, rescue: bool = False) -> bool:
         code, name, cat, src, dj = item
         try:
-            res = fetch_sz_index(code, dj, force=force, timeout=timeout, retries=retries) if (src == "sz_dj" and dj) else fetch_csi(code, force=force, timeout=timeout, retries=retries)
+            if src == "sz_dj" and dj:
+                res = fetch_sz_index(code, dj, force=force, timeout=timeout, retries=retries)
+            elif prefer_cache and not force and (_cd := _load_latest_http_cache(f"csi_{code}_"))[0]:
+                res = {**_parse_csi_doc(code, _cd[0]), **({"stale_cache": True} if (_cd[1] and t_d8 and _cd[1] < t_d8) else {})}
+            else:
+                res = fetch_csi(code, force=force, timeout=timeout, retries=retries, **(dict(max_age_s=86400) if prefer_cache else {}))
             csi[code], last = res, (res["pe"][-1][0] if res["pe"] else "—")
             detail = "" if rescue else f"{len(res['dates'])} 行 / PE {len(res['pe'])} 个 / "
             log(f"     {'[补捞成功] ' if rescue else ''}{code} {name}({cat})  {detail}末 {last}{' [缓存]' if res.get('stale_cache') else ''}")
@@ -247,7 +257,7 @@ def fetch_all_indices(target_iso: str, target_trade: bool, attempts: int = 1, no
             log(f"     补捞本轮失败的 {len(failed)} 只指数（冷却 {rescue_wait_s:.1f}s）")
             time.sleep(rescue_wait_s)
             for item in failed:
-                _try(item, force=True, timeout=35.0, retries=3, rescue=True)
+                _try(item, force=True, timeout=20.0, retries=2, rescue=True)
                 time.sleep(0.6)
         if (csi.get("000300", {}).get("pe") or [[None]])[-1][0] == target_iso or not target_trade:
             break
@@ -310,58 +320,18 @@ def build_branch2(csi: Dict[str, Dict[str, Any]], as_of: str, target: Optional[s
             "source_note": (f"中证当日未发布（最新 {as_of}），不是本地抓取失败" if target and as_of != target else None), "rows": rows,
             "window_note": "覆盖宽基/双创/风格 14 只核心指数；点位位置为近 3 年（750 交易日）收盘价区间分位；PE 分位基于各自全量可用历史（中证 2012 起或指数发布以来，深市指数由蛋卷 10Y 估值历史+当期快照补齐）。",
             "signal_note": "定性信号由该指数自身 PE 分位自动派生（≤45 增持/入场/偏冷，≤65 持平/不动/中性，>65 减持/偏热）；默认只读自动展示，可切至沙盘试算模式手改。"}
-def _dispatch_eltdx(cache: ed.EltCache, client: ed.EltClient, ts: str, code6: str, iface: str, run_date: str, now: str, full: bool = False) -> Tuple[bool, Optional[int]]:
-    nh_out: Optional[int] = None
-    try:
-        if iface in ("pepb_0", "pepb_1"):
-            ind = iface[-1]
-            if not (rows := ([v for _, v in sorted({r[0]: r for pg in (1, 2) for r in client.pepb(ts, ind, page=pg)}.items())] if full else client.pepb(ts, ind))):
-                raise RuntimeError("empty")
-            cache.put_pepb(code6, ind, rows, now, replace=full)
-        elif iface == "dividend":
-            cache.put_dividend(code6, client.dividend(ts), now)
-        elif iface.startswith("fin_"):
-            rows, nh_out = client.finance(ts, iface[4:])
-            cache.put_finance(code6, iface[4:], rows, nh_out, now)
-        elif iface == "bank":
-            if not (m := client.bank_metrics(ts)):
-                raise RuntimeError("empty")
-            cache.put_bank(code6, m.get("rq") or run_date, m, now)
-        cache.log(code6, iface, run_date, True)
-        return True, nh_out
-    except Exception as exc:  # noqa: BLE001
-        cache.log(code6, iface, run_date, False, f"{type(exc).__name__}: {exc}")
-        return False, nh_out
 def _sync_eltdx(cache: ed.EltCache, client: ed.EltClient, args, base: List[str], universe: Dict[str, Dict[str, Any]], run_date: str, quote_iso: str, deadline: float) -> Tuple[List[str], List[str], Dict[str, float], Dict[str, Any]]:
-    now, ok, fail, stopped = now_str(), 0, 0, False
-    def _run(ts: str, c6: str, iface: str, full: bool = False) -> Optional[int]:
-        nonlocal ok, fail
-        res, nh_new = _dispatch_eltdx(cache, client, ts, c6, iface, run_date, now, full=full)
-        ok, fail = ok + res, fail + (not res)
-        return nh_new
-    def _iter_budget(items: List[str], label: str, step: int):
-        nonlocal stopped
-        for idx, ts in enumerate(items, 1):
-            if stopped or time.monotonic() >= deadline:
-                stopped = True
-                return
-            if idx == 1 or idx % step == 0:
-                log(f"  {label} {idx}/{len(items)} {ts.split('.')[0]}")
-            yield ts, ts.split(".")[0]
-    _sync_if = lambda ts, c6, key, has, daily=False, full=False: None if (not args.full and (cache.fetched_today(c6, key, run_date) if daily else _cache_fresh(cache, c6, key)) and has) else _run(ts, c6, key, full=full)
+    now, stopped, brk, outcomes = now_str(), False, False, {}
     if not (args.skip_eltdx or args.retry_failed):
-        for ts, c6 in _iter_budget(base, "分支三分红", 50):
-            _sync_if(ts, c6, "dividend", cache.get_dividend(c6))
+        div_jobs = ed.build_div_jobs(cache, base, quote_iso, bool(args.full))
+        stopped, brk = ed.run_stock_jobs(cache, client, div_jobs, run_date=run_date, now=now, deadline=deadline, outcomes=outcomes, replace_full=bool(args.full), label="分支三分红", log_step=50, log_fn=log)
     candidates, div_map, missing, low = [], {}, 0, 0
     for ts in base:
         price = universe[ts].get("price")
         dps, has = _ttm_dps(cache.get_dividend(universe[ts]["code6"]), quote_iso) if (price and price > 0) else (0.0, False)
-        if not has:
-            missing += 1
-        elif (y := dps / price * 100.0) < 3.0:
-            low += 1
-        else:
-            div_map[ts], _ = round(y, 4), candidates.append(ts)
+        if not has: missing += 1
+        elif (y := dps / price * 100.0) < 3.0: low += 1
+        else: div_map[ts], _ = round(y, 4), candidates.append(ts)
     log(f"分支三股息率过滤：≥3% {len(candidates)} 只（missing {missing} / 低于3% {low}）")
     todo, by_c6 = (candidates[:args.limit] if args.limit else candidates), {q["code6"]: ts for ts, q in universe.items() if q.get("code6")}
     pri_list = [by_c6[c6] for c6 in BENCHMARK_CODES if by_c6.get(c6) in universe]
@@ -370,23 +340,13 @@ def _sync_eltdx(cache: ed.EltCache, client: ed.EltClient, args, base: List[str],
     pool, pri = list(dict.fromkeys([ts for ts in todo if ts in universe] + pri_list)), set(pri_list)
     if len(pool) > MAX_SCORE_POOL:
         pool = [ts for ts in pool if ts in pri] + sorted([ts for ts in pool if ts not in pri], key=lambda ts: -(universe[ts].get("mcap") or 0))[:max(0, MAX_SCORE_POOL - len(pri))]
-    if args.retry_failed:
-        for c6, iface in cache.failed_today(run_date):
-            if (ts := by_c6.get(c6)) and (iface in ("pepb_0", "pepb_1", "dividend", "bank") or iface.startswith("fin_")):
-                _run(ts, c6, iface, full=True)
-    elif not args.skip_eltdx:
-        for ts, c6 in _iter_budget(list(dict.fromkeys(todo + pool)), "PE/PB", 20):
-            for ind, key in (("0", "pepb_0"), ("1", "pepb_1")):
-                _sync_if(ts, c6, key, cache.get_pepb(c6, ind), daily=True, full=bool(args.full))
-        for ts, c6 in _iter_budget(pool, "财报/分红", 10):
-            _sync_if(ts, c6, "dividend", cache.get_dividend(c6))
-            nh = 0
-            for rt in ("zcfzb", "lyb", "xjllb"):
-                cached = cache.get_finance(c6, rt)
-                nh = cached[0][2] if (not args.full and _cache_fresh(cache, c6, "fin_" + rt) and cached) else (nh_new if (nh_new := _run(ts, c6, "fin_" + rt)) is not None else nh)
-            if nh == 1:
-                _sync_if(ts, c6, "bank", cache.get_bank(c6))
-    info = {"ok": ok, "fail": fail, "stopped": stopped, "full": bool(args.full and not (args.skip_eltdx or args.retry_failed)), "fail_rate": round(fail / (ok + fail), 4) if (ok + fail) else 0.0, "budget_s": ELT_BUDGET_S}
+    stopped, brk = ed.sync_pool_and_todo(
+        cache, client, pool=pool, todo=todo, universe=universe, by_c6=by_c6, run_date=run_date, quote_iso=quote_iso,
+        now=now, deadline=deadline, outcomes=outcomes, full=bool(args.full), retry_failed=bool(args.retry_failed),
+        skip_eltdx=bool(args.skip_eltdx), stopped=stopped, brk=brk, log_fn=log,
+    )
+    ok, fail = sum(1 for v in outcomes.values() if v), sum(1 for v in outcomes.values() if not v)
+    info = {"ok": ok, "fail": fail, "stopped": stopped, "breaker": brk, "full": bool(args.full and not (args.skip_eltdx or args.retry_failed)), "fail_rate": round(fail / (ok + fail), 4) if (ok + fail) else 0.0, "budget_s": ELT_BUDGET_S}
     log(f"     评分池 {len(pool)} 只 / eltdx 成功 {ok} / 失败 {fail} / 预算用尽 {'是' if stopped else '否'}")
     return todo, pool, div_map, info
 def _pepb_stats(cache: ed.EltCache, code6: str, pe_now: Optional[float] = None, pb_now: Optional[float] = None) -> Dict[str, Any]:
@@ -565,7 +525,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     for f in ("--fast", "--skip-eltdx", "--full", "--retry-failed", "--no-cache", "--index-only"):
         ap.add_argument(f, action="store_true")
     for f, kw in (("--data-dir", {}), ("--panel-dir", {}), ("--out", {}), ("--date", {}), ("--limit", {"type": int, "default": 0}),
-                  ("--interval", {"type": float, "default": DEFAULT_INTERVAL}), ("--emo", {"type": float, "default": 75.0}), ("--cap", {"type": float, "default": 10.0}), ("--keep", {"type": int, "default": 20})):
+                  ("--workers", {"type": int, "default": ed.DEFAULT_WORKERS}), ("--interval", {"type": float, "default": DEFAULT_INTERVAL}),
+                  ("--emo", {"type": float, "default": 75.0}), ("--cap", {"type": float, "default": 10.0}), ("--keep", {"type": int, "default": 20})):
         ap.add_argument(f, **kw)
     args = ap.parse_args(argv)
     DISABLE_HTTP_CACHE = bool(args.no_cache)
@@ -574,16 +535,13 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         DB_PATH, OUT_DIR = dd / "track_pool.db", (OUT_DIR if args.out else dd / "panel_v2/daxiao")
     OUT_DIR = resolve_path(args.out, OUT_DIR) if args.out else OUT_DIR
     HTTP_CACHE_DIR = OUT_DIR / "cache/http"
-    for d in (OUT_DIR / "hist", OUT_DIR / "cache"):
-        d.mkdir(parents=True, exist_ok=True)
-    run_date8, t0, t0_mono = args.date or today_d8(), time.perf_counter(), time.monotonic()
+    for d in (OUT_DIR / "hist", OUT_DIR / "cache"): d.mkdir(parents=True, exist_ok=True)
+    run_date8, t0, proc_t0_mono = args.date or today_d8(), time.perf_counter(), time.monotonic()
     log("1/7 沪深300日线（eltdx 主源 / 东财兜底）")
-    bars = fetch_hs300()
+    bars, target_iso = fetch_hs300(run_date8), fmt_d10(run_date8)
     log(f"     {bars['dates'][0]} → {bars['dates'][-1]}，{len(bars['dates'])} 根（{bars.get('source') or 'eltdx'}）\n2/7 指数 PE/点位（{len(INDEX_DEFS)} 只：中证 + 深市/蛋卷）")
-    target_iso = fmt_d10(run_date8)
-    csi = fetch_all_indices(target_iso=target_iso, target_trade=(tt := target_iso in bars["dates"]), attempts=(2 if args.index_only else 1) if tt else 1, no_cache=bool(args.no_cache))
-    if "000300" not in csi:
-        return (log("中证 000300 不可用：终止"), 2)[1]
+    csi = fetch_all_indices(target_iso=target_iso, target_trade=(tt := target_iso in bars["dates"]), attempts=(2 if args.index_only else 1) if tt else 1, no_cache=bool(args.no_cache), prefer_cache=bool(args.retry_failed))
+    if "000300" not in csi: return (log("中证 000300 不可用：终止"), 2)[1]
     b1, b2 = build_branch1(bars, csi["000300"]), build_branch2(csi, csi["000300"]["pe"][-1][0] if csi["000300"].get("pe") else csi["000300"]["dates"][-1], target_iso)
     macro_doc = jzz_macro.fetch_macro(OUT_DIR / "cache", force=bool(args.no_cache))
     log(f"     宏观经济 {macro_doc.get('count', 0)} 项指标，最新期 {macro_doc.get('as_of')}")
@@ -592,8 +550,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                                              "fetch": fetch, "sources": sources, "branch1": b1, "branch2": b2, "branch3": b3, "branch4": b4, "macro": macro_doc}
     latest_path = OUT_DIR / "daxiao_latest.json"
     if args.fast or args.index_only:
-        if args.index_only and not latest_path.is_file():
-            return (log("--index-only：没有现成产物，先跑全量"), 3)[1]
+        if args.index_only and not latest_path.is_file(): return (log("--index-only：没有现成产物，先跑全量"), 3)[1]
         old = read_json(latest_path, {}) or {}
         if args.index_only:
             old.update(generated_at=now_str(), run_date=run_date8, duration_s=round(time.perf_counter() - t0, 1), branch1=b1, branch2=b2, macro=macro_doc)
@@ -603,8 +560,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             prev_b4 = old["branch4"] if isinstance(old.get("branch4"), dict) and old["branch4"].get("rows") else {"as_of": target_iso, "count": 0, "rows": []}
             write_outputs(mk_art({"ok": len(csi), "fail": 0, "stopped": False, "full": False, "fast": True}, {**base_src, "branch2_pe": "中证 index-perf + 蛋卷深市指数 PE"}, prev_b3, prev_b4), run_date8, args.keep)
         return 0
-    if not DB_PATH.is_file():
-        raise RuntimeError(f"本地库不存在：{DB_PATH}")
+    if not DB_PATH.is_file(): raise RuntimeError(f"本地库不存在：{DB_PATH}")
     log("3/7 腾讯全市场行情 & 4/7 本地库")
     with ro_connect(DB_PATH) as conn:
         latest_td, fund_n = conn.execute("select max(trade_date) from kline").fetchone()[0], conn.execute("select count(distinct ts_code) from fundamental").fetchone()[0]
@@ -612,22 +568,22 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         first_date, shares = dict(conn.execute("select ts_code, min(trade_date) from kline group by ts_code")), dict(conn.execute("select ts_code, total_shares from float_anchor"))
     universe = fetch_tencent(all_codes)
     log(f"     行情 {len(universe)}/{len(all_codes)} 只，交易日 {latest_td} / 财报 {fund_n} 只")
-    if not universe:
-        return (log("腾讯行情全失败：终止"), 3)[1]
+    if not universe: return (log("腾讯行情全失败：终止"), 3)[1]
     quote_date8 = max((q.get("quote_date8") or "") for q in universe.values())
     log(f"5/7 分支一 {b1['as_of']} 温度 {b1['temp']} / 分支二 {b2['as_of']} 温度 {b2['rows'][0]['temp'] if b2['rows'] else None}")
     base = prefilter_base(universe, first_date, quote_date8)
-    cache, client, conn2 = ed.EltCache(OUT_DIR / "cache/eltdx.sqlite"), ed.EltClient(interval=args.interval, timeout=3.0), ro_connect(DB_PATH)
+    cache, client, conn2 = ed.EltCache(OUT_DIR / "cache/eltdx.sqlite"), ed.EltClient(interval=args.interval, timeout=5.0, workers=args.workers), ro_connect(DB_PATH)
     try:
-        log("6/7 eltdx 取数（分支三股息率 → PE/PB 5Y、分红、三大报表、银行专项）")
+        log(f"6/7 eltdx 取数（workers={client.workers}，分支三分红 → 评分池F10 → 候选PE/PB增量）")
         if not (args.skip_eltdx or args.retry_failed or args.full) and cache.count_pepb_codes() < 20:
             return (log("缓存未播种（pepb codes < 20）：先手工跑 --full，链上只做增量"), 4)[1]
-        todo, pool, div_map, fetch_info = _sync_eltdx(cache, client, args, base, universe, run_date8, fmt_d10(quote_date8), t0_mono + (3600.0 if args.full else ELT_BUDGET_S))
+        elt_t0_mono = time.monotonic()
+        deadline = compute_elt_deadline(proc_t0_mono, elt_t0_mono, full=bool(args.full))
+        todo, pool, div_map, fetch_info = _sync_eltdx(cache, client, args, base, universe, run_date8, fmt_d10(quote_date8), deadline)
         b3, b4 = build_branch3(todo, universe, cache, conn2, quote_date8, args, div_map), build_branch4(pool, universe, shares, cache, conn2, quote_date8, fmt_d10(quote_date8))
         log(f"     分支三 {b3['count']} 行 / 分支四 {b4['count']} 只（有分 {sum(1 for r in b4['rows'] if r['score'] is not None)}）")
     finally:
-        cache.close()
-        conn2.close()
+        cache.close(); client.close(); conn2.close()
     tot = fetch_info["ok"] + fetch_info["fail"]
     write_outputs(mk_art({k: fetch_info[k] for k in ("ok", "fail", "stopped", "full", "budget_s")},
                          {**base_src, "branch2_pe": "中证 index-perf（peg 字段，2012 起）", "branch3_quote": "腾讯 qt.gtimg.cn",
