@@ -280,7 +280,16 @@ export function createSpectateOverlayController(opts = {}) {
     if (!Array.isArray(items) || !items.length) return;
     for (const it of items) {
       if (!it || model.bubbles.some((b) => b.seq === it.seq)) continue;
-      model.bubbles.push(it);
+      const isSystem = String(it.kind || '').toLowerCase() === 'system' || String(it.source || '').toLowerCase() === 'system';
+      const peer = (it.agent_id && Array.isArray(model.peerReplays)) ? model.peerReplays.find((p) => p?.agent_id === it.agent_id) : null;
+      const isOtherAgent = Boolean(it.agent_id && model.agentId && it.agent_id !== model.agentId);
+      const enriched = isSystem ? { ...it } : {
+        ...it,
+        agent_id: it.agent_id || model.agentId || '',
+        agent_name: it.agent_name || (isOtherAgent ? (peer?.agent_name || '') : (model.agentName || '')),
+        chibi_skin: it.chibi_skin || (isOtherAgent ? (peer?.chibi_skin || '') : (model.chibiSkin || '')),
+      };
+      model.bubbles.push(enriched);
       while (model.bubbles.length > MAX_BUBBLES) {
         const dropped = model.bubbles.shift();
         if (dropped && bubbleTimers.has(dropped.seq)) {

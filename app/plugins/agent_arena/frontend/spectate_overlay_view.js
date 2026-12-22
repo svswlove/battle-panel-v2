@@ -1,6 +1,7 @@
 // app/plugins/agent_arena/frontend/spectate_overlay_view.js · 全站 AI 伴飞顶栏进度导播条 × 独立分体桌宠样式（零裸色、z-index<=200）
 import { esc, fmtNum, pct, clsSign } from '../../../web/shared/format.js';
 import { renderPixelAvatarSvg } from './pixel_avatar.js?v=0.9.2';
+import { renderPetAvatarImg, resolveChibiSkinId } from './companion_sprites.js?v=0.9.2';
 import { renderSpectateFightersHtml } from './spectate_fighters.js?v=0.9.2';
 
 export const SPECTATE_LAYER_ID = 'aa-spectate-layer';
@@ -65,6 +66,9 @@ html[data-aa-spectate="1"] .sim-hud .sim-hud-badge{background:var(--accent-solid
 .aa-sp-bub.is-down{border-color:color-mix(in srgb,var(--down) 65%,var(--line));box-shadow:var(--shadow-pop),var(--card-hairline),inset 3px 0 0 var(--down-solid)}
 .aa-sp-bub.is-warn{border-color:color-mix(in srgb,var(--warn) 65%,var(--line));box-shadow:var(--shadow-pop),var(--card-hairline),inset 3px 0 0 var(--warn)}
 .aa-sp-bub-hd{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+.aa-sp-bub-pet{display:inline-flex;align-items:center;gap:4px;padding:1px 6px 1px 2px;border-radius:var(--radius-pill);background:color-mix(in srgb,var(--card2) 86%,var(--bg));border:1px solid var(--line-soft);font-size:0.65rem;font-weight:600;color:var(--fg);white-space:nowrap;flex:0 0 auto;max-width:98px}
+.aa-sp-bub-pet .aa-pet-av-img,.aa-sp-bub-pet .aa-pet-av-px{width:18px;height:18px;border-radius:50%;object-fit:cover;flex:0 0 auto;background:var(--card)}
+.aa-sp-bub-pname{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .aa-sp-bub-kind{font-weight:700;color:var(--fg-strong)}
 .aa-sp-bub.is-up .aa-sp-bub-kind{color:var(--up-ink)}
 .aa-sp-bub.is-down .aa-sp-bub-kind{color:var(--down-ink)}
@@ -155,9 +159,14 @@ export function buildSpectateBubbleHtml(b) {
   const mainTxt = b.thought ? `“${esc(b.thought)}”` : esc(b.detail || '');
   const subTxt = (b.thought && b.detail && b.detail !== b.thought) ? esc(b.detail) : '';
   const pillTxt = b.price_pill ? `<span class="aa-mono">${esc(b.price_pill)}</span>` : '';
+  const hasOwner = Boolean(b.agent_name || b.chibi_skin || b.agent_id);
+  const ownerHtml = hasOwner
+    ? `<span class="aa-sp-bub-pet" title="${esc(b.agent_name || b.agent_id || '')}">${renderPetAvatarImg(resolveChibiSkinId(b.chibi_skin || '', { agent_id: b.agent_id || '', name: b.agent_name || '' }), { size: 18 })}${b.agent_name ? `<span class="aa-sp-bub-pname">${esc(b.agent_name)}</span>` : ''}</span>`
+    : '';
   return `
     <div class="aa-sp-bub${toneCls}" data-sp-bub-seq="${esc(b.seq)}">
       <div class="aa-sp-bub-hd">
+        ${ownerHtml}
         <span>${esc(b.icon || '🤖')}</span>
         <span class="aa-sp-bub-kind">${esc(b.kind || 'AI 动态')}</span>
         ${stkBtn}${blindTag}

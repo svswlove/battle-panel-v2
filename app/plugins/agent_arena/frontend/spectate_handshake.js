@@ -227,6 +227,7 @@ export function startHandshakePoller(card, onConnected) {
         else if (m.items.some((it) => it.stage === 'connected' || it.stage === 'awake')) m.stage = 'awake';
         if (newlyConn) {
           void card._loadAll?.(true);
+          void card._companion?.pollOnce?.();
         }
         card._patchHandshakeDom?.();
         return;
@@ -269,9 +270,11 @@ export function startHandshakePoller(card, onConnected) {
 }
 
 export async function submitCampaignLaunchForm(card, fd, onConnected) {
+  if (card._campaignBusy) return;
   const checkedIds = fd.getAll('agent_ids').map((x) => String(x || '').trim()).filter(Boolean);
   const agentIds = checkedIds.length ? checkedIds : (card._activeId ? [card._activeId] : []);
   if (!agentIds.length) { emitArenaToast('请至少勾选 1 只参战伙伴'); return; }
+  card._campaignBusy = true;
   const campaignDays = Math.max(2, Math.min(30, Number(fd.get('campaign_days') || 5)));
   const payload = {
     agent_ids: agentIds,
@@ -284,7 +287,23 @@ export async function submitCampaignLaunchForm(card, fd, onConnected) {
     notify_inbox: true,
     auto_wake: true,
   };
-  const res = await card._ctx.api.post('/derby/campaign_prompts', payload);
+  const submitBtn = card._root?.querySelector?.('[data-aa-campaign-form] button[type="submit"]') || null;
+  const origBtnTxt = submitBtn?.textContent || '';
+  if (submitBtn) {
+    submitBtn.disabled = true;
+    submitBtn.textContent = `⏳ 正在唤醒 ${agentIds.length} 只伙伴进入战役…`;
+  }
+  emitArenaToast(`⏳ 正在发起战役并唤醒 ${agentIds.length} 只伙伴…`);
+  let res;
+  try {
+    res = await card._ctx.api.post('/derby/campaign_prompts', payload);
+  } catch (err) {
+    card._campaignBusy = false;
+    if (submitBtn) { submitBtn.disabled = false; submitBtn.textContent = origBtnTxt || '🚀 发起战役并自动唤醒'; }
+    emitArenaToast(`发起战役失败：${err?.message || err}`);
+    throw err;
+  }
+  card._campaignBusy = false;
   const items = (Array.isArray(res?.items) ? res.items : []).map((it) => ({ ...it, stage: it.auto_wake ? 'awake' : 'waiting', replayUid: '' }));
   const campaignTitle = res?.title || payload.title || payload.preset_id || payload.start_date || '全景模拟战役';
 
@@ -316,6 +335,7 @@ export async function submitCampaignLaunchForm(card, fd, onConnected) {
       connectedPoll: null,
     };
     card._render();
+    void card._companion?.pollOnce?.();
     emitArenaToast(autoWake
       ? `⚡ 已自动唤醒「${seatName}」原看盘会话，等待接入全景房间…`
       : (copied ? `📡 房间已开启且提示词已复制，请粘贴给 ${seatName}…` : '📡 战役房间已开启，请复制提示词发送给 AI 助手'));
@@ -335,8 +355,10 @@ export async function submitCampaignLaunchForm(card, fd, onConnected) {
     nowMs: Date.now(),
     connectedPoll: null,
   };
-  await card._loadAll(true);
+  card._render?.();
   emitArenaToast(`🎺 已发起 ${items.length} 宠同题战役（自动唤醒 ${res?.auto_woken_count || 0} 宠）！`);
+  await card._loadAll(true);
+  void card._companion?.pollOnce?.();
   startHandshakePoller(card, onConnected);
 }
 
