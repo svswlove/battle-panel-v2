@@ -432,12 +432,13 @@ export function createDragonPenetration(host, opts = {}) {
         else { const w = clampWindow(st.zoomStart, st.zoomEnd, st.masterDates.length, 1); st.zoomStart = w.start; st.zoomEnd = w.end; checkCustomZoomFlag(); }
       }
       if (!st.pan && !st.brush && st.trackMode === modeName) render();
-    } catch (e) { if (!st.alive || seq !== st[seqKey]) return; st[errKey] = errText(e); if (st.trackMode === modeName) render(); }
+      return true;
+    } catch (e) { if (!st.alive || seq !== st[seqKey]) return false; const msg = errText(e); if (st[loadedKey] && st[dataKey]) { if (!loadOpts.silent) emitToast(`⚠ 刷新失败，已保留上次数据（${msg}）`); return false; } st[errKey] = msg; if (st.trackMode === modeName) render(); return false; }
     finally { if (seq === st[seqKey]) st[loadingKey] = false; }
   };
   const loadHistory = (force = false, o = {}) => loadChannel(false, force, o);
   const loadIntraday = (force = false, o = {}) => loadChannel(true, force, o);
-  const load = (force = false) => (st.trackMode === 'live' ? loadIntraday(force) : loadHistory(force));
+  const load = (force = false, o = {}) => (st.trackMode === 'live' ? loadIntraday(force, o) : loadHistory(force, o));
 
   const bindEvents = () => {
     if (!st.root) return;
@@ -472,7 +473,7 @@ export function createDragonPenetration(host, opts = {}) {
         else if (act === 'toggle-pen-mask') { st.showPenMask = !st.showPenMask; writeShowPenMask(st.showPenMask); render(); }
         else if (act === 'reset-zoom') resetZoom(false);
         else if (act === 'backfill') await runBackfill();
-        else if (act === 'refresh') { st.backfillErr = ''; await load(true); emitToast('✓ 龙队穿透数据已刷新'); }
+        else if (act === 'refresh') { st.backfillErr = ''; if (await load(true)) emitToast('✓ 龙队穿透数据已刷新'); }
       }
     }, sig);
     const onHoverMove = (ev) => {

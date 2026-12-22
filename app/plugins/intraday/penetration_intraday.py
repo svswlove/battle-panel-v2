@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import datetime as dt
+import threading
 import time
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
@@ -37,8 +38,13 @@ DEFAULT_ORDER: Tuple[str, ...] = ("all_a",) + tuple(d["id"] for d in CORE_INDEX_
 _BASELINE_CACHE: Dict[str, Any] = {}
 _RESP_CACHE: Dict[str, Tuple[float, Dict[str, Any]]] = {}
 _RESP_CACHE_MAX, _LIVE_TTL_S, _POST_TTL_S = 64, 20.0, 180.0
+_FORCE_MIN_INTERVAL_S, _WAIT_INFLIGHT_S = 5.0, 14.0
+_RESP_LOCK = threading.Lock()
+_INFLIGHT: Dict[str, threading.Event] = {}
 
-def clear_cache() -> None: _BASELINE_CACHE.clear(); _RESP_CACHE.clear()
+def clear_cache() -> None:
+    with _RESP_LOCK:
+        _BASELINE_CACHE.clear(); _RESP_CACHE.clear(); _INFLIGHT.clear()
 def _norm_d8(raw: Any) -> str: d = "".join(ch for ch in str(raw or "") if ch.isdigit()); return d[:8] if len(d) >= 8 else ""
 def _d8_to_iso(d8: str) -> str: return f"{d8[:4]}-{d8[4:6]}-{d8[6:8]}" if len(d8) == 8 else ""
 def _u_curve_min_map(avg20_yi: float) -> Dict[str, float]: return {t: avg20_yi * U_CURVE_WEIGHTS[i] for i, t in enumerate(SESSION_SLOTS)}
@@ -206,100 +212,131 @@ def build_penetration_intraday_response(ctx: Any, *, date: str = "", force: bool
     cutoff_hhmm = str(as_of_time or "15:00:00")[:5] if sim_replay else ""
     is_postclose, now_ts = _is_postclose_now(ctx), time.time()
     resp_key, ttl = f"{req_d8}|{int(bool(sim_replay))}|{wm_d8}|{cutoff_hhmm}", (_POST_TTL_S if (is_postclose or sim_replay or req_d8) else _LIVE_TTL_S)
-    if not force and resp_key in _RESP_CACHE and (now_ts - _RESP_CACHE[resp_key][0]) < ttl:
-        return _RESP_CACHE[resp_key][1]
+    stale_doc: Optional[Dict[str, Any]] = None
+    with _RESP_LOCK:
+        cached = _RESP_CACHE.get(resp_key)
+        if cached is not None:
+            age = now_ts - cached[0]
+            if age < ttl and (not force or age < _FORCE_MIN_INTERVAL_S):
+                return cached[1]
+            stale_doc = cached[1]
+        wait_ev = _INFLIGHT.get(resp_key)
+        if wait_ev is None:
+            leader_ev = threading.Event()
+            _INFLIGHT[resp_key] = leader_ev
+        else:
+            leader_ev = None
+    if wait_ev is not None:
+        if stale_doc is not None:
+            return stale_doc
+        wait_ev.wait(timeout=_WAIT_INFLIGHT_S)
+        with _RESP_LOCK:
+            hit = _RESP_CACHE.get(resp_key)
+        return hit[1] if hit is not None else _unavail("盘中追踪数据正在刷新中，请稍候重试")
 
-    baskets, basket_sig = _resolve_baskets(ctx)
-    use_history = bool(sim_replay) or (bool(req_d8) and req_d8 != dt.datetime.now().strftime("%Y%m%d"))
-    target_d8 = (wm_d8 or req_d8) if sim_replay else req_d8
-    if use_history:
-        trade_d8, bars_by_glb, prev_close, base_min, baseline_src = _fetch_history_data(quotes, baskets, target_d8, cutoff_hhmm=cutoff_hhmm)
-    else:
-        trade_d8, bars_by_glb, prev_close, base_min, baseline_src = _fetch_live_data(quotes, baskets, basket_sig)
-        if req_d8 and trade_d8 and req_d8 != trade_d8:
-            trade_d8, bars_by_glb, prev_close, base_min, baseline_src = _fetch_history_data(quotes, baskets, req_d8)
+    try:
+        baskets, basket_sig = _resolve_baskets(ctx)
+        use_history = bool(sim_replay) or (bool(req_d8) and req_d8 != dt.datetime.now().strftime("%Y%m%d"))
+        target_d8 = (wm_d8 or req_d8) if sim_replay else req_d8
+        if use_history:
+            trade_d8, bars_by_glb, prev_close, base_min, baseline_src = _fetch_history_data(quotes, baskets, target_d8, cutoff_hhmm=cutoff_hhmm)
+        else:
+            trade_d8, bars_by_glb, prev_close, base_min, baseline_src = _fetch_live_data(quotes, baskets, basket_sig)
+            if req_d8 and trade_d8 and req_d8 != trade_d8:
+                trade_d8, bars_by_glb, prev_close, base_min, baseline_src = _fetch_history_data(quotes, baskets, req_d8)
 
-    if not bars_by_glb:
-        return _unavail(f"当前回放时刻（{cutoff_hhmm}）尚未开盘，09:31 起自动追踪宽基 ETF 放量脉冲" if (sim_replay and cutoff_hhmm and cutoff_hhmm < "09:31") else f"未获取到 {trade_d8 or '当日'} 的宽基 ETF 盘中分钟线数据")
-    if (max_slot_idx := max((SLOT_INDEX.get(hhmm, -1) for m in bars_by_glb.values() for hhmm in m), default=-1)) < 0:
-        return _unavail("盘中交易时段（09:31–15:00）暂无有效分钟线")
+        if not bars_by_glb:
+            if stale_doc is not None: return stale_doc
+            return _unavail(f"当前回放时刻（{cutoff_hhmm}）尚未开盘，09:31 起自动追踪宽基 ETF 放量脉冲" if (sim_replay and cutoff_hhmm and cutoff_hhmm < "09:31") else f"未获取到 {trade_d8 or '当日'} 的宽基 ETF 盘中分钟线数据")
+        if (max_slot_idx := max((SLOT_INDEX.get(hhmm, -1) for m in bars_by_glb.values() for hhmm in m), default=-1)) < 0:
+            return stale_doc if stale_doc is not None else _unavail("盘中交易时段（09:31–15:00）暂无有效分钟线")
 
-    times = list(SESSION_SLOTS[: max_slot_idx + 1])
-    n_bars, asof = len(times), times[-1]
-    indices_out, timeline_raw, all_etfs_rows, all_avg20 = {}, [], [], 0.0
-    style_agg = {s: {"amt_yi": 0.0, "base_yi": 0.0, "w_pct_num": 0.0, "w_pct_den": 0.0} for s in STYLE_ORDER}
-    all_amt, all_base, all_etf_w_num, all_etf_w_den = [0.0] * n_bars, [0.0] * n_bars, [0.0] * n_bars, [0.0] * n_bars
+        times = list(SESSION_SLOTS[: max_slot_idx + 1])
+        n_bars, asof = len(times), times[-1]
+        indices_out, timeline_raw, all_etfs_rows, all_avg20 = {}, [], [], 0.0
+        style_agg = {s: {"amt_yi": 0.0, "base_yi": 0.0, "w_pct_num": 0.0, "w_pct_den": 0.0} for s in STYLE_ORDER}
+        all_amt, all_base, all_etf_w_num, all_etf_w_den = [0.0] * n_bars, [0.0] * n_bars, [0.0] * n_bars, [0.0] * n_bars
 
-    for b in baskets:
-        idx_id, idx_glb, etf_list = b["id"], b["glb"], b["etfs"]
-        idx_bars, idx_pc = bars_by_glb.get(idx_glb) or {}, prev_close.get(idx_glb) or 0.0
-        last_idx_c: Optional[float] = idx_pc if idx_pc > 0 else None
-        last_etf_c = {e["glb"]: (prev_close.get(e["glb"]) if (prev_close.get(e["glb"]) or 0.0) > 0 else None) for e in etf_list}
-        etf_cum_amt, etf_cum_base = {e["glb"]: 0.0 for e in etf_list}, {e["glb"]: 0.0 for e in etf_list}
-        out_bars, cum_amt_idx, cum_base_idx, peak_amt, peak_ratio, peak_t, surge_2x = [], 0.0, 0.0, 0.0, 0.0, "", 0
+        for b in baskets:
+            idx_id, idx_glb, etf_list = b["id"], b["glb"], b["etfs"]
+            idx_bars, idx_pc = bars_by_glb.get(idx_glb) or {}, prev_close.get(idx_glb) or 0.0
+            last_idx_c: Optional[float] = idx_pc if idx_pc > 0 else None
+            last_etf_c = {e["glb"]: (prev_close.get(e["glb"]) if (prev_close.get(e["glb"]) or 0.0) > 0 else None) for e in etf_list}
+            etf_cum_amt, etf_cum_base = {e["glb"]: 0.0 for e in etf_list}, {e["glb"]: 0.0 for e in etf_list}
+            out_bars, cum_amt_idx, cum_base_idx, peak_amt, peak_ratio, peak_t, surge_2x = [], 0.0, 0.0, 0.0, 0.0, "", 0
 
-        for k, hhmm in enumerate(times):
-            if (ib := idx_bars.get(hhmm)) is not None: last_idx_c = ib[0]
-            idx_pct_k = ((last_idx_c / idx_pc - 1.0) * 100.0) if (idx_pc > 0 and last_idx_c is not None) else None
-            min_amt = min_base = w_num = w_den = 0.0
-            lead_e: Optional[Tuple[float, str, str]] = None
+            for k, hhmm in enumerate(times):
+                if (ib := idx_bars.get(hhmm)) is not None: last_idx_c = ib[0]
+                idx_pct_k = ((last_idx_c / idx_pc - 1.0) * 100.0) if (idx_pc > 0 and last_idx_c is not None) else None
+                min_amt = min_base = w_num = w_den = 0.0
+                lead_e: Optional[Tuple[float, str, str]] = None
+                for e in etf_list:
+                    eglb = e["glb"]
+                    if (eb := (bars_by_glb.get(eglb) or {}).get(hhmm)) is not None: last_etf_c[eglb], amt_e = eb[0], eb[1]
+                    else: amt_e = 0.0
+                    base_e = (base_min.get(eglb) or {}).get(hhmm, e["avg20_yi"] * U_CURVE_WEIGHTS[k])
+                    min_amt += amt_e; min_base += base_e; etf_cum_amt[eglb] += amt_e; etf_cum_base[eglb] += base_e
+                    if lead_e is None or amt_e > lead_e[0]: lead_e = (amt_e, e["code"], e["name"])
+                    epc, ec = prev_close.get(eglb) or 0.0, last_etf_c[eglb]
+                    if epc > 0 and ec is not None: w_num += (ec / epc - 1.0) * 100.0 * e["avg20_yi"]; w_den += e["avg20_yi"]
+                basket_pct_k = (w_num / w_den) if w_den > 0 else None
+                prem_bp_k = ((basket_pct_k - idx_pct_k) * 100.0) if (basket_pct_k is not None and idx_pct_k is not None) else None
+                cum_amt_idx += min_amt; cum_base_idx += min_base; all_amt[k] += min_amt; all_base[k] += min_base
+                if basket_pct_k is not None and w_den > 0: all_etf_w_num[k] += basket_pct_k * w_den; all_etf_w_den[k] += w_den
+                ratio_k = (min_amt / min_base) if min_base > 1e-6 else 0.0
+                if min_amt >= 0.25 and ratio_k >= 2.0: surge_2x += 1
+                if min_amt > peak_amt: peak_amt, peak_t, peak_ratio = min_amt, hhmm, ratio_k
+                if min_amt >= 0.45 and ratio_k >= 1.8 and lead_e is not None:
+                    timeline_raw.append({"t": hhmm, "index_id": idx_id, "short_name": b["short_name"], "amt_yi": round(min_amt, 2), "base_yi": round(min_base, 2), "ratio": round(ratio_k, 2), "idx_pct": round(idx_pct_k, 2) if idx_pct_k is not None else None, "prem_bp": round(prem_bp_k, 1) if prem_bp_k is not None else None, "tag": _classify_event_tag(hhmm, idx_pct_k), "lead_code": lead_e[1], "lead_name": lead_e[2]})
+                out_bars.append(_bar_dict(min_amt, min_base, idx_pct_k, basket_pct_k, prem_bp_k))
+
+            last_bar, idx_avg20 = (out_bars[-1] if out_bars else {}), sum(e["avg20_yi"] for e in etf_list)
+            all_avg20 += idx_avg20
+            etf_rows = []
             for e in etf_list:
-                eglb = e["glb"]
-                if (eb := (bars_by_glb.get(eglb) or {}).get(hhmm)) is not None: last_etf_c[eglb], amt_e = eb[0], eb[1]
-                else: amt_e = 0.0
-                base_e = (base_min.get(eglb) or {}).get(hhmm, e["avg20_yi"] * U_CURVE_WEIGHTS[k])
-                min_amt += amt_e; min_base += base_e; etf_cum_amt[eglb] += amt_e; etf_cum_base[eglb] += base_e
-                if lead_e is None or amt_e > lead_e[0]: lead_e = (amt_e, e["code"], e["name"])
-                epc, ec = prev_close.get(eglb) or 0.0, last_etf_c[eglb]
-                if epc > 0 and ec is not None: w_num += (ec / epc - 1.0) * 100.0 * e["avg20_yi"]; w_den += e["avg20_yi"]
-            basket_pct_k = (w_num / w_den) if w_den > 0 else None
-            prem_bp_k = ((basket_pct_k - idx_pct_k) * 100.0) if (basket_pct_k is not None and idx_pct_k is not None) else None
-            cum_amt_idx += min_amt; cum_base_idx += min_base; all_amt[k] += min_amt; all_base[k] += min_base
-            if basket_pct_k is not None and w_den > 0: all_etf_w_num[k] += basket_pct_k * w_den; all_etf_w_den[k] += w_den
-            ratio_k = (min_amt / min_base) if min_base > 1e-6 else 0.0
-            if min_amt >= 0.25 and ratio_k >= 2.0: surge_2x += 1
-            if min_amt > peak_amt: peak_amt, peak_t, peak_ratio = min_amt, hhmm, ratio_k
-            if min_amt >= 0.45 and ratio_k >= 1.8 and lead_e is not None:
-                timeline_raw.append({"t": hhmm, "index_id": idx_id, "short_name": b["short_name"], "amt_yi": round(min_amt, 2), "base_yi": round(min_base, 2), "ratio": round(ratio_k, 2), "idx_pct": round(idx_pct_k, 2) if idx_pct_k is not None else None, "prem_bp": round(prem_bp_k, 1) if prem_bp_k is not None else None, "tag": _classify_event_tag(hhmm, idx_pct_k), "lead_code": lead_e[1], "lead_name": lead_e[2]})
-            out_bars.append(_bar_dict(min_amt, min_base, idx_pct_k, basket_pct_k, prem_bp_k))
+                eglb, ipct, epc, ec = e["glb"], last_bar.get("i"), prev_close.get(e["glb"]) or 0.0, last_etf_c[e["glb"]]
+                epct = round((ec / epc - 1.0) * 100.0, 2) if (epc > 0 and ec is not None) else None
+                row_e = {"code": e["code"], "ts_code": e["ts_code"], "name": e["name"], "index_name": b["short_name"], "amt_yi": round(etf_cum_amt[eglb], 2), "base_cum_yi": round(etf_cum_base[eglb], 2), "avg20_yi": round(e["avg20_yi"], 2), "ratio": round(etf_cum_amt[eglb] / etf_cum_base[eglb], 2) if etf_cum_base[eglb] > 1e-6 else None, "pct": epct, "prem_bp": round((epct - ipct) * 100.0, 1) if (epct is not None and ipct is not None) else None}
+                etf_rows.append(row_e); all_etfs_rows.append(row_e)
+            etf_rows.sort(key=lambda r: r["amt_yi"], reverse=True)
+            if (sb := style_agg.get(b["style"])) is not None:
+                sb["amt_yi"] += cum_amt_idx; sb["base_yi"] += cum_base_idx
+                if last_bar.get("i") is not None and cum_amt_idx > 0: sb["w_pct_num"] += float(last_bar["i"]) * cum_amt_idx; sb["w_pct_den"] += cum_amt_idx
+            indices_out[idx_id] = _make_index_entry(b, etf_rows, out_bars, amt_yi=cum_amt_idx, base_yi=cum_base_idx, avg20_yi=idx_avg20, peak_t=peak_t, peak_amt=peak_amt, peak_ratio=peak_ratio, surge_2x=surge_2x)
 
-        last_bar, idx_avg20 = (out_bars[-1] if out_bars else {}), sum(e["avg20_yi"] for e in etf_list)
-        all_avg20 += idx_avg20
-        etf_rows = []
-        for e in etf_list:
-            eglb, ipct, epc, ec = e["glb"], last_bar.get("i"), prev_close.get(e["glb"]) or 0.0, last_etf_c[e["glb"]]
-            epct = round((ec / epc - 1.0) * 100.0, 2) if (epc > 0 and ec is not None) else None
-            row_e = {"code": e["code"], "ts_code": e["ts_code"], "name": e["name"], "index_name": b["short_name"], "amt_yi": round(etf_cum_amt[eglb], 2), "base_cum_yi": round(etf_cum_base[eglb], 2), "avg20_yi": round(e["avg20_yi"], 2), "ratio": round(etf_cum_amt[eglb] / etf_cum_base[eglb], 2) if etf_cum_base[eglb] > 1e-6 else None, "pct": epct, "prem_bp": round((epct - ipct) * 100.0, 1) if (epct is not None and ipct is not None) else None}
-            etf_rows.append(row_e); all_etfs_rows.append(row_e)
-        etf_rows.sort(key=lambda r: r["amt_yi"], reverse=True)
-        if (sb := style_agg.get(b["style"])) is not None:
-            sb["amt_yi"] += cum_amt_idx; sb["base_yi"] += cum_base_idx
-            if last_bar.get("i") is not None and cum_amt_idx > 0: sb["w_pct_num"] += float(last_bar["i"]) * cum_amt_idx; sb["w_pct_den"] += cum_amt_idx
-        indices_out[idx_id] = _make_index_entry(b, etf_rows, out_bars, amt_yi=cum_amt_idx, base_yi=cum_base_idx, avg20_yi=idx_avg20, peak_t=peak_t, peak_amt=peak_amt, peak_ratio=peak_ratio, surge_2x=surge_2x)
+        all_idx_bars, all_idx_pc = bars_by_glb.get(ALL_A_DEF["glb"]) or {}, prev_close.get(ALL_A_DEF["glb"]) or 0.0
+        last_all_c: Optional[float] = all_idx_pc if all_idx_pc > 0 else None
+        all_bars_out, all_peak_t, all_peak_amt, all_peak_ratio, all_surge_2x = [], "", 0.0, 0.0, 0
+        for k, hhmm in enumerate(times):
+            if (ab := all_idx_bars.get(hhmm)) is not None: last_all_c = ab[0]
+            apct = ((last_all_c / all_idx_pc - 1.0) * 100.0) if (all_idx_pc > 0 and last_all_c is not None) else None
+            epct = (all_etf_w_num[k] / all_etf_w_den[k]) if all_etf_w_den[k] > 0 else None
+            ratio_k = (all_amt[k] / all_base[k]) if all_base[k] > 1e-6 else 0.0
+            if all_amt[k] >= 1.5 and ratio_k >= 2.0: all_surge_2x += 1
+            if all_amt[k] > all_peak_amt: all_peak_amt, all_peak_t, all_peak_ratio = all_amt[k], hhmm, ratio_k
+            all_bars_out.append(_bar_dict(all_amt[k], all_base[k], apct, epct, ((epct - apct) * 100.0) if (epct is not None and apct is not None) else None))
 
-    all_idx_bars, all_idx_pc = bars_by_glb.get(ALL_A_DEF["glb"]) or {}, prev_close.get(ALL_A_DEF["glb"]) or 0.0
-    last_all_c: Optional[float] = all_idx_pc if all_idx_pc > 0 else None
-    all_bars_out, all_peak_t, all_peak_amt, all_peak_ratio, all_surge_2x = [], "", 0.0, 0.0, 0
-    for k, hhmm in enumerate(times):
-        if (ab := all_idx_bars.get(hhmm)) is not None: last_all_c = ab[0]
-        apct = ((last_all_c / all_idx_pc - 1.0) * 100.0) if (all_idx_pc > 0 and last_all_c is not None) else None
-        epct = (all_etf_w_num[k] / all_etf_w_den[k]) if all_etf_w_den[k] > 0 else None
-        ratio_k = (all_amt[k] / all_base[k]) if all_base[k] > 1e-6 else 0.0
-        if all_amt[k] >= 1.5 and ratio_k >= 2.0: all_surge_2x += 1
-        if all_amt[k] > all_peak_amt: all_peak_amt, all_peak_t, all_peak_ratio = all_amt[k], hhmm, ratio_k
-        all_bars_out.append(_bar_dict(all_amt[k], all_base[k], apct, epct, ((epct - apct) * 100.0) if (epct is not None and apct is not None) else None))
-
-    all_tot_amt, all_tot_base = sum(all_amt), sum(all_base)
-    all_etfs_rows.sort(key=lambda r: r["amt_yi"], reverse=True)
-    indices_out["all_a"] = _make_index_entry(ALL_A_DEF, all_etfs_rows, all_bars_out, amt_yi=all_tot_amt, base_yi=all_tot_base, avg20_yi=all_avg20, peak_t=all_peak_t, peak_amt=all_peak_amt, peak_ratio=all_peak_ratio, surge_2x=all_surge_2x)
-    quadrants = [{"name": s, "amt_yi": round(sb["amt_yi"], 2), "share_pct": round((sb["amt_yi"] / all_tot_amt * 100.0) if all_tot_amt > 1e-6 else 0.0, 1), "cum_ratio": round(sb["amt_yi"] / sb["base_yi"], 2) if sb["base_yi"] > 1e-6 else None, "idx_pct": round(sb["w_pct_num"] / sb["w_pct_den"], 2) if sb["w_pct_den"] > 1e-6 else None} for s in STYLE_ORDER for sb in (style_agg[s],)]
-    timeline_raw.sort(key=lambda x: (x["t"], x["ratio"], x["amt_yi"]), reverse=True)
-    is_live_session = (not sim_replay) and (not use_history) and (not is_postclose) and (asof < "15:00")
-    resp = {
-        "ok": True, "available": True, "schema": 1, "times": times, "order": list(DEFAULT_ORDER), "indices": indices_out, "quadrants": quadrants, "timeline": timeline_raw[:20],
-        "meta": {"date": _d8_to_iso(trade_d8) or trade_d8, "asof": asof, "is_live": is_live_session, "is_postclose": (not is_live_session) and (not sim_replay), "sim_replay": bool(sim_replay), "baseline_source": baseline_src, "bars_count": n_bars, "total_slots": len(SESSION_SLOTS), "note": "盘中 1 分钟宽基龙头 ETF 成交脉冲 + 相对溢价追踪（官方份额于盘后 21:45–22:50 更新）" if not sim_replay else f"回放态分时截断至 {asof}（严格零前视）"},
-    }
-    if resp_key not in _RESP_CACHE and len(_RESP_CACHE) >= _RESP_CACHE_MAX:
-        _RESP_CACHE.pop(min(_RESP_CACHE.items(), key=lambda kv: kv[1][0])[0], None)
-    _RESP_CACHE[resp_key] = (now_ts, resp)
-    return resp
+        all_tot_amt, all_tot_base = sum(all_amt), sum(all_base)
+        all_etfs_rows.sort(key=lambda r: r["amt_yi"], reverse=True)
+        indices_out["all_a"] = _make_index_entry(ALL_A_DEF, all_etfs_rows, all_bars_out, amt_yi=all_tot_amt, base_yi=all_tot_base, avg20_yi=all_avg20, peak_t=all_peak_t, peak_amt=all_peak_amt, peak_ratio=all_peak_ratio, surge_2x=all_surge_2x)
+        quadrants = [{"name": s, "amt_yi": round(sb["amt_yi"], 2), "share_pct": round((sb["amt_yi"] / all_tot_amt * 100.0) if all_tot_amt > 1e-6 else 0.0, 1), "cum_ratio": round(sb["amt_yi"] / sb["base_yi"], 2) if sb["base_yi"] > 1e-6 else None, "idx_pct": round(sb["w_pct_num"] / sb["w_pct_den"], 2) if sb["w_pct_den"] > 1e-6 else None} for s in STYLE_ORDER for sb in (style_agg[s],)]
+        timeline_raw.sort(key=lambda x: (x["t"], x["ratio"], x["amt_yi"]), reverse=True)
+        is_live_session = (not sim_replay) and (not use_history) and (not is_postclose) and (asof < "15:00")
+        resp = {
+            "ok": True, "available": True, "schema": 1, "times": times, "order": list(DEFAULT_ORDER), "indices": indices_out, "quadrants": quadrants, "timeline": timeline_raw[:20],
+            "meta": {"date": _d8_to_iso(trade_d8) or trade_d8, "asof": asof, "is_live": is_live_session, "is_postclose": (not is_live_session) and (not sim_replay), "sim_replay": bool(sim_replay), "baseline_source": baseline_src, "bars_count": n_bars, "total_slots": len(SESSION_SLOTS), "note": "盘中 1 分钟宽基龙头 ETF 成交脉冲 + 相对溢价追踪（官方份额于盘后 21:45–22:50 更新）" if not sim_replay else f"回放态分时截断至 {asof}（严格零前视）"},
+        }
+        with _RESP_LOCK:
+            if resp_key not in _RESP_CACHE and len(_RESP_CACHE) >= _RESP_CACHE_MAX:
+                _RESP_CACHE.pop(min(_RESP_CACHE.items(), key=lambda kv: kv[1][0])[0], None)
+            _RESP_CACHE[resp_key] = (time.time(), resp)
+        return resp
+    except Exception:  # noqa: BLE001
+        if stale_doc is not None:
+            return stale_doc
+        raise
+    finally:
+        with _RESP_LOCK:
+            if _INFLIGHT.get(resp_key) is leader_ev:
+                _INFLIGHT.pop(resp_key, None)
+            leader_ev.set()

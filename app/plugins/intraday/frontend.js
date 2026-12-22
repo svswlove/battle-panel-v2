@@ -334,7 +334,7 @@ export default {
       if (S.research && S.wb && workbench.hasActivated(S.wb, 'evo')) S.research.load(false);
       if (S.penetration && S.wb && workbench.hasActivated(S.wb, 'penetration')) {
         const nowMs = Date.now();
-        if (!S.penAt || (nowMs - S.penAt) >= 30000) { S.penAt = nowMs; S.penetration.refresh(); }
+        if (!S.penAt || (nowMs - S.penAt) >= 30000) { S.penAt = nowMs; S.penetration.load(false, { bypassLocal: true, silent: true }); }
       }
     },
 
