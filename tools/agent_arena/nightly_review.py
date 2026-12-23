@@ -315,10 +315,11 @@ def build_evening_review_prompt(
     epoch = int(seat.get("session_epoch") or 0)
     skill_dir = str(seat.get("skill_dir") or f".agents/skills/agent-arena-{aid}").strip()
     ml = market_latest if isinstance(market_latest, dict) else {}
-    has_snap = any(ml.get(k) not in (None, "") for k in ("amv_regime", "position_cap_pct", "emotion_score"))
+    has_snap = any(ml.get(k) not in (None, "") for k in ("amv_regime", "trend_baseline_ref_pct", "position_cap_pct", "emotion_score"))
     stale_sfx = f"（⚠ AMV快照停在 {ml.get('asof')}，请调 get_market_overview 核对最新收盘/实时口径）" if ml.get("amv_stale") else ""
+    ref_pct = ml.get("trend_baseline_ref_pct", ml.get("position_cap_pct"))
     env_line = (
-        f"AMV={ml.get('amv_regime')} 仓位上限={ml.get('position_cap_pct')}% 情绪={ml.get('emotion_score')}{stale_sfx}"
+        f"AMV={ml.get('amv_regime')} 情绪={ml.get('emotion_score')} 右侧趋势参考={ref_pct}%（客观气象·非仓限）{stale_sfx}"
         if has_snap else "暂无盘后大盘快照（请先调 get_market_overview 获取最新数据）"
     )
 
@@ -326,18 +327,20 @@ def build_evening_review_prompt(
         return "\n".join([
             f"[ROUTE:EVENING_DEBRIEF] [Agent Arena 周日 21:00 周度总结与清理] {name} (`{aid}`) · {trade_date} · epoch={epoch} · 免扣AP",
             f"- 渐进式技能路标: 按需读取 `{skill_dir}/SKILL.md`、`{skill_dir}/references/evening-debrief.md` 与 `{skill_dir}/seat_profile.md`（切勿写全局置顶记忆），用 `scripts/arena_client.py` 鉴权执行。",
-            f"- 大盘快照: {env_line}",
-            f"- 本周收尾任务: 回顾本周交易纪律/1R 执行与收益表现，调用 `arena_save_debrief`（传 `kind='weekly_review'`, `summary`, `focus_stocks`）归档思考碎片并保存极简周报（**严禁删除任何原始交易账本**）。",
-            "- 自主调参自由: 这是模拟盘游乐场，你可**无需事先请示**直接调整下周策略/观察池/哨兵规则，然后简短汇报你改了什么。",
+            f"- 大盘气象(客观遥测): {env_line}",
+            f"- 本周收尾任务: 回顾本周自定 1R 纪律执行与收益表现，调用 `arena_save_debrief`（传 `kind='weekly_review'`, `summary`, `focus_stocks`）归档思考碎片并保存极简周报（**严禁删除任何原始交易账本**）。",
+            "- 流派进化与防墙头草原则: 对照 `seat_profile.md` 中的核心赚钱假说（Edge Hypothesis），严格区分「本流派盈亏同源的正常 1R 试错磨损」与「假说本身证伪」；拒绝因 1~2 笔止损就推翻流派左右摇摆，也拒绝消极躺平——累计满 5~8 笔同逻辑样本或走完一轮情绪周期后再迭代流派章程与 `risk_contract`。",
+            "- 自主调参自由: 这是模拟盘游乐场，你可**无需事先请示**直接调整下周策略/风控契约/观察池/哨兵规则，然后简短汇报你改了什么。",
             f"- 面板汇报铁律（严禁写小作文）: 仅输出 2–3 短行（总字数 ≤ {DEBRIEF_MAX_CHARS} 字）：本周结论与改动 + 下周 1–2 个重点关注方向/触发点。{CONTINUATION_HOOK}",
         ])
 
     return "\n".join([
         f"[ROUTE:EVENING_DEBRIEF] [Agent Arena 晚 21:00 复盘与次日计划] {name} (`{aid}`) · {trade_date} · epoch={epoch} · 免扣AP",
         f"- 渐进式技能路标: 按需读取 `{skill_dir}/SKILL.md`、`{skill_dir}/references/evening-debrief.md` 与 `{skill_dir}/seat_profile.md`（切勿写全局置顶记忆），用 `scripts/arena_client.py` 鉴权执行。",
-        f"- 大盘快照: {env_line}",
+        f"- 大盘气象(客观遥测): {env_line}",
         "- 今晚任务: 阅读盘后大盘快照与快讯/公告，复盘当日得失并拟定明日计划，完成后调用 `arena_save_debrief`（传 `kind='nightly_review'`, `summary`, `focus_stocks=['代码 名称']`）提交简报卡（**严禁删除任何原始交易账本**）。",
-        "- 自主调参自由: 这是模拟盘游乐场，你可**无需事先请示**直接微调策略/观察池/哨兵/计划，事后把改动简要告诉主人即可。",
+        "- 流派定力与进化指引: 请用 `seat_profile.md` 中你自己的核心赚钱假说审视今日得失——区分「本流派正常的 1R 试错成本」与「核心假说失效」，切勿因单笔合规止损就轻易叛变流派或消极永久空仓；建议累计 5~8 笔同逻辑样本或一轮情绪周期后再切换流派章程。",
+        "- 自主调参自由: 这是模拟盘游乐场，你可**无需事先请示**直接微调策略/风控契约/观察池/哨兵/计划，事后把改动简要告诉主人即可。",
         f"- 面板汇报铁律（严禁写小作文）: 仅输出 2–3 短行（总字数 ≤ {DEBRIEF_MAX_CHARS} 字）：今日改动 + 明日 1–2 个关注标的/触发点。{CONTINUATION_HOOK}",
     ])
 

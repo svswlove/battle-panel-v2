@@ -42,10 +42,13 @@ def _fmt_d8(d8: str) -> str:
 def _extract_risk_contract(seat: dict[str, Any], soul: dict[str, Any] | None) -> dict[str, Any]:
     style_meta = _STYLE.get_style_meta(seat.get("style_profile"))
     rc = (soul or {}).get("risk_contract") if isinstance((soul or {}).get("risk_contract"), dict) else {}
-    single = _sf(rc.get("max_single_pct")) or _sf(style_meta.get("max_single_position_pct")) or 30.0
-    total = _sf(rc.get("max_total_pct")) or _sf(style_meta.get("max_total_position_pct")) or 85.0
-    r1 = _sf(rc.get("max_1r_pct")) or _sf(style_meta.get("max_stop_loss_1r_pct")) or 8.0
-    declared = bool(rc and any(rc.get(k) is not None for k in ("max_single_pct", "max_total_pct", "max_1r_pct")))
+    single = _sf(rc.get("max_single_position_pct")) or _sf(rc.get("max_single_pct")) or _sf(style_meta.get("max_single_position_pct")) or 30.0
+    total = _sf(rc.get("max_total_position_pct")) or _sf(rc.get("max_total_pct")) or _sf(style_meta.get("max_total_position_pct")) or 85.0
+    r1 = _sf(rc.get("max_stop_loss_1r_pct")) or _sf(rc.get("max_1r_pct")) or _sf(style_meta.get("max_stop_loss_1r_pct")) or 8.0
+    declared = bool(rc and any(rc.get(k) is not None for k in (
+        "max_single_position_pct", "max_total_position_pct", "max_stop_loss_1r_pct", "max_1r_equity_pct",
+        "max_single_pct", "max_total_pct", "max_1r_pct",
+    )))
     return {
         "declared": declared,
         "source_label": "自报契约" if declared else "流派初设",

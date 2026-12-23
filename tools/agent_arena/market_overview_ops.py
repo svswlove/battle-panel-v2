@@ -208,8 +208,9 @@ def build_market_overview(
     mixed_asof = bool(breadth_lag_on_close or (amv_d8 and emo_d8 and amv_d8 != emo_d8) or (amv_d8 and cap_d8 and amv_d8 != cap_d8))
     cap_pct = cap_obj.get("final_pct")
     cap_note = str(cap_obj.get("note") or "")
-    if cap_pct is not None and float(cap_pct) <= 0 and "MA10" not in cap_note:
-        cap_note = (f"{cap_note}；" if cap_note else "") + "0%硬刹车依据盘后 AMV≥MA10 趋势多头家数占比(<20%)，非盘中涨跌家数 breadth.advance"
+    neutral_tail = "trend_baseline_ref_pct（兼容字段 position_cap_pct）仅为面板右侧趋势基准参考值（基于盘后 AMV≥MA10 趋势多头家数占比，非盘中涨跌家数 breadth.advance），竞技场零拦截零扣分，各流派可顺向或逆向自由使用"
+    if "非盘中涨跌家数" not in cap_note:
+        cap_note = (f"{cap_note}；" if cap_note else "") + neutral_tail
 
     latest: dict[str, Any] = {
         "trade_date": eff_trade_date or emo.get("asof") or panic.get("trade_date"),
@@ -219,6 +220,7 @@ def build_market_overview(
         "amv_pct": eff_amv_pct,
         "amv_asof": eff_asof,
         "position_cap_pct": cap_pct,
+        "trend_baseline_ref_pct": cap_pct,
         "position_cap_date": cap_obj.get("trade_date") or eff_trade_date,
         "emotion_score": emo.get("score"),
         "emotion_stage": emo.get("stage") or emo.get("band"),

@@ -52,6 +52,7 @@ def dojo_start_blind(
         "scenario": sc,
         "blind": True,
         "initial_cash": float(initial_cash),
+        "meta": {"arena_agent_id": seat["agent_id"]},
     }
     if target_days is not None:
         payload["target_days"] = int(target_days)
@@ -152,6 +153,7 @@ def dojo_order(
         "order_type": str(order_type or "market").lower(),
         "logic_tag": thesis_s[:40],
         "note": thesis_s,
+        "arena_agent_id": seat["agent_id"],
     }
     if candidate_id is not None:
         payload["candidate_id"] = str(candidate_id)

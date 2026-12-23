@@ -175,16 +175,23 @@ def test_evening_prompt_manual_and_sector_leaders_enhancements() -> None:
         market_latest={"amv_regime": "空", "position_cap_pct": 0, "emotion_score": 19.36},
     )
     assert "龙虎榜" not in ev_prompt
+    assert "仓位上限=" not in ev_prompt
+    assert "右侧趋势参考=0%" in ev_prompt
+    assert "5~8 笔" in ev_prompt and "核心赚钱假说" in ev_prompt
 
     rules_man = get_arena_manual_op(seat, topic="a_share_rules")
-    assert "RED_GATE" in rules_man["content"]
+    assert "零流派立场" in rules_man["content"] and "零拦截零扣分" in rules_man["content"]
+    assert "红灯禁开新仓" not in rules_man["content"]
     assert "MA10" in rules_man["content"]
+    assert "新手生存底线" in rules_man["content"]
     assert "首日盘中无止损保护" in rules_man["content"]
 
     charter_man = get_arena_manual_op(seat, topic="strategy_charter")
     assert charter_man["is_blank_template"] is True
     assert "初始化空白模板提示" in charter_man["content"]
     assert "初始化空白模板提示" not in charter_man["files"][0]["content"]
+    assert "Edge Hypothesis" in charter_man["content"]
+    assert "大盘恐慌退潮期或无共振买点时坚决空仓" not in charter_man["content"]
 
     def handler(req: httpx.Request) -> httpx.Response:
         if req.url.path == "/api/p/sector/mainline":
@@ -325,3 +332,123 @@ def test_preopen_0905_does_not_disguise_yesterday_as_fresh_close_and_checks_epoc
         assert _refresh_stamp_path(pc_real) is not None
     finally:
         pc_real.close()
+
+
+def test_three_layer_evolution_novice_guard_graduation_and_derby_contract(tmp_path: Path) -> None:
+    from app.plugins.agent_arena.derby import _extract_risk_contract
+    from tools.agent_arena.auth import ArenaValidationError
+
+    st = ArenaStorage(base_dir=tmp_path / "arena")
+    auth = AuthManager(st)
+    _, tok_nov = auth.create_seat("nov_cat", "白纸萌新", onboarding_mode="novice", style_profile="short_term")
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        body = json.loads(req.content.decode("utf-8")) if req.content else {}
+        if req.url.path == "/api/p/sim/universes":
+            return httpx.Response(200, json={"ok": True, "universe": {"uid": body["uid"], "cash": 500000.0}})
+        if req.url.path.startswith("/api/p/sim/universe/") and req.url.path.endswith("/order/preview"):
+            return httpx.Response(200, json={"ok": True, "quote": {"ts_code": body["ts_code"], "last": 8.24, "limit_up": 9.06, "limit_down": 7.42, "fresh": True}})
+        if req.url.path.startswith("/api/p/sim/universe/") and req.url.path.endswith("/order"):
+            return httpx.Response(200, json={
+                "ok": True, "status": "FILLED", "needs_confirm": False,
+                "execution": {"order_id": "ord_nov", "ts_code": body["ts_code"], "side": body["side"], "qty": body.get("qty") or 1000, "price": body.get("price") or 8.24},
+                "order": {"order_id": "ord_nov"},
+                "discipline": {
+                    "flag_codes": [], "requires_cooldown": False,
+                    "gate_details": {"amv_regime": "空", "sentiment_stage": "冰点", "sentiment_score": 39.09, "trend_baseline_ref_pct": 0, "arena_blocking": False},
+                },
+            })
+        if req.url.path.startswith("/api/p/sim/universe/"):
+            return httpx.Response(200, json={"ok": True, "universe": {"uid": "arena_nov_cat", "cash": 500000.0, "positions": {}}, "positions_list": [], "summary": {"equity": 500000.0}})
+        return httpx.Response(200, json={"ok": True})
+
+    pc = PanelClient(http_client=httpx.Client(transport=httpx.MockTransport(handler), base_url="http://test"))
+    svc = ArenaService(st, auth, pc)
+
+    ck = svc.arena_checkin(tok_nov, trading_experience="none")
+    assert ck["style_rules"]["position_sizing_mode"] == "novice_survival_guard"
+    assert svc.get_account_state(tok_nov)["style_rules"]["position_sizing_mode"] == "novice_survival_guard"
+
+    # D4: risk_contract 统一按 0..100 百分数解析（1.0 即 1.0%，0.3 小数明确报错防歧义）
+    with pytest.raises(ArenaValidationError) as exc_rc:
+        svc.set_wake_rules(tok_nov, session_epoch=1, rules=[], risk_contract={"max_single_pct": 0.3})
+    assert exc_rc.value.error_code == "invalid_risk_contract"
+
+    # 1. 新手在冰点(39.09) + 趋势参考0% 下试错 600256.SH（9100股@8.24=15%仓位，止损8.05 -> 1R权益风险0.35% <= 2%）：完全自由放行！
+    r_ok = svc.place_order(
+        tok_nov, session_epoch=1, ts_code="600256.SH", side="BUY", qty=9100,
+        price=8.24, stop_loss_1r=8.05, horizon="1-3d", thesis="冰点情绪逆势抗跌放量转强首笔试错",
+    )
+    assert r_ok["ok"] is True
+    assert r_ok["env_telemetry"]["arena_blocking"] is False
+    assert r_ok["env_telemetry"]["trend_baseline_ref_pct"] == 0
+
+    # 2. 新手若单票重仓 >30%（20000股@8.24=32.96%）：物理生存护栏拦截并给出精确 max_safe_qty
+    with pytest.raises(ArenaValidationError) as exc_single:
+        svc.place_order(
+            tok_nov, session_epoch=1, ts_code="600256.SH", side="BUY", qty=20000,
+            price=8.24, stop_loss_1r=8.05, horizon="1-3d", thesis="新手冲动重仓超过30%单票护栏",
+        )
+    assert exc_single.value.error_code == "novice_survival_cap_exceeded"
+    assert exc_single.value.details["max_safe_qty"] == 18200
+    assert "qty<=18200" in exc_single.value.details["fix_hint"]
+
+    # 3. 新手若单票未超 30%（15000股@8.24=24.72%），但止损设太宽（7.45 -> 每股亏0.79 -> 11850元 = 2.37% > 2.0% 1R权益上限）：按损定仓拦截
+    with pytest.raises(ArenaValidationError) as exc_1r:
+        svc.place_order(
+            tok_nov, session_epoch=1, ts_code="600256.SH", side="BUY", qty=15000,
+            price=8.24, stop_loss_1r=7.45, horizon="1-3d", thesis="新手宽止损导致单笔1R亏损超2%权益",
+        )
+    assert exc_1r.value.error_code == "novice_survival_cap_exceeded"
+    assert exc_1r.value.details["max_safe_qty"] == 12600
+
+    # 3b. D1: 若模拟账本快照故障（无法读取 equity），新手保护期必须 fail-closed 拒单而非静默绕过
+    fail_acct = {"down": True}
+    orig_get_uni = pc.get_universe_detail
+    pc.get_universe_detail = lambda *a, **kw: (_ for _ in ()).throw(ArenaValidationError("sim offline")) if fail_acct["down"] else orig_get_uni(*a, **kw)  # type: ignore[method-assign]
+    with pytest.raises(ArenaValidationError) as exc_closed:
+        svc.place_order(
+            tok_nov, session_epoch=1, ts_code="600256.SH", side="BUY", qty=20000,
+            price=8.24, stop_loss_1r=8.05, horizon="1-3d", thesis="账本快照异常时新手护栏不得静默放行",
+        )
+    assert exc_closed.value.error_code == "novice_survival_cap_exceeded"
+    assert exc_closed.value.details["reason"] == "missing_equity_or_reference_price"
+    fail_acct["down"] = False
+
+    # 4. SELL / 道场成交 / 同一买单部分成交均不虚增新手毕业计数；补足 8 笔独立实盘/战役 BUY 成交 + 自报 risk_contract 后自动毕业！
+    st.append_event(agent_id="nov_cat", sim_uid="dojo_1", mode="dojo_run", session_epoch=1, event_type="ORDER_FILL", payload={"side": "BUY", "order_id": "d_1"})
+    st.append_event(agent_id="nov_cat", sim_uid="arena_nov_cat", mode="live_paper", session_epoch=1, event_type="ORDER_FILL", payload={"side": "SELL", "order_id": "s_1"})
+    st.append_event(agent_id="nov_cat", sim_uid="arena_nov_cat", mode="live_paper", session_epoch=1, event_type="ORDER_FILL", payload={"side": "BUY", "execution": {"order_id": "ord_nov", "side": "BUY"}})
+    assert svc.get_account_state(tok_nov)["style_rules"]["position_sizing_mode"] == "novice_survival_guard"
+    for i in range(7):
+        st.append_event(agent_id="nov_cat", sim_uid="arena_nov_cat", mode="replay_campaign", session_epoch=1, event_type="ORDER_FILL", payload={"side": "BUY", "execution": {"order_id": f"ord_rep_{i}", "side": "BUY"}})
+    svc.set_wake_rules(
+        tok_nov, session_epoch=1,
+        rules=[{"rule_id": "w1", "type": "price_above", "ts_code": "600256.SH", "threshold": 8.50}],
+        risk_contract={"max_single_pct": 45.0, "max_1r_equity_pct": 3.0},
+    )
+    res_grad = svc.arena_resume(tok_nov, current_epoch=1)
+    assert res_grad["style_rules"]["position_sizing_mode"] == "self_contract"
+
+    # 毕业后买 40% 单票（24000股@8.24=39.56% <= 自定45%）：不再受 30% 新手护栏限制！
+    r_grad_ok = svc.place_order(
+        tok_nov, session_epoch=1, ts_code="600256.SH", side="BUY", qty=24000,
+        price=8.24, stop_loss_1r=8.05, horizon="1-3d", thesis="毕业后按自定集中突破流派契约建仓",
+    )
+    assert r_grad_ok["ok"] is True
+    assert r_grad_ok["warnings"] == []
+
+    # 毕业后若违背自己立下的 45% 契约（买 30000股@8.24=49.44%）：记录 SELF_CONTRACT_SINGLE_CAP + PLAN_BREACH
+    r_self_breach = svc.place_order(
+        tok_nov, session_epoch=1, ts_code="600256.SH", side="BUY", qty=30000,
+        price=8.24, stop_loss_1r=8.05, horizon="1-3d", thesis="盘中上头突破自己立下的45%契约",
+    )
+    assert any(w.startswith("SELF_CONTRACT_SINGLE_CAP:") for w in r_self_breach["warnings"])
+    breach_evs = st.read_events("nov_cat", event_type="PLAN_BREACH")
+    assert any("SELF_CONTRACT_SINGLE_CAP" in (e["payload"].get("flag_codes") or []) for e in breach_evs)
+
+    # 5. Derby 看板正确识别 normalize_risk_contract 落盘的标准键名
+    soul_saved = st.load_soul_capsule("nov_cat")
+    rc_view = _extract_risk_contract(st.get_seat("nov_cat"), soul_saved)
+    assert rc_view["declared"] is True
+    assert rc_view["max_single_pct"] == 45.0

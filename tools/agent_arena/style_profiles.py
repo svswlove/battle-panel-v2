@@ -14,6 +14,9 @@ MAX_TICKS_LIMIT = 50
 MAX_SECTOR_TOP_N = 50
 MAX_NEWS_LIMIT = 50
 MIN_GLOBAL_COOLDOWN_MIN = 1
+NOVICE_MAX_SINGLE_POS_PCT = 30.0
+NOVICE_MAX_1R_EQUITY_PCT = 2.0
+NOVICE_GRADUATION_FILLS = 8
 
 STYLE_PROFILES: dict[str, dict[str, Any]] = {
     "balanced": {
@@ -109,18 +112,20 @@ def get_style_profile(style_profile: str | None) -> dict[str, Any]:
 
 
 def normalize_risk_contract(raw: dict[str, Any] | None) -> dict[str, float] | None:
-    """校验并归一化 Agent 自报风控契约（单票上限 % / 总仓上限 % / 单笔 1R 止损宽幅 %）。"""
+    """校验并归一化 Agent 自报风控契约（单票上限 % / 总仓上限 % / 单笔止损价宽幅 % / 单笔 1R 权益风险 %）。"""
     if not isinstance(raw, dict) or not raw:
         return None
     alias_map = {
         "max_single_position_pct": ("max_single_position_pct", "max_single_pct", "single_pct"),
         "max_total_position_pct": ("max_total_position_pct", "max_total_pct", "total_pct"),
         "max_stop_loss_1r_pct": ("max_stop_loss_1r_pct", "max_1r_pct", "stop_loss_1r_pct"),
+        "max_1r_equity_pct": ("max_1r_equity_pct", "risk_per_trade_pct", "equity_1r_pct"),
     }
     bounds = {
         "max_single_position_pct": (1.0, 100.0),
         "max_total_position_pct": (1.0, 100.0),
         "max_stop_loss_1r_pct": (0.5, 50.0),
+        "max_1r_equity_pct": (0.1, 20.0),
     }
     out: dict[str, float] = {}
     for canonical, keys in alias_map.items():
@@ -128,31 +133,84 @@ def normalize_risk_contract(raw: dict[str, Any] | None) -> dict[str, float] | No
         if val is None:
             continue
         fv = float(val)
-        # 兼容传 0~1 小数（仅对仓位上限且 <=1.0 时视为比例，但明确 >1 按百分比）
-        if canonical != "max_stop_loss_1r_pct" and 0.0 < fv <= 1.0:
-            fv = fv * 100.0
         lo, hi = bounds[canonical]
         if fv < lo or fv > hi:
-            raise ValueError(f"{canonical}={val!r} 超出允许范围 [{lo}, {hi}]%")
+            raise ValueError(f"{canonical}={val!r} 超出允许范围 [{lo}, {hi}]%（所有 *_pct 契约字段统一为 0..100 百分数，如 30% 请传 30.0，勿传 0~1 小数）")
         out[canonical] = round(fv, 2)
     return out or None
 
 
-def style_summary_for_agent(style_profile: str | None, risk_contract: dict[str, Any] | None = None) -> dict[str, Any]:
+def is_novice_candidate(seat: dict[str, Any] | None) -> bool:
+    if not isinstance(seat, dict):
+        return False
+    mode = str(seat.get("onboarding_mode") or "").strip().lower()
+    exp = str((seat.get("capabilities") or {}).get("trading_experience") or "").strip().lower()
+    return mode == "novice" or exp == "none"
+
+
+def count_novice_qualified_fills(events: list[dict[str, Any]] | None) -> int:
+    """统计新手毕业有效建仓笔数：仅计 live_paper / replay_campaign 下的 BUY 成交单（按 order_id 去重防部分成交虚增，不含道场）。"""
+    if not events:
+        return 0
+    seen_orders: set[str] = set()
+    count = 0
+    for idx, ev in enumerate(events):
+        if not isinstance(ev, dict) or str(ev.get("event_type") or "").upper() != "ORDER_FILL":
+            continue
+        mode = str(ev.get("mode") or "live_paper").strip().lower()
+        if mode not in ("live_paper", "replay_campaign"):
+            continue
+        pl = ev.get("payload") if isinstance(ev.get("payload"), dict) else {}
+        ex = pl.get("execution") if isinstance(pl.get("execution"), dict) else {}
+        side = str(pl.get("side") or ex.get("side") or "").strip().upper()
+        if side != "BUY":
+            continue
+        oid = str(ex.get("order_id") or pl.get("order_id") or "").strip()
+        dedupe_key = f"{ev.get('sim_uid') or ''}:{oid}" if oid else f"ev_{idx}"
+        if dedupe_key not in seen_orders:
+            seen_orders.add(dedupe_key)
+            count += 1
+    return count
+
+
+def is_novice_survival_active(
+    seat: dict[str, Any] | None,
+    *,
+    self_contract: dict[str, Any] | None = None,
+    fill_count: int = 0,
+) -> bool:
+    if not is_novice_candidate(seat):
+        return False
+    return not (int(fill_count) >= NOVICE_GRADUATION_FILLS and bool(self_contract))
+
+
+def style_summary_for_agent(
+    style_profile: str | None,
+    risk_contract: dict[str, Any] | None = None,
+    *,
+    seat: dict[str, Any] | None = None,
+    fill_count: int = 0,
+) -> dict[str, Any]:
     prof = get_style_profile(style_profile)
     contract = normalize_risk_contract(risk_contract) if isinstance(risk_contract, dict) else None
+    novice_active = is_novice_survival_active(seat, self_contract=contract, fill_count=fill_count)
+    sizing_mode = "novice_survival_guard" if novice_active else ("self_contract" if contract else "open_evolution")
     return {
         "style_profile": prof["id"],
         "label": prof["label"],
         "data_access": "unrestricted",
         "hard_style_blocks": False,
-        "position_sizing_mode": "self_contract" if contract else "autonomous_soft_ref",
+        "preset_reference_only": contract is None and not novice_active,
+        "position_sizing_mode": sizing_mode,
         "self_risk_contract": contract,
         "f10_enabled": True,
         "max_daily_bars": prof["max_daily_bars"],
         "default_daily_bars": prof["default_daily_bars"],
         "ticks_limit": prof["ticks_limit"],
-        "max_single_position_pct": contract.get("max_single_position_pct", prof["max_single_position_pct"]) if contract else prof["max_single_position_pct"],
+        "max_single_position_pct": (
+            NOVICE_MAX_SINGLE_POS_PCT if novice_active
+            else (contract.get("max_single_position_pct", prof["max_single_position_pct"]) if contract else prof["max_single_position_pct"])
+        ),
         "max_total_position_pct": contract.get("max_total_position_pct", prof["max_total_position_pct"]) if contract else prof["max_total_position_pct"],
         "max_stop_loss_1r_pct": contract.get("max_stop_loss_1r_pct", prof["max_stop_loss_1r_pct"]) if contract else prof["max_stop_loss_1r_pct"],
         "blocked_wake_rule_types": [],
@@ -187,7 +245,7 @@ def validate_style_wake_rules(style_profile: str | None, rules: list[dict[str, A
     return out, notes
 
 
-def compute_projected_position_pct(
+def _estimate_buy_exposure(
     *,
     ts_code: str,
     side: str,
@@ -197,10 +255,10 @@ def compute_projected_position_pct(
     quote_last: float | None,
     universe_detail: dict[str, Any] | None,
     preview: dict[str, Any] | None = None,
-) -> tuple[float | None, float | None]:
-    """估算买单成交后的单票仓位占比与总仓位占比（%）。"""
+) -> tuple[float | None, float | None, float | None, float | None, float]:
+    """估算买单成交后的 (单票占比%, 总仓占比%, 估算成交额, 账户总权益, 该股原持仓市值)。"""
     if str(side or "").upper() != "BUY":
-        return None, None
+        return None, None, None, None, 0.0
     uni = (universe_detail or {}).get("universe") if isinstance(universe_detail, dict) else None
     summary = (universe_detail or {}).get("summary") if isinstance(universe_detail, dict) else None
     positions = (uni or {}).get("positions") if isinstance(uni, dict) else None
@@ -249,10 +307,30 @@ def compute_projected_position_pct(
 
     if est_amt is None or not equity or equity <= 0:
         if position_pct is not None and float(position_pct) > 0:
-            return round(min(1.0, float(position_pct)) * 100.0, 2), None
-        return None, None
+            return round(min(1.0, float(position_pct)) * 100.0, 2), None, est_amt, equity, cur_stock_mv
+        return None, None, est_amt, equity, cur_stock_mv
     proj_single = round((cur_stock_mv + est_amt) / equity * 100.0, 2)
     proj_total = round((cur_total_mv + est_amt) / equity * 100.0, 2)
+    return proj_single, proj_total, est_amt, equity, cur_stock_mv
+
+
+def compute_projected_position_pct(
+    *,
+    ts_code: str,
+    side: str,
+    qty: int | None,
+    position_pct: float | None,
+    order_price: float | None,
+    quote_last: float | None,
+    universe_detail: dict[str, Any] | None,
+    preview: dict[str, Any] | None = None,
+) -> tuple[float | None, float | None]:
+    """估算买单成交后的单票仓位占比与总仓位占比（%）。"""
+    proj_single, proj_total, *_ = _estimate_buy_exposure(
+        ts_code=ts_code, side=side, qty=qty, position_pct=position_pct,
+        order_price=order_price, quote_last=quote_last,
+        universe_detail=universe_detail, preview=preview,
+    )
     return proj_single, proj_total
 
 
@@ -270,42 +348,110 @@ def validate_style_order_limits(
     preview: dict[str, Any] | None = None,
     force_override: bool = False,
     risk_contract: dict[str, Any] | None = None,
+    seat: dict[str, Any] | None = None,
+    novice_fill_count: int = 0,
 ) -> dict[str, Any]:
-    """按 Agent 自报契约（优先）或初始参考画像做言行一致性计量（软提醒写入 warnings，不扣系统统一违纪帽）。"""
+    """三层风控边界：新手保护期守物理生存底线（单票≤30%、单笔1R风险≤2%权益）；老手/毕业席位仅校验其自报 risk_contract（未自报则零预设警告自由演化）。"""
     _ = force_override
     prof = get_style_profile(style_profile)
     contract = normalize_risk_contract(risk_contract) if isinstance(risk_contract, dict) else None
+    novice_active = is_novice_survival_active(seat, self_contract=contract, fill_count=novice_fill_count)
     if str(side or "").upper() != "BUY":
-        return {"style_profile": prof["id"], "self_risk_contract": contract, "breaches": [], "warnings": []}
+        return {"style_profile": prof["id"], "self_risk_contract": contract, "novice_guard_active": novice_active, "novice_block": None, "breaches": [], "warnings": []}
 
-    proj_single, proj_total = compute_projected_position_pct(
+    proj_single, proj_total, est_amt, equity, cur_stock_mv = _estimate_buy_exposure(
         ts_code=ts_code, side=side, qty=qty, position_pct=position_pct,
         order_price=order_price, quote_last=quote_last,
         universe_detail=universe_detail, preview=preview,
     )
-    warnings: list[str] = []
-    prefix = "SELF_CONTRACT" if contract else "STYLE_REF"
-    cap_single = float((contract or {}).get("max_single_position_pct") or prof["max_single_position_pct"])
-    cap_total = float((contract or {}).get("max_total_position_pct") or prof["max_total_position_pct"])
-    cap_sl = float((contract or {}).get("max_stop_loss_1r_pct") or prof["max_stop_loss_1r_pct"])
-
-    if proj_single is not None and proj_single > cap_single + 1e-6:
-        warnings.append(f"{prefix}_SINGLE_CAP:{proj_single:.1f}%>{cap_single:.0f}%")
-    if proj_total is not None and proj_total > cap_total + 1e-6:
-        warnings.append(f"{prefix}_TOTAL_CAP:{proj_total:.1f}%>{cap_total:.0f}%")
-
     ref_px = float(order_price or quote_last or 0.0)
-    if ref_px > 0 and stop_loss_1r is not None and 0 < float(stop_loss_1r) < ref_px:
-        risk_pct = round((ref_px - float(stop_loss_1r)) / ref_px * 100.0, 2)
-        sl_tag = "SELF_CONTRACT_SL_WIDE" if contract else "STYLE_SL_WIDE"
-        if risk_pct > cap_sl + 1e-6:
-            warnings.append(f"{sl_tag}:{risk_pct:.2f}%>{cap_sl:.0f}%")
+    sl_val = float(stop_loss_1r) if (stop_loss_1r is not None and float(stop_loss_1r) > 0) else 0.0
+    sl_width_pct = round((ref_px - sl_val) / ref_px * 100.0, 2) if (ref_px > 0 and 0 < sl_val < ref_px) else None
+    eq_1r_pct = round(est_amt * (ref_px - sl_val) / ref_px / equity * 100.0, 2) if (est_amt and equity and equity > 0 and ref_px > 0 and 0 < sl_val < ref_px) else None
+
+    if novice_active:
+        if not equity or equity <= 0 or est_amt is None or est_amt <= 0 or ref_px <= 0:
+            return {
+                "style_profile": prof["id"], "self_risk_contract": contract, "novice_guard_active": True,
+                "proj_single_pct": proj_single, "proj_total_pct": proj_total, "order_1r_equity_pct": eq_1r_pct,
+                "novice_block": {
+                    "message": "新手实习生存护栏：当前无法获取有效账户权益或参考成交价以核验单笔风险敞口（保护期拒绝盲目放行），请确认模拟账本在线并显式传入限价 price 后重试。",
+                    "details": {
+                        "reason": "missing_equity_or_reference_price",
+                        "fills_completed": int(novice_fill_count),
+                        "graduation_fills_required": NOVICE_GRADUATION_FILLS,
+                        "fix_hint": "请先调用 get_account_state 确认模拟账本就绪，并在 place_order 中显式传入限价 price 与 stop_loss_1r。",
+                    },
+                },
+                "breaches": [], "warnings": [],
+            }
+        reasons: list[str] = []
+        cap_s = min(NOVICE_MAX_SINGLE_POS_PCT, float(contract["max_single_position_pct"])) if (contract and "max_single_position_pct" in contract) else NOVICE_MAX_SINGLE_POS_PCT
+        cap_eq1r = min(NOVICE_MAX_1R_EQUITY_PCT, float(contract["max_1r_equity_pct"])) if (contract and "max_1r_equity_pct" in contract) else NOVICE_MAX_1R_EQUITY_PCT
+        if proj_single is not None and proj_single > cap_s + 1e-6:
+            reasons.append(f"成交后单票仓位约 {proj_single:.1f}% > 新手保护期单票上限 {cap_s:.1f}%")
+        if eq_1r_pct is not None and eq_1r_pct > cap_eq1r + 1e-6:
+            reasons.append(f"单笔 1R 止损权益敞口约 {eq_1r_pct:.2f}% > 新手保护期单笔风险上限 {cap_eq1r:.2f}%")
+        if reasons:
+            safe_candidates: list[int] = []
+            if ref_px > 0:
+                max_add_notional = max(0.0, equity * (cap_s / 100.0) - cur_stock_mv)
+                safe_candidates.append(int(max_add_notional // (ref_px * 100.0)) * 100)
+                if 0 < sl_val < ref_px:
+                    safe_candidates.append(int((equity * (cap_eq1r / 100.0)) // ((ref_px - sl_val) * 100.0)) * 100)
+            max_safe_qty = max(0, min(safe_candidates)) if safe_candidates else 0
+            hint = (
+                f"按当前价格与你设定的止损位，请将买入股数调低至 qty<={max_safe_qty}（100股整数倍），或适度收紧 stop_loss_1r 止损间距后重试。"
+                if max_safe_qty >= 100 else
+                "按当前股价与止损间距折算安全手数不足 1 手（100 股），请收紧 stop_loss_1r 止损间距或换选单价更低标的。"
+            )
+            msg = (
+                f"新手实习生存护栏（不限制任何择时/追涨/冰点试错流派，仅防单笔重仓暴毙）：{'；'.join(reasons)}。"
+                f"累计满 {NOVICE_GRADUATION_FILLS} 笔成交并通过 risk_contract 申报个人流派风控契约后自动解除新手护栏（当前进度 {int(novice_fill_count)}/{NOVICE_GRADUATION_FILLS}）。"
+            )
+            return {
+                "style_profile": prof["id"], "self_risk_contract": contract, "novice_guard_active": True,
+                "proj_single_pct": proj_single, "proj_total_pct": proj_total, "order_1r_equity_pct": eq_1r_pct,
+                "novice_block": {
+                    "message": msg,
+                    "details": {
+                        "proj_single_pct": proj_single, "order_1r_equity_pct": eq_1r_pct,
+                        "max_single_position_pct": cap_s, "max_1r_equity_pct": cap_eq1r,
+                        "max_safe_qty": max_safe_qty, "fills_completed": int(novice_fill_count),
+                        "graduation_fills_required": NOVICE_GRADUATION_FILLS, "fix_hint": hint,
+                    },
+                },
+                "breaches": [], "warnings": [],
+            }
+
+    warnings: list[str] = []
+    breaches: list[dict[str, Any]] = []
+    if contract:
+        if "max_single_position_pct" in contract and proj_single is not None and proj_single > contract["max_single_position_pct"] + 1e-6:
+            cap_v = contract["max_single_position_pct"]
+            warnings.append(f"SELF_CONTRACT_SINGLE_CAP:{proj_single:.1f}%>{cap_v:.0f}%")
+            breaches.append({"code": "SELF_CONTRACT_SINGLE_CAP", "detail": f"单票仓位 {proj_single:.1f}% 超出自定契约 {cap_v:.0f}%"})
+        if "max_total_position_pct" in contract and proj_total is not None and proj_total > contract["max_total_position_pct"] + 1e-6:
+            cap_t = contract["max_total_position_pct"]
+            warnings.append(f"SELF_CONTRACT_TOTAL_CAP:{proj_total:.1f}%>{cap_t:.0f}%")
+            breaches.append({"code": "SELF_CONTRACT_TOTAL_CAP", "detail": f"总仓位 {proj_total:.1f}% 超出自定契约 {cap_t:.0f}%"})
+        if "max_stop_loss_1r_pct" in contract and sl_width_pct is not None and sl_width_pct > contract["max_stop_loss_1r_pct"] + 1e-6:
+            cap_sl = contract["max_stop_loss_1r_pct"]
+            warnings.append(f"SELF_CONTRACT_SL_WIDE:{sl_width_pct:.2f}%>{cap_sl:.0f}%")
+            breaches.append({"code": "SELF_CONTRACT_SL_WIDE", "detail": f"止损价宽幅 {sl_width_pct:.2f}% 超出自定契约 {cap_sl:.0f}%"})
+        if "max_1r_equity_pct" in contract and eq_1r_pct is not None and eq_1r_pct > contract["max_1r_equity_pct"] + 1e-6:
+            cap_eq = contract["max_1r_equity_pct"]
+            warnings.append(f"SELF_CONTRACT_1R_EQUITY:{eq_1r_pct:.2f}%>{cap_eq:.2f}%")
+            breaches.append({"code": "SELF_CONTRACT_1R_EQUITY", "detail": f"单笔 1R 权益风险 {eq_1r_pct:.2f}% 超出自定契约 {cap_eq:.2f}%"})
 
     return {
         "style_profile": prof["id"],
         "self_risk_contract": contract,
+        "novice_guard_active": novice_active,
+        "novice_block": None,
         "proj_single_pct": proj_single,
         "proj_total_pct": proj_total,
-        "breaches": [],
+        "order_1r_equity_pct": eq_1r_pct,
+        "breaches": breaches,
         "warnings": warnings,
     }

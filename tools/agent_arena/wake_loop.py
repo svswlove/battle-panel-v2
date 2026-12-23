@@ -224,7 +224,7 @@ def _fit_wake_budget(packet: dict[str, Any], *, max_tokens: int = WAKE_TOKEN_BUD
     if estimate_tokens(out) > max_tokens:
         if isinstance(out.get("market_latest"), dict):
             ml = out["market_latest"]
-            out["market_latest"] = {k: ml.get(k) for k in ("trade_date", "amv_regime", "position_cap_pct", "emotion_score", "panic_state")}
+            out["market_latest"] = {k: ml.get(k) for k in ("trade_date", "amv_regime", "trend_baseline_ref_pct", "position_cap_pct", "emotion_score", "panic_state")}
         if isinstance(out.get("target_snapshot"), dict):
             ts = out["target_snapshot"]
             out["target_snapshot"] = {k: ts.get(k) for k in ("ts_code", "sector_code", "last", "change_pct", "pct", "fresh")}
@@ -252,13 +252,14 @@ def build_wake_packet(
     skill_dir = str(seat.get("skill_dir") or f".agents/skills/agent-arena-{aid}").strip()
     is_ev = str(rule.get("rule_id") or "") == "pulse_2115"
     r_tag, r_ref = ("EVENING_DEBRIEF", "evening-debrief.md") if is_ev else ("LIVE_ARENA", "live-arena.md")
+    ref_pct = ml.get("trend_baseline_ref_pct", ml.get("position_cap_pct"))
     wake_prompt = "\n".join([
         f"[ROUTE:{r_tag}] [Agent Arena 哨兵唤醒] {name} (`{aid}`) · epoch={epoch} · 剩余AP={ap_rem}/{ap_budget}",
         f"- 渐进式技能路标: 按需读取本地 `{skill_dir}/SKILL.md`、`{skill_dir}/references/{r_ref}` 与 `{skill_dir}/seat_profile.md`（切勿写全局置顶记忆），用同目录 `scripts/arena_client.py` 鉴权执行。",
         f"- 触发事件: {summary}" + (f"（备注: {note[:80]}）" if note else ""),
-        f"- 大盘环境: AMV={ml.get('amv_regime')} 仓位上限={ml.get('position_cap_pct')}% 情绪={ml.get('emotion_score')} 恐慌={ml.get('panic_state')}"
+        f"- 大盘气象(客观遥测·无流派限制): AMV={ml.get('amv_regime')} 情绪={ml.get('emotion_score')} 恐慌={ml.get('panic_state')} 右侧趋势参考={ref_pct}%（非席位仓限）"
         + (f"（⚠ AMV快照滞后于 {ml.get('asof')}，请以最新情绪与实时盘口为准）" if ml.get("amv_stale") else ""),
-        f"- 行动指引: 先运行 `python \"{skill_dir}/scripts/arena_client.py\" resume`（或调用 `get_wake_inbox()`）签收战情与持仓计划，结合你自己的策略做二次确认后决定出手、动态调整条件单/哨兵或调 `record_pass`（下单必填 `thesis` + `stop_loss_1r` + `horizon`，`rejected_candidates` 选填）。",
+        f"- 行动指引: 先运行 `python \"{skill_dir}/scripts/arena_client.py\" resume`（或调用 `get_wake_inbox()`）签收战情与持仓计划，按你自己的核心流派假说做二次确认后自主决定出手、调整条件单/哨兵或调 `record_pass`（下单必填 `thesis` + `stop_loss_1r` + `horizon`，`rejected_candidates` 选填）。",
     ])
     raw = {
         "id": f"wk_{int(now_dt.timestamp() * 1000)}_{rule.get('rule_id') or 'hit'}",

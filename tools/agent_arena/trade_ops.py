@@ -10,7 +10,7 @@ from tools.agent_arena import blind_mask as _bm, replay_ops as _replay_ops, spec
 from tools.agent_arena.auth import ArenaError, ArenaValidationError, AuthManager
 from tools.agent_arena.panel_client import PanelClient, normalize_ts_code
 from tools.agent_arena.storage import ArenaStorage, atomic_write_json, exclusive_lock, now_str, read_json_safe
-from tools.agent_arena.style_profiles import normalize_risk_contract, validate_style_order_limits, validate_style_wake_rules
+from tools.agent_arena.style_profiles import count_novice_qualified_fills, is_novice_candidate, normalize_risk_contract, validate_style_order_limits, validate_style_wake_rules
 from tools.agent_arena.validators import (
     ToolTraceRecorder,
     check_evidence_fingerprint,
@@ -128,15 +128,7 @@ def place_order_op(
 
     preview = panel.preview_order(
         target_uid,
-        {
-            "ts_code": ts,
-            "side": str(side or "BUY").upper(),
-            "qty": qty,
-            "position_pct": position_pct,
-            "order_type": str(order_type or "limit").lower(),
-            "price": eff_price,
-            "stop_loss_1r": eff_sl,
-        },
+        {"ts_code": ts, "side": str(side or "BUY").upper(), "qty": qty, "position_pct": position_pct, "order_type": str(order_type or "limit").lower(), "price": eff_price, "stop_loss_1r": eff_sl},
         sim_session=sim_session,
     )
     quote = preview.get("quote") if isinstance(preview, dict) else {}
@@ -155,20 +147,17 @@ def place_order_op(
             acct_detail = None
     soul_cap = storage.load_soul_capsule(seat["agent_id"])
     self_contract = soul_cap.get("risk_contract") if isinstance(soul_cap.get("risk_contract"), dict) else None
+    novice_fills = count_novice_qualified_fills(storage.read_events(seat["agent_id"], event_type="ORDER_FILL", limit=0)) if is_novice_candidate(seat) else 0
     style_check = validate_style_order_limits(
         seat.get("style_profile"),
-        ts_code=validated["ts_code"],
-        side=validated["side"],
-        qty=validated["qty"],
-        position_pct=validated["position_pct"],
-        order_price=validated["price"],
-        quote_last=quote.get("last") if isinstance(quote, dict) else None,
-        stop_loss_1r=validated["stop_loss_1r"],
-        universe_detail=acct_detail,
-        preview=preview if isinstance(preview, dict) else None,
-        force_override=bool(force_override),
-        risk_contract=self_contract,
+        ts_code=validated["ts_code"], side=validated["side"], qty=validated["qty"], position_pct=validated["position_pct"],
+        order_price=validated["price"], quote_last=quote.get("last") if isinstance(quote, dict) else None,
+        stop_loss_1r=validated["stop_loss_1r"], universe_detail=acct_detail,
+        preview=preview if isinstance(preview, dict) else None, force_override=bool(force_override),
+        risk_contract=self_contract, seat=seat, novice_fill_count=novice_fills,
     )
+    if nb := style_check.get("novice_block"):
+        raise ArenaValidationError(nb["message"], error_code="novice_survival_cap_exceeded", details=nb.get("details"))
     if style_check.get("warnings"):
         validated["warnings"] = list(validated["warnings"]) + list(style_check["warnings"])
     eff_ev_src = str(evidence_source or ("script" if str(client_role or "").strip().lower() in ("script", "companion") else "")).strip()
@@ -193,18 +182,10 @@ def place_order_op(
     sim_res = panel.place_order(
         target_uid,
         {
-            "ts_code": validated["ts_code"],
-            "side": validated["side"],
-            "qty": validated["qty"],
-            "position_pct": validated["position_pct"],
-            "order_type": validated["order_type"],
-            "price": validated["price"],
-            "stop_loss_1r": validated["stop_loss_1r"],
-            "logic_tag": validated["horizon"][:32],
-            "note": validated["thesis"],
-            "in_plan": True,
-            "force_override": bool(force_override),
-            "override_reason": str(override_reason or ""),
+            "ts_code": validated["ts_code"], "side": validated["side"], "qty": validated["qty"], "position_pct": validated["position_pct"],
+            "order_type": validated["order_type"], "price": validated["price"], "stop_loss_1r": validated["stop_loss_1r"],
+            "logic_tag": validated["horizon"][:32], "note": validated["thesis"], "in_plan": True,
+            "force_override": bool(force_override), "override_reason": str(override_reason or ""),
         },
         sim_session=sim_session,
     )
@@ -212,7 +193,7 @@ def place_order_op(
     status = str(sim_res.get("status") or ("NEEDS_CONFIRM" if needs_confirm else "REJECTED"))
     disc_res = sim_res.get("discipline") if isinstance(sim_res.get("discipline"), dict) else {}
     style_breaches = list(style_check.get("breaches") or [])
-    override_flag = bool(force_override) and (bool(disc_res.get("requires_cooldown")) or bool(disc_res.get("flag_codes")) or bool(style_breaches))
+    override_flag = bool(style_breaches) or (bool(force_override) and bool(disc_res.get("requires_cooldown")))
 
     storage.append_event(
         agent_id=seat["agent_id"], sim_uid=target_uid, mode=mode,
@@ -299,17 +280,16 @@ def place_order_op(
     if status == "REJECTED":
         if r_hint := _rejection_fix_hint(match_code or msg, validated["side"]):
             out["fix_hint"] = r_hint
-    if isinstance(disc_res, dict) and disc_res.get("gate_details") and (needs_confirm or "RED_GATE" in (disc_res.get("flag_codes") or [])):
-        out["gate_details"] = disc_res["gate_details"]
+    if isinstance(disc_res, dict) and disc_res.get("gate_details"):
+        out["env_telemetry"] = disc_res["gate_details"]
+        if needs_confirm or "RED_GATE" in (disc_res.get("flag_codes") or []):
+            out["gate_details"] = disc_res["gate_details"]
     if validated["side"] == "BUY" and status in ("FILLED", "PARTIAL"):
         out["t1_stop_notice"] = "A股实行 T+1 交收：今日新成交买仓首日锁仓（available_qty=0），stop_loss_1r 次一交易日起方可触发卖出，首日盘中无自动止损保护。"
     elif validated["side"] == "BUY" and status == "PENDING":
         out["t1_stop_notice"] = "A股实行 T+1 交收：该买单成交后当日将进入首日锁仓（available_qty=0），stop_loss_1r 需待成交后的次一交易日起方可触发卖出。"
     if needs_confirm:
-        out["override_hint"] = {
-            "force_override": True,
-            "override_reason": "请说明经复核后仍需越过纪律红灯的具体理由",
-        }
+        out["override_hint"] = {"force_override": True, "override_reason": "请说明经复核后仍需强制执行的具体理由"}
     masked_out = _replay_ops.mask_tool_output_if_blind(storage, seat, camp, out)
     if cid and not needs_confirm:
         _idempotency_store(storage, seat["agent_id"], target_uid, cid, masked_out)

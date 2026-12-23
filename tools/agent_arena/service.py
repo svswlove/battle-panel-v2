@@ -16,7 +16,7 @@ from tools.agent_arena.auth import ArenaError, ArenaValidationError, AuthManager
 from tools.agent_arena.hana_wake import auto_bind_calling_session
 from tools.agent_arena.panel_client import PanelClient, normalize_ts_code
 from tools.agent_arena.storage import ArenaStorage, VALID_WAKE_TRANSPORTS, estimate_tokens, now_sh
-from tools.agent_arena.style_profiles import normalize_risk_contract, style_summary_for_agent
+from tools.agent_arena.style_profiles import count_novice_qualified_fills, is_novice_candidate, normalize_risk_contract, style_summary_for_agent
 from tools.agent_arena.validators import ToolTraceRecorder
 
 RESUME_TOKEN_BUDGET = 1500
@@ -253,6 +253,7 @@ class ArenaService:
                 "risk_contract": active_contract, "note": note[:200],
             },
         )
+        nov_fills = count_novice_qualified_fills(self.storage.read_events(updated["agent_id"], event_type="ORDER_FILL", limit=0)) if is_novice_candidate(updated) else 0
         return {
             "ok": True, "agent_id": updated["agent_id"], "name": updated["name"], "status": updated["status"],
             "sim_uid": updated["sim_uid"], "style_profile": updated["style_profile"],
@@ -261,7 +262,7 @@ class ArenaService:
             "available_theme_colors": free_colors, "chibi_skin": vis["chibi_skin"], "chibi_skin_label": vis["chibi_skin_label"], "avatar": vis["avatar"],
             "capabilities": norm_caps, "onboarding": norm_ob,
             "recommended_next_steps": guide["recommended_next_steps"],
-            "style_rules": style_summary_for_agent(updated["style_profile"], active_contract),
+            "style_rules": style_summary_for_agent(updated["style_profile"], active_contract, seat=updated, fill_count=nov_fills),
             "session_epoch": updated["session_epoch"], "ap": _ap_status(updated),
             "fixed_pulses": ["09:00 盘前晨读", "09:25 竞价快决", "12:30 午间整理", "14:40 尾盘先手", "21:15 晚间复盘"],
             "rules_summary": [
@@ -361,10 +362,11 @@ class ArenaService:
                 }
 
         active_contract = soul.get("risk_contract") if isinstance(soul.get("risk_contract"), dict) else None
+        nov_fills = count_novice_qualified_fills(self.storage.read_events(updated["agent_id"], event_type="ORDER_FILL", limit=0)) if is_novice_candidate(updated) else 0
         ep_val = updated["session_epoch"]
         bundle = {
             "ok": True, "agent_id": updated["agent_id"], "name": updated["name"], "sim_uid": updated["sim_uid"],
-            "style_profile": updated["style_profile"], "style_rules": style_summary_for_agent(updated["style_profile"], active_contract),
+            "style_profile": updated["style_profile"], "style_rules": style_summary_for_agent(updated["style_profile"], active_contract, seat=updated, fill_count=nov_fills),
             "session_epoch": ep_val, "epoch_bumped": not same_session,
             "epoch_notice": (
                 f"同会话幂等刷新（session_epoch={ep_val} 未变更）。"
@@ -543,9 +545,10 @@ class ArenaService:
             )
         soul = self.storage.load_soul_capsule(seat["agent_id"])
         active_contract = soul.get("risk_contract") if isinstance(soul.get("risk_contract"), dict) else None
+        nov_fills = count_novice_qualified_fills(self.storage.read_events(seat["agent_id"], event_type="ORDER_FILL", limit=0)) if is_novice_candidate(seat) else 0
         out = {
             "ok": True, "mode": mode, "agent_id": seat["agent_id"], "sim_uid": target_uid,
-            "style_profile": seat["style_profile"], "style_rules": style_summary_for_agent(seat["style_profile"], active_contract),
+            "style_profile": seat["style_profile"], "style_rules": style_summary_for_agent(seat["style_profile"], active_contract, seat=seat, fill_count=nov_fills),
             "session_epoch": seat["session_epoch"], "ap": _ap_status(seat),
             "account": _compact_account_snapshot(detail),
             "summary": detail.get("summary") or {},

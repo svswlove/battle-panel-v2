@@ -139,7 +139,7 @@ def test_open_data_access_soft_style_reference_and_flexible_wake_rules(tmp_path:
     news_val = svc.get_news_brief(tok_val, limit=30)
     assert news_val["news"]["count"] == 30
 
-    # 2. 流派不再硬拒单：short_term 下单 28% 仓位仅产生软提示，真实红灯仍由 sim 引擎把关
+    # 2. 未自报 risk_contract 时彻底去除预设模板警告（零 STYLE_REF 思想钢印，自由演化仓位风格）
     rej = [{"ts_code": "600519.SH", "reason": "估值过高暂缓介入"}]
     ok_st = svc.place_order(
         tok_st, session_epoch=1, ts_code="000001.SZ", side="BUY", position_pct=0.28, price=10.0,
@@ -147,7 +147,7 @@ def test_open_data_access_soft_style_reference_and_flexible_wake_rules(tmp_path:
     )
     assert ok_st["ok"] is True
     ev_last = storage.read_events("st_cat", event_type="ORDER_SUBMIT")[-1]
-    assert any(w.startswith("STYLE_REF_SINGLE_CAP:") for w in ev_last["payload"]["warnings"])
+    assert not any(w.startswith("STYLE_REF_") for w in ev_last["payload"]["warnings"])
 
     ok_val = svc.place_order(
         tok_val, session_epoch=1, ts_code="000001.SZ", side="BUY", position_pct=0.28, price=10.0,

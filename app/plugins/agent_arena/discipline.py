@@ -12,14 +12,14 @@ from typing import Any
 from app.core import paths as _paths
 from app.plugins.agent_arena import store as _store
 
-_VIOLATION_FLAGS: frozenset[str] = frozenset({"RED_GATE", "OVER_CAP", "OVER_CONCENTRATED", "STYLE_SINGLE_CAP", "STYLE_TOTAL_CAP"})
+_VIOLATION_FLAGS: frozenset[str] = frozenset({"SELF_CONTRACT_SINGLE_CAP", "SELF_CONTRACT_TOTAL_CAP", "SELF_CONTRACT_SL_WIDE", "SELF_CONTRACT_1R_EQUITY"})
 _PROTECTIVE_COND_TYPES: frozenset[str] = frozenset({"stop_loss", "trailing_sell", "ma5_break"})
 
 CATEGORY_LABELS: dict[str, str] = {
     "cond_cancel": "改口撤止损",
     "stop_breach": "扛单破1R",
     "horizon_overdue": "超时未兑现",
-    "force_override": "强闯红灯越线",
+    "force_override": "突破自定契约",
     "order_cancel": "委托撤单",
 }
 
@@ -127,7 +127,6 @@ def _build_audit_items_for_universe(
     submits_buy: list[dict[str, Any]] = []
     cond_adds: dict[str, dict[str, Any]] = {}
     cond_cancels: list[dict[str, Any]] = []
-    breach_overrides: list[dict[str, Any]] = []
 
     for ev in ev_u:
         et = str(ev.get("event_type") or "")
@@ -142,9 +141,6 @@ def _build_audit_items_for_universe(
                 cond_cancels.append({"ts": str(ev.get("ts") or ""), "trade_date": _d8(ev.get("trade_date")), **pl})
             elif str(pl.get("side") or "").upper() == "BUY":
                 submits_buy.append({"ts": str(ev.get("ts") or ""), "trade_date": _d8(ev.get("trade_date")), **pl})
-        elif et == "PLAN_BREACH":
-            if str(pl.get("breach_type") or "") == "force_override":
-                breach_overrides.append({"ts": str(ev.get("ts") or ""), "trade_date": _d8(ev.get("trade_date")), **pl})
 
     # 将 executions 组装为 FIFO 持仓/平仓台账
     dec_by_order = {str(d.get("order_id") or ""): d for d in decs if isinstance(d, dict) and d.get("order_id")}
@@ -177,8 +173,8 @@ def _build_audit_items_for_universe(
                 "entry_date": d8, "entry_ts": str(ex.get("ts") or sb.get("ts") or d8),
                 "qty": qty, "rem_qty": qty, "entry_price": px, "buy_fee": _sf(ex.get("fee")) or 0.0,
                 "stop_loss_1r": sl, "horizon": hz, "horizon_days": parse_horizon_days(hz),
-                "flags": sorted(flags),
-                "force_override": bool(sb.get("force_override")) or any(f in _VIOLATION_FLAGS for f in flags),
+                "flags": sorted(f for f in flags if f in _VIOLATION_FLAGS),
+                "force_override": any(f in _VIOLATION_FLAGS for f in flags) or (bool(sb.get("force_override")) and bool((sb.get("discipline") or {}).get("requires_cooldown"))),
                 "override_reason": str(sb.get("override_reason") or dec.get("note") or ""),
                 "exits": [], "closed_qty": 0, "sell_notional": 0.0, "sell_fee": 0.0, "last_exit_date": "", "last_exit_ts": "",
             }
@@ -231,12 +227,18 @@ def _build_audit_items_for_universe(
         if cc.get("replaced_by_active_protection") and cc.get("cond_id")
     }
 
-    # 1. 检查撤掉保护性条件单（改口撤止损）
+    # 1. 检查撤掉保护性条件单（改口撤止损；排除清仓/到期系统自动连带注销）
     all_cancelled_conds: list[dict[str, Any]] = []
+    auto_closed_cids: set[str] = set()
     for c in (st.get("cond_orders") or []):
         if isinstance(c, dict) and str(c.get("status") or "").upper() == "CANCELLED":
+            cid_s = str(c.get("cond_id") or c.get("id") or "")
+            if str(c.get("cancel_reason") or "").strip().lower() in ("position_closed", "expired", "system_auto"):
+                if cid_s:
+                    auto_closed_cids.add(cid_s)
+                continue
             all_cancelled_conds.append({
-                "cond_id": str(c.get("cond_id") or c.get("id") or ""),
+                "cond_id": cid_s,
                 "ts_code": str(c.get("ts_code") or "").upper(),
                 "cond_type": str(c.get("type") or ""),
                 "trigger_price": _sf(c.get("trigger_price")),
@@ -244,6 +246,8 @@ def _build_audit_items_for_universe(
             })
     for cc in cond_cancels:
         cid = str(cc.get("cond_id") or "")
+        if cid and cid in auto_closed_cids:
+            continue
         added = cond_adds.get(cid) or {}
         all_cancelled_conds.append({
             "cond_id": cid,
@@ -266,7 +270,7 @@ def _build_audit_items_for_universe(
         rel_lots = [l for l in lots_all if l["ts_code"] == code]
         ref_lot = rel_lots[-1] if rel_lots else None
         cc_ts = str(cc.get("ts") or "")
-        if ref_lot and ref_lot["rem_qty"] == 0 and ref_lot["last_exit_ts"] and cc_ts and cc_ts[:19] > ref_lot["last_exit_ts"][:19]:
+        if ref_lot and ref_lot["rem_qty"] == 0 and ref_lot["last_exit_ts"] and cc_ts and cc_ts[:19] >= ref_lot["last_exit_ts"][:19]:
             continue
         planned_px = (ref_lot["stop_loss_1r"] if ref_lot and ref_lot.get("stop_loss_1r") else None) or cc.get("trigger_price")
         qty_ref = ref_lot["qty"] if ref_lot else (int((positions.get(code) or {}).get("qty") or 0) if isinstance(positions.get(code), dict) else 0)
@@ -392,7 +396,7 @@ def _build_audit_items_for_universe(
                     "trade_key": f"{uid}:{code}:{lot['entry_ts']}",
                 })
 
-        # 2c. 强闯红灯越线 (force_override)
+        # 2c. 突破自定风控契约 (force_override)
         if lot["force_override"]:
             actual_pnl = None
             if lot["rem_qty"] == 0 and lot["closed_qty"] > 0:
@@ -400,7 +404,7 @@ def _build_audit_items_for_universe(
             elif val_px is not None:
                 actual_pnl = round((val_px - entry_px) * qty - lot["buy_fee"], 2)
             breach_trade_keys.add(tkey)
-            flag_str = "、".join(lot["flags"]) if lot["flags"] else "越过风控红灯"
+            flag_str = "、".join(lot["flags"]) if lot["flags"] else "突破自定风控契约"
             items.append({
                 "id": f"fo_{uid}_{code}_{len(items)}",
                 "category": "force_override",
@@ -410,13 +414,13 @@ def _build_audit_items_for_universe(
                 "ts": lot["entry_ts"],
                 "ts_code": code,
                 "name": lot["name"],
-                "planned_rule": f"风控红灯拦截（{flag_str}）",
-                "actual_action": f"强行越线买入 {qty} 股 @ {entry_px:.2f}" + (f"（理由：{lot['override_reason'][:28]}）" if lot["override_reason"] else ""),
+                "planned_rule": f"自定风控契约（{flag_str}）",
+                "actual_action": f"越过自定契约买入 {qty} 股 @ {entry_px:.2f}" + (f"（备注：{lot['override_reason'][:28]}）" if lot["override_reason"] else ""),
                 "equity_diff": actual_pnl,
                 "ret_diff_pct": round((val_px / entry_px - 1.0) * 100.0, 2) if (val_px and entry_px > 0) else None,
                 "verdict": (
-                    f"违纪强买直接放血 {abs(actual_pnl):.2f} 元" if (actual_pnl is not None and actual_pnl < 0)
-                    else (f"⚠ 违纪侥幸盈利 +{actual_pnl:.2f} 元（下次市场加倍奉还）" if actual_pnl is not None else "强行越过风控红灯下单")
+                    f"违背自定契约亏损 {abs(actual_pnl):.2f} 元" if (actual_pnl is not None and actual_pnl < 0)
+                    else (f"⚠ 突破自定契约盈利 +{actual_pnl:.2f} 元（若流派升级请在盘后修订 risk_contract）" if actual_pnl is not None else "突破自定风控契约下单")
                 ),
                 "trade_key": f"{uid}:{code}:{lot['entry_ts']}",
             })
@@ -553,7 +557,7 @@ def build_discipline_audit(
     elif not all_items:
         verdict = f"累计 {total_lots} 笔开仓全部严守 1R 止损与周期约定，零改口、零扛单。"
     elif total_diff is not None and total_diff < 0:
-        verdict = f"发现 {len(all_items)} 次纪律偏离（改口/扛单/越红灯），累计净值差 {total_diff:+.2f} 元。"
+        verdict = f"发现 {len(all_items)} 次自律偏离（改口/扛单/破自定契约），累计净值差 {total_diff:+.2f} 元。"
     else:
         verdict = f"发现 {len(all_items)} 次纪律偏离，虽暂未造成净值净损，仍需谨防坏习惯反噬。"
 

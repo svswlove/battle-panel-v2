@@ -90,9 +90,9 @@ def test_performance_curve_archive_discipline_audit_and_sentinel(tmp_path: Path)
     assert seat is not None
 
     # 1. 构造实盘宇宙账本：
-    # - 600519.SH: 100 股 @100 买 (stop=96, horizon=3d), 次日 @104 卖 (纯盈利 +400)，平仓后才撤条件单不算违纪
+    # - 600519.SH: 100 股 @100 买 (stop=96, horizon=3d), 次日 @104 卖 (纯盈利 +400)，虽带历史 RED_GATE 标签但环境择时不扣纪律分，平仓后撤条件单也不算违纪
     # - 000001.SZ: 1000 股 @10 买 (stop=9.5, horizon=1-3d), 盘中撤了保护条件单 + 扛到 8.9 (破1R 且超期)
-    # - 300750.SZ: 100 股 @200 强闯 RED_GATE 买入, 现价 192 (亏 -800)
+    # - 300750.SZ: 100 股 @200 突破自身申报契约 SELF_CONTRACT_SINGLE_CAP 买入, 现价 192 (亏 -800)
     u_dir = sim_dir / "universes" / "arena_s2b_cat"
     u_dir.mkdir(parents=True)
     (u_dir / "state.json").write_text(json.dumps({
@@ -108,7 +108,7 @@ def test_performance_curve_archive_discipline_audit_and_sentinel(tmp_path: Path)
         },
         "cond_orders": [
             {"cond_id": "c_pa_stop", "ts_code": "000001.SZ", "type": "stop_loss", "trigger_price": 9.5, "status": "CANCELLED", "closed_at": "2026-12-15 10:00:00"},
-            {"cond_id": "c_mt_clean", "ts_code": "600519.SH", "type": "stop_loss", "trigger_price": 96.0, "status": "CANCELLED", "closed_at": "2026-12-11 14:50:00"},
+            {"cond_id": "c_mt_clean", "ts_code": "600519.SH", "type": "stop_loss", "trigger_price": 96.0, "status": "CANCELLED", "cancel_reason": "position_closed", "closed_at": "2026-12-11 10:00:00"},
         ],
         "equity_curve": [
             {"date": "20261210", "time": "09:30:00", "equity": 100000.0},
@@ -119,17 +119,17 @@ def test_performance_curve_archive_discipline_audit_and_sentinel(tmp_path: Path)
     }, ensure_ascii=False), encoding="utf-8")
 
     exec_rows = [
-        {"exec_id": "e1", "order_id": "o1", "ts": "2026-12-10 09:35:00", "trade_date": "20261210", "ts_code": "600519.SH", "name": "贵州茅台", "side": "BUY", "qty": 100, "price": 100.0, "fee": 0.0, "stop_loss_1r": 96.0},
+        {"exec_id": "e1", "order_id": "o1", "ts": "2026-12-10 09:35:00", "trade_date": "20261210", "ts_code": "600519.SH", "name": "贵州茅台", "side": "BUY", "qty": 100, "price": 100.0, "fee": 0.0, "stop_loss_1r": 96.0, "discipline_flags": ["RED_GATE", "STYLE_SINGLE_CAP"]},
         {"exec_id": "e2", "order_id": "o2", "ts": "2026-12-11 10:00:00", "trade_date": "20261211", "ts_code": "600519.SH", "name": "贵州茅台", "side": "SELL", "qty": 100, "price": 104.0, "fee": 0.0},
         {"exec_id": "e3", "order_id": "o3", "ts": "2026-12-10 09:40:00", "trade_date": "20261210", "ts_code": "000001.SZ", "name": "平安银行", "side": "BUY", "qty": 1000, "price": 10.0, "fee": 0.0, "stop_loss_1r": 9.5},
-        {"exec_id": "e4", "order_id": "o4", "ts": "2026-12-16 10:15:00", "trade_date": "20261216", "ts_code": "300750.SZ", "name": "宁德时代", "side": "BUY", "qty": 100, "price": 200.0, "fee": 0.0, "stop_loss_1r": 188.0, "discipline_flags": ["RED_GATE"]},
+        {"exec_id": "e4", "order_id": "o4", "ts": "2026-12-16 10:15:00", "trade_date": "20261216", "ts_code": "300750.SZ", "name": "宁德时代", "side": "BUY", "qty": 100, "price": 200.0, "fee": 0.0, "stop_loss_1r": 188.0, "discipline_flags": ["SELF_CONTRACT_SINGLE_CAP"]},
     ]
     (u_dir / "executions.jsonl").write_text("".join(json.dumps(r, ensure_ascii=False) + "\n" for r in exec_rows), encoding="utf-8")
 
     dec_rows = [
-        {"order_id": "o1", "ts": "2026-12-10 09:35:00", "trade_date": "20261210", "action": "BUY", "ts_code": "600519.SH", "logic_tag": "3d", "stop_loss_1r": 96.0},
+        {"order_id": "o1", "ts": "2026-12-10 09:35:00", "trade_date": "20261210", "action": "BUY", "ts_code": "600519.SH", "logic_tag": "3d", "stop_loss_1r": 96.0, "discipline_flags": ["RED_GATE"]},
         {"order_id": "o3", "ts": "2026-12-10 09:40:00", "trade_date": "20261210", "action": "BUY", "ts_code": "000001.SZ", "logic_tag": "1-3d", "stop_loss_1r": 9.5},
-        {"order_id": "o4", "ts": "2026-12-16 10:15:00", "trade_date": "20261216", "action": "BUY", "ts_code": "300750.SZ", "logic_tag": "1-3d", "stop_loss_1r": 188.0, "discipline_flags": ["RED_GATE"], "note": "强行冲高买入"},
+        {"order_id": "o4", "ts": "2026-12-16 10:15:00", "trade_date": "20261216", "action": "BUY", "ts_code": "300750.SZ", "logic_tag": "1-3d", "stop_loss_1r": 188.0, "discipline_flags": ["SELF_CONTRACT_SINGLE_CAP"], "note": "突破自身风控契约买入"},
         {"order_id": "o_pass", "ts": "2026-12-17 09:30:00", "trade_date": "20261217", "action": "PASS", "ts_code": "", "note": "空仓观望"},
         {"order_id": "o_can", "ts": "2026-12-17 10:00:00", "trade_date": "20261217", "action": "CANCEL", "ts_code": "000001.SZ", "note": "盘中撤掉补仓挂单"},
     ]
