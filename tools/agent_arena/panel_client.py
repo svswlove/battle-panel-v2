@@ -11,6 +11,7 @@ import httpx
 
 from tools.agent_arena import market_overview_ops as _mkt_ops
 from tools.agent_arena.auth import ArenaError, ArenaValidationError
+from tools.agent_arena.wake_context_pack import format_daily_bars_compact
 from tools.agent_arena.style_profiles import (
     DEFAULT_DAILY_BARS,
     MAX_DAILY_BARS,
@@ -268,7 +269,7 @@ class PanelClient:
     # ------------------------------------------------------------ 只读情报端点
 
     def get_market_overview(
-        self, *, sim_session: str | None = None, compact: bool = False, sections: list[str] | None = None, sim_day: str = "",
+        self, *, sim_session: str | None = None, compact: bool = True, sections: list[str] | None = None, sim_day: str = "",
     ) -> dict[str, Any]:
         return _mkt_ops.build_market_overview(
             self, sim_session=sim_session, compact=compact, sections=sections, sim_day=sim_day,
@@ -283,14 +284,14 @@ class PanelClient:
         sector_code: str | None = None,
         style_profile: str = "balanced",
         sim_session: str | None = None,
-        compact: bool = False,
+        compact: bool = True,
     ) -> dict[str, Any]:
         return _mkt_ops.build_sector_leaders(
             self, level=level, top_n=top_n, sector_code=sector_code, style_profile=style_profile,
             sim_session=sim_session, compact=compact, normalize_series_fn=normalize_time_series,
         )
 
-    def get_stock_brief(self, ts_code: str, *, daily_limit: int = DEFAULT_DAILY_BARS, include_news: bool = True, style_profile: str = "balanced", sim_session: str | None = None, compact: bool = False, sections: list[str] | None = None, max_trade_date: str = "", max_source_ts: int = 0, sim_date: str = "") -> dict[str, Any]:
+    def get_stock_brief(self, ts_code: str, *, daily_limit: int = DEFAULT_DAILY_BARS, include_news: bool = False, style_profile: str = "balanced", sim_session: str | None = None, compact: bool = True, sections: list[str] | None = None, max_trade_date: str = "", max_source_ts: int = 0, sim_date: str = "") -> dict[str, Any]:
         ts = normalize_ts_code(ts_code)
         if not ts:
             raise ArenaValidationError(f"非法证券代码: {ts_code!r}")
@@ -363,7 +364,7 @@ class PanelClient:
         if do_q5:
             out["quote"] = quote_view
         if do_bars:
-            out["daily_bars"] = bars_series
+            out["daily_bars"] = format_daily_bars_compact(bars_series) if compact else bars_series
         if do_f10:
             out["f10"] = f10_out
         if do_chips:
@@ -499,3 +500,9 @@ class PanelClient:
         if isinstance(res, dict) and isinstance(res.get("session"), dict):
             res = {**res, "session": _normalize_dojo_view(res["session"])}
         return res
+
+    def get_seat_evolution(self, agent_id: str, *, scope: str = "live", window_days: int = 20, today_date: str = "") -> dict[str, Any]:
+        params: dict[str, Any] = {"scope": scope, "window_days": int(window_days)}
+        if today_date:
+            params["today_date"] = today_date
+        return self.request_json("GET", f"/api/p/agent_arena/seats/{agent_id}/evolution", params=params)

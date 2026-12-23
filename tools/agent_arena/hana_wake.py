@@ -26,6 +26,10 @@ from tools.agent_arena.bind_policy import (
     record_wake_result as _record_wake_result,
 )
 from tools.agent_arena.prompt_router import build_companion_wake_prompt, resolve_companion_route
+from tools.agent_arena.wake_context_pack import (
+    clear_in_flight, flight_key_for_seat, format_companion_stock_snapshot,
+    is_session_in_flight, mark_cli_in_flight, mark_hana_in_flight,
+)
 
 
 def resolve_hana_home() -> Path:
@@ -71,12 +75,10 @@ def _read_file_tail(path_str: str, max_bytes: int = 98304) -> str:
 
 def _local_http_request(method: str, url: str, **kwargs: Any) -> httpx.Response:
     timeout = kwargs.pop("timeout", 8.0)
-    with httpx.Client(trust_env=False, timeout=timeout) as cli:
-        return cli.request(method, url, **kwargs)
+    with httpx.Client(trust_env=False, timeout=timeout) as cli: return cli.request(method, url, **kwargs)
 
 
-def _local_http_get(url: str, **kwargs: Any) -> httpx.Response:
-    return _local_http_request("GET", url, **kwargs)
+def _local_http_get(url: str, **kwargs: Any) -> httpx.Response: return _local_http_request("GET", url, **kwargs)
 
 
 def _list_hana_sessions(info: dict[str, Any], *, http_get: Any = None) -> list[dict[str, Any]]:
@@ -185,31 +187,19 @@ def auto_bind_calling_session(
 def _format_hana_bound(s: dict[str, Any]) -> dict[str, Any]:
     haid = str(s.get("agentId") or "").strip()
     return {
-        "host": "hana", "host_label": "HANA", "agent_id": haid,
-        "agent_name": str(s.get("agentName") or haid).strip(),
-        "session_id": str(s.get("sessionId") or "").strip(),
-        "session_path": str(s.get("path") or "").strip(),
-        "session_title": str(s.get("title") or "").strip()[:60],
-        "cwd": str(s.get("cwd") or "").strip(),
-        "state": "BOUND", "binding_source": "bind_tag", "auto_wake_enabled": True,
-        "bound_at": now_str(),
+        "host": "hana", "host_label": "HANA", "agent_id": haid, "agent_name": str(s.get("agentName") or haid).strip(),
+        "session_id": str(s.get("sessionId") or "").strip(), "session_path": str(s.get("path") or "").strip(),
+        "session_title": str(s.get("title") or "").strip()[:60], "cwd": str(s.get("cwd") or "").strip(),
+        "state": "BOUND", "binding_source": "bind_tag", "auto_wake_enabled": True, "bound_at": now_str(),
     }
 
 
 def _scan_cli_jsonl_sessions(root: Path, *, exact_needle: str, excluded: set[str] | None = None) -> Path | None:
-    if not exact_needle:
-        return None
+    if not exact_needle: return None
     excl = excluded or set()
-    try:
-        files = sorted(root.rglob("*.jsonl"), key=lambda p: p.stat().st_mtime, reverse=True)[:20]
-    except OSError:
-        return None
-    for fp in files:
-        if fp.stem in excl:
-            continue
-        if exact_needle in _read_file_tail(str(fp)):
-            return fp
-    return None
+    try: files = sorted(root.rglob("*.jsonl"), key=lambda p: p.stat().st_mtime, reverse=True)[:20]
+    except OSError: return None
+    return next((fp for fp in files if fp.stem not in excl and exact_needle in _read_file_tail(str(fp))), None)
 
 
 def _encode_ws_client_frame(payload_bytes: bytes, opcode: int = 0x1) -> bytes:
@@ -250,14 +240,8 @@ def _ws_send_local_prompt(port: int, path_with_query: str, message_obj: dict[str
 
         sock.sendall(_encode_ws_client_frame(payload, opcode=0x1))
         sock.settimeout(0.6)
-        try:
-            _ = sock.recv(4096)
-        except socket.timeout:
-            pass
-        try:
-            sock.sendall(_encode_ws_client_frame(b"", opcode=0x8))
-        except OSError:
-            pass
+        with contextlib.suppress(socket.timeout): _ = sock.recv(4096)
+        with contextlib.suppress(OSError): sock.sendall(_encode_ws_client_frame(b"", opcode=0x8))
 
 
 def deliver_bound_session_wake(
@@ -280,6 +264,7 @@ def deliver_bound_session_wake(
     host = str(bound.get("host") or "").strip().lower()
     sid = str(bound.get("session_id") or "").strip()
     spath = str(bound.get("session_path") or "").strip()
+    fkey = flight_key_for_seat(seat)
 
     if host == "hana":
         bound_ag = str(bound.get("agent_id") or "").strip().lower()
@@ -298,9 +283,13 @@ def deliver_bound_session_wake(
             if found is not None and str(found.get("agentId") or "").strip().lower() in EMERGENCY_BLOCKED_HANA_AGENTS:
                 return {"transport": "bound_session", "host": "hana", "delivered": False, "reason": "blocked_hana_agent"}
             if found is None or found.get("deletedAt"):
+                clear_in_flight(fkey)
                 return {"transport": "bound_session", "host": "hana", "delivered": False, "session_lost": True, "reason": "bound_session_deleted"}
             if found.get("isStreaming") is True:
                 return {"transport": "bound_session", "host": "hana", "delivered": False, "busy": True, "reason": "session_busy_streaming"}
+            busy_cd, busy_rsn = is_session_in_flight(fkey)
+            if busy_cd:
+                return {"transport": "bound_session", "host": "hana", "delivered": False, "busy": True, "reason": busy_rsn}
             eff_path = str(found.get("path") or spath).strip()
 
             ws_path = f"/ws?token={quote(info['token'])}"
@@ -318,23 +307,25 @@ def deliver_bound_session_wake(
                 ws_path,
                 {"type": "prompt", "text": wake_prompt, "sessionId": sid, "sessionPath": eff_path},
             )
+            mark_hana_in_flight(fkey)
             return {"transport": "bound_session", "host": "hana", "delivered": True, "session_id": sid, "session_path": eff_path, "agent_name": bound.get("agent_name") or ""}
         except Exception as exc:  # noqa: BLE001
             return {"transport": "bound_session", "host": "hana", "delivered": False, "reason": str(redact_tokens(str(exc)))[:160]}
 
     if host in ("claude_code", "codex"):
         if spath and not Path(spath).is_file():
+            clear_in_flight(fkey)
             return {"transport": "bound_session", "host": host, "delivered": False, "session_lost": True, "reason": "bound_session_file_missing"}
+        busy_cli, busy_rsn = is_session_in_flight(fkey)
+        if busy_cli: return {"transport": "bound_session", "host": host, "delivered": False, "busy": True, "reason": busy_rsn}
         bin_name = "claude" if host == "claude_code" else "codex"
         exe = shutil.which(bin_name)
-        if not exe:
-            return {"transport": "bound_session", "host": host, "delivered": False, "reason": f"{bin_name}_cli_not_found"}
+        if not exe: return {"transport": "bound_session", "host": host, "delivered": False, "reason": f"{bin_name}_cli_not_found"}
         argv = [exe, "--resume", sid, "-p", wake_prompt] if host == "claude_code" else [exe, "exec", "resume", sid, wake_prompt]
         cwd = str(bound.get("cwd") or "").strip() or None
         try:
-            proc = subprocess.Popen(
-                argv, cwd=cwd, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, shell=False,
-            )
+            proc = subprocess.Popen(argv, cwd=cwd, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, shell=False)
+            mark_cli_in_flight(fkey, proc)
             return {"transport": "bound_session", "host": host, "delivered": True, "session_id": sid, "session_path": spath, "pid": proc.pid}
         except Exception as exc:  # noqa: BLE001
             return {"transport": "bound_session", "host": host, "delivered": False, "reason": str(redact_tokens(str(exc)))[:160]}
@@ -385,28 +376,19 @@ def probe_bound_sessions_streaming(
     out: dict[str, dict[str, Any]] = {}
     for aid, sid in hana_seats:
         hit = by_sid.get(sid)
-        if hit is None or hit.get("deletedAt"):
-            out[aid] = {"is_streaming": False, "session_lost": True, "session_id": sid}
-            continue
-        haid = str(hit.get("agentId") or "").strip().lower()
-        if haid in EMERGENCY_BLOCKED_HANA_AGENTS:
-            out[aid] = {"is_streaming": False, "blocked": True, "session_id": sid}
-            continue
+        if hit is None or hit.get("deletedAt"): out[aid] = {"is_streaming": False, "session_lost": True, "session_id": sid}; continue
+        if str(hit.get("agentId") or "").strip().lower() in EMERGENCY_BLOCKED_HANA_AGENTS: out[aid] = {"is_streaming": False, "blocked": True, "session_id": sid}; continue
         out[aid] = {"is_streaming": bool(hit.get("isStreaming")), "session_lost": False, "session_id": sid, "session_path": str(hit.get("path") or "").strip()}
     return out
 
 
-def _fetch_companion_quote_line(panel: Any, ts_code: str) -> str:
+def _fetch_companion_quote_line(panel: Any, ts_code: str, *, holdings_line: str = "") -> str:
     if panel is None or not ts_code:
         return ""
     with contextlib.suppress(Exception):
         if hasattr(panel, "get_stock_brief"):
             b = panel.get_stock_brief(ts_code, daily_limit=5, include_news=False)
-            q = b.get("quote") if isinstance(b, dict) and isinstance(b.get("quote"), dict) else {}
-            last, pct = q.get("last"), q.get("change_pct")
-            if last not in (None, ""):
-                pct_s = f" ({float(pct):+.2f}%)" if isinstance(pct, (int, float)) else ""
-                return f"现价 {last}{pct_s}"
+            return format_companion_stock_snapshot(b, holdings_line=holdings_line)
     return ""
 
 
@@ -532,8 +514,8 @@ def drain_companion_queue(
             else:
                 seen_sids_in_tick.add(bs_sid)
                 item_code = str(item.get("ts_code") or "").strip()
-                q_line = _fetch_companion_quote_line(panel, item_code)
-                h_line = _fetch_companion_holdings_line(storage, seat) if not item_code else ""
+                h_line = _fetch_companion_holdings_line(storage, seat)
+                q_line = _fetch_companion_quote_line(panel, item_code, holdings_line=h_line) if item_code else ""
                 route = resolve_companion_route(str(item.get("prompt_kind") or ""), has_exam_prompt=bool(item.get("exam_prompt")))
                 item["prompt_route"] = route
                 prompt = build_companion_wake_prompt(seat, item, quote_line=q_line, holdings_line=h_line, now_dt=cur_dt)

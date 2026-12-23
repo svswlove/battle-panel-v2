@@ -73,9 +73,15 @@ def test_panel_client_shared_ttl_cache_and_style_profile_scoping() -> None:
         http_client=httpx.Client(base_url="http://127.0.0.1:8810", transport=httpx.MockTransport(handler)),
     )
 
-    # balanced 调两次：第二次全部命中 4s 短缓存
-    b1 = client.get_stock_brief("600519.SH", style_profile="balanced")
-    b2 = client.get_stock_brief("600519.SH", style_profile="balanced")
+    # balanced 默认 compact=True：CSV K 线且无 news
+    bc = client.get_stock_brief("600519.SH", style_profile="balanced")
+    assert bc["compact"] is True and bc["daily_bars"]["cols"] == "date,o,h,l,c,pct,vol"
+    assert bc["daily_bars"]["rows"][0].startswith("20261216,")
+    assert "news" not in bc
+
+    # 全量模式：显式传 compact=False, include_news=True，调两次命中 4s 短缓存
+    b1 = client.get_stock_brief("600519.SH", style_profile="balanced", compact=False, include_news=True)
+    b2 = client.get_stock_brief("600519.SH", style_profile="balanced", compact=False, include_news=True)
     assert hits["/api/p/kline/bars/600519.SH"] == 1
     assert hits["/api/f10_brief/600519.SH"] == 1
     assert [x["date"] for x in b1["daily_bars"]["items"]] == ["20261216", "20261217"]
@@ -85,7 +91,7 @@ def test_panel_client_shared_ttl_cache_and_style_profile_scoping() -> None:
     assert "f10" in b2["sections_viewed"]
 
     # short_term 流派同样享有完整 F10 与长周期日线（不再按流派限制情报）
-    b_st = client.get_stock_brief("600519.SH", daily_limit=200, style_profile="short_term")
+    b_st = client.get_stock_brief("600519.SH", daily_limit=200, style_profile="short_term", compact=False)
     assert b_st["f10"]["pe_ttm"] == 22.5
     assert "f10" in b_st["sections_viewed"]
     assert hits["/api/p/kline/bars/600519.SH"] == 2

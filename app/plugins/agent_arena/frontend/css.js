@@ -297,6 +297,21 @@ export const CSS = `
 .aa-rep-row.is-cur{border-color:var(--accent);background:color-mix(in srgb,var(--accent-bg) 42%,var(--card));box-shadow:inset 3px 0 0 var(--accent-solid)}
 .aa-rep-tr{cursor:pointer;transition:background var(--fx-fast) var(--ease-standard)}
 .aa-rep-tr.is-cur td{background:color-mix(in srgb,var(--accent-bg) 42%,var(--card));color:var(--fg-strong)}
+.aa-evo-reg-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px}
+@media (max-width:780px){.aa-evo-reg-grid{grid-template-columns:1fr}}
+.aa-evo-reg{display:flex;flex-direction:column;gap:4px;padding:8px 10px;border-radius:var(--radius-sm);background:var(--card2);border:1px solid var(--line-soft)}
+.aa-evo-reg.is-now{border-color:color-mix(in srgb,var(--accent) 55%,var(--line));background:color-mix(in srgb,var(--accent-bg) 28%,var(--card2))}
+.aa-evo-micro{display:flex;flex-wrap:wrap;gap:6px}
+.aa-evo-pb{display:flex;flex-direction:column;gap:6px;padding:9px 11px;border-radius:var(--radius-sm);background:var(--card2);border:1px solid var(--line-soft)}
+.aa-evo-bar{height:5px;border-radius:var(--radius-pill);background:var(--card3);overflow:hidden}
+.aa-evo-bar>span{display:block;height:100%;border-radius:var(--radius-pill);background:var(--accent-solid);transition:width var(--fx-base) var(--ease-standard)}
+.aa-evo-cmp{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;font-size:0.74rem}
+@media (max-width:720px){.aa-evo-cmp{grid-template-columns:1fr}}
+.aa-evo-bottom{display:flex;flex-direction:column;gap:8px}
+.aa-evo-fold{padding:8px 10px;border-radius:var(--radius-sm);background:var(--card2);border:1px solid var(--line-soft);font-size:0.74rem}
+.aa-evo-fold>summary{cursor:pointer;font-weight:600;color:var(--fg-strong);transition:color var(--fx-fast) var(--ease-standard)}
+.aa-evo-fold>summary:focus-visible{outline:2px solid var(--accent);outline-offset:2px;border-radius:var(--radius-sm)}
+.aa-evo-jrow{padding:4px 0;border-top:1px solid var(--line-soft);color:var(--fg);line-height:1.45}
 `;
 
 export function ensureArenaCss() {

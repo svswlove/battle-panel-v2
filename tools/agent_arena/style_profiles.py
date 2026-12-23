@@ -9,7 +9,7 @@ FIXED_PULSE_IDS: tuple[str, ...] = ("pulse_0900", "pulse_0925", "pulse_1230", "p
 
 # 统一技术安全上限：全流派共享同等数据与规则权限，仅作防单次请求过大保护
 MAX_DAILY_BARS = 500
-DEFAULT_DAILY_BARS = 60
+DEFAULT_DAILY_BARS = 15
 MAX_TICKS_LIMIT = 50
 MAX_SECTOR_TOP_N = 50
 MAX_NEWS_LIMIT = 50
@@ -17,6 +17,13 @@ MIN_GLOBAL_COOLDOWN_MIN = 1
 NOVICE_MAX_SINGLE_POS_PCT = 30.0
 NOVICE_MAX_1R_EQUITY_PCT = 2.0
 NOVICE_GRADUATION_FILLS = 8
+MIN_1R_STOP_PCT = 1.5
+MIN_1R_STOP_TICKS = 3
+TICK_SIZE_CN = 0.01
+MIN_LOT_ROUND_RISK_PCT = 1.0
+MIN_LOT_ROUND_MV_PCT = 25.0
+OUT_OF_SCALE_RISK_PCT = 1.5
+OUT_OF_SCALE_MV_PCT = 30.0
 
 STYLE_PROFILES: dict[str, dict[str, Any]] = {
     "balanced": {
@@ -141,11 +148,28 @@ def normalize_risk_contract(raw: dict[str, Any] | None) -> dict[str, float] | No
 
 
 def is_novice_candidate(seat: dict[str, Any] | None) -> bool:
-    if not isinstance(seat, dict):
+    if not isinstance(seat, dict) or seat.get("graduated_at"):
         return False
     mode = str(seat.get("onboarding_mode") or "").strip().lower()
     exp = str((seat.get("capabilities") or {}).get("trading_experience") or "").strip().lower()
     return mode == "novice" or exp == "none"
+
+
+def persist_novice_graduation_if_eligible(
+    storage: Any, seat: dict[str, Any] | None, *,
+    self_contract: dict[str, Any] | None = None, fill_count: int = 0, active_playbook_count: int | None = None,
+) -> dict[str, Any]:
+    if not isinstance(seat, dict) or not is_novice_candidate(seat) or storage is None:
+        return seat if isinstance(seat, dict) else {}
+    if is_novice_survival_active(seat, self_contract=self_contract, fill_count=fill_count, active_playbook_count=active_playbook_count):
+        return seat
+    from tools.agent_arena.storage import now_str
+    ts_grad = now_str()
+    seat["graduated_at"] = ts_grad
+    aid = str(seat.get("agent_id") or "")
+    if aid and hasattr(storage, "mutate_seat"):
+        return storage.mutate_seat(aid, lambda s: s.setdefault("graduated_at", ts_grad))
+    return seat
 
 
 def count_novice_qualified_fills(
@@ -218,10 +242,70 @@ def is_novice_survival_active(
     *,
     self_contract: dict[str, Any] | None = None,
     fill_count: int = 0,
+    active_playbook_count: int | None = None,
 ) -> bool:
+    """Spec v1.1 新手毕业统一门禁：必须名下拥有 ≥1 条实盘 ACTIVE 招式并绑定 risk_contract（堵死用 EXPLORE 刷 8 笔迷你单混毕业）。"""
     if not is_novice_candidate(seat):
         return False
+    if active_playbook_count is not None:
+        return not (int(active_playbook_count) >= 1 and bool(self_contract))
     return not (int(fill_count) >= NOVICE_GRADUATION_FILLS and bool(self_contract))
+
+
+def validate_stop_loss_1r_floor(
+    ref_price: float | None,
+    stop_loss_1r: float | None,
+    *,
+    atr20: float | None = None,
+    tick: float = TICK_SIZE_CN,
+) -> dict[str, Any]:
+    """1R 分母防刷底线：止损间距须 >= max(1.5% 股价, 0.5*ATR20, 3 ticks)，防超窄止损刷虚高 R 倍数。"""
+    px = float(ref_price or 0.0)
+    sl = float(stop_loss_1r or 0.0)
+    if px <= 0 or sl <= 0 or sl >= px:
+        return {"ok": True, "min_dist": 0.0, "actual_dist": 0.0}
+    floor_pct = px * (MIN_1R_STOP_PCT / 100.0)
+    floor_atr = (0.5 * float(atr20)) if (atr20 is not None and float(atr20) > 0) else 0.0
+    floor_tick = MIN_1R_STOP_TICKS * float(tick)
+    min_dist = round(max(floor_pct, floor_atr, floor_tick), 4)
+    actual_dist = round(px - sl, 4)
+    return {
+        "ok": actual_dist + 1e-6 >= min_dist,
+        "min_dist": min_dist,
+        "actual_dist": actual_dist,
+        "min_stop_price_max": round(px - min_dist, 3),
+        "atr20": round(float(atr20), 4) if atr20 else None,
+    }
+
+
+def evaluate_min_lot_rounding(
+    *,
+    qty: int | None,
+    ref_price: float | None,
+    stop_loss_1r: float | None,
+    equity: float | None,
+    is_incubating: bool = False,
+) -> dict[str, Any]:
+    """A 股 100 股整手豁免与超尺度拦截（高价股 1 手风险 >1.5% 或市值 >30% 返回 OUT_OF_ACCOUNT_SCALE）。"""
+    q = int(qty or 0)
+    px = float(ref_price or 0.0)
+    sl = float(stop_loss_1r or 0.0)
+    eq = float(equity or 0.0)
+    if q != 100 or px <= 0 or eq <= 0:
+        return {"blocked": False, "min_lot_rounded": False}
+    mv_pct = round(100.0 * px / eq * 100.0, 2)
+    risk_pct = round(100.0 * max(0.0, px - sl) / eq * 100.0, 2) if (0 < sl < px) else 0.0
+    if risk_pct > OUT_OF_SCALE_RISK_PCT + 1e-6 or mv_pct > OUT_OF_SCALE_MV_PCT + 1e-6:
+        return {
+            "blocked": True,
+            "error_code": "OUT_OF_ACCOUNT_SCALE",
+            "min_lot_rounded": False,
+            "lot_risk_pct": risk_pct,
+            "lot_mv_pct": mv_pct,
+            "message": f"OUT_OF_ACCOUNT_SCALE：买入最小 1 手（100 股）单笔 1R 风险 {risk_pct:.2f}%（上限 {OUT_OF_SCALE_RISK_PCT}%）或市值占比 {mv_pct:.1f}%（上限 {OUT_OF_SCALE_MV_PCT:.0f}%）超出账户尺度，请换选单价更低标的。",
+        }
+    rounded = bool(is_incubating and risk_pct > 0.5 and risk_pct <= MIN_LOT_ROUND_RISK_PCT + 1e-6 and mv_pct <= MIN_LOT_ROUND_MV_PCT + 1e-6)
+    return {"blocked": False, "min_lot_rounded": rounded, "lot_risk_pct": risk_pct, "lot_mv_pct": mv_pct}
 
 
 def style_summary_for_agent(
@@ -230,10 +314,11 @@ def style_summary_for_agent(
     *,
     seat: dict[str, Any] | None = None,
     fill_count: int = 0,
+    active_playbook_count: int | None = None,
 ) -> dict[str, Any]:
     prof = get_style_profile(style_profile)
     contract = normalize_risk_contract(risk_contract) if isinstance(risk_contract, dict) else None
-    novice_active = is_novice_survival_active(seat, self_contract=contract, fill_count=fill_count)
+    novice_active = is_novice_survival_active(seat, self_contract=contract, fill_count=fill_count, active_playbook_count=active_playbook_count)
     sizing_mode = "novice_survival_guard" if novice_active else ("self_contract" if contract else "open_evolution")
     return {
         "style_profile": prof["id"],
@@ -390,12 +475,13 @@ def validate_style_order_limits(
     risk_contract: dict[str, Any] | None = None,
     seat: dict[str, Any] | None = None,
     novice_fill_count: int = 0,
+    active_playbook_count: int | None = None,
 ) -> dict[str, Any]:
     """三层风控边界：新手保护期守物理生存底线（单票≤30%、单笔1R风险≤2%权益）；老手/毕业席位仅校验其自报 risk_contract（未自报则零预设警告自由演化）。"""
     _ = force_override
     prof = get_style_profile(style_profile)
     contract = normalize_risk_contract(risk_contract) if isinstance(risk_contract, dict) else None
-    novice_active = is_novice_survival_active(seat, self_contract=contract, fill_count=novice_fill_count)
+    novice_active = is_novice_survival_active(seat, self_contract=contract, fill_count=novice_fill_count, active_playbook_count=active_playbook_count)
     if str(side or "").upper() != "BUY":
         return {"style_profile": prof["id"], "self_risk_contract": contract, "novice_guard_active": novice_active, "novice_block": None, "breaches": [], "warnings": []}
 

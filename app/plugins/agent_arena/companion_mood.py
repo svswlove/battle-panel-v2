@@ -252,3 +252,23 @@ def derive_multi_pet_clash(
         "sides": [a, b],
         "all_sides": views,
     }
+
+
+def inspect_session_rollover(seat: dict[str, Any] | None, *, threshold_bytes: int = 384 * 1024) -> dict[str, Any]:
+    """监测绑定会话 JSONL 体积（超过 384 KB 提醒日切轻装接续，纯只读零 tools.* 依赖）。"""
+    bs = (seat or {}).get("bound_session") if isinstance((seat or {}).get("bound_session"), dict) else {}
+    sp = str(bs.get("session_path") or "").strip()
+    thr_kb = max(1, int(threshold_bytes // 1024))
+    if not sp:
+        return {"needs_rollover": False, "size_bytes": 0, "size_kb": 0.0, "threshold_kb": thr_kb, "hint": ""}
+    p = Path(sp)
+    try:
+        sz = p.stat().st_size if p.is_file() else 0
+    except OSError:
+        sz = 0
+    kb = round(sz / 1024.0, 1)
+    needs = sz > threshold_bytes
+    return {
+        "needs_rollover": needs, "size_bytes": sz, "size_kb": kb, "threshold_kb": thr_kb,
+        "hint": f"会话体积 {kb:.1f} KB（>{thr_kb} KB），建议新开会话跑 arena_resume 轻装日切。" if needs else "",
+    }

@@ -28,6 +28,8 @@ _NEWS_CLAIM_RE = re.compile(r"(公告|快讯|中标|减持计划|业绩快报|�
 _CHIPS_CLAIM_RE = re.compile(r"(筹码峰|获利盘|套牢盘|筹码集中)")
 _EXTERNAL_RESEARCH_RE = re.compile(r"(回测|脚本|量化|自研|模型信号|师父|私下复盘|本地指标)")
 VALID_EXTERNAL_EVIDENCE_SOURCES: frozenset[str] = frozenset({"external", "backtest", "script", "coaching", "local"})
+VALID_ATTACH_SECTIONS: frozenset[str] = frozenset({"news", "chips", "f10"})
+MAX_ATTACH_CODES = 3
 
 
 class ToolTraceRecorder:
@@ -275,6 +277,7 @@ def check_evidence_fingerprint(
     side: str,
     allow_external_evidence: bool = False,
     evidence_source: str = "",
+    inline_pushed: dict[str, list[str]] | None = None,
 ) -> dict[str, Any]:
     """论据指纹校验：盲测态严抓幻觉；非盲测态允许显式声明外部回测/伴生脚本/私下研究来源。"""
     ts = normalize_ts_code(ts_code)
@@ -292,12 +295,18 @@ def check_evidence_fingerprint(
     viewed_f10 = False
     viewed_news = False
     viewed_chips = False
+    if isinstance(inline_pushed, dict) and ts and ts in inline_pushed:
+        inspected_code = True
+        p_secs = {str(s).lower() for s in (inline_pushed.get(ts) or [])}
+        if "f10" in p_secs: viewed_f10 = True
+        if "chips" in p_secs: viewed_chips = True
+        if "news" in p_secs: viewed_news = True
     for rec in trace_records:
         codes = rec.get("ts_codes") or []
         secs = set(rec.get("sections") or [])
         tool = str(rec.get("tool") or "")
         if ts and ts in codes:
-            if tool in ("get_stock_brief", "compare_stocks", "get_backtest_bars"):
+            if tool in ("get_stock_brief", "compare_stocks", "get_backtest_bars", "wake_inline_push"):
                 inspected_code = True
             if "f10" in secs:
                 viewed_f10 = True
@@ -385,5 +394,35 @@ def validate_wake_rules(rules: list[dict[str, Any]]) -> list[dict[str, Any]]:
                     row["cooldown_min"] = int(cd_val) if cd_val.is_integer() else round(cd_val, 2)
             except (TypeError, ValueError):
                 raise ArenaValidationError(f"rules[{idx}] cooldown_min 必须为非负数字") from None
+        if r.get("attach_codes") is not None:
+            raw_ac = r.get("attach_codes")
+            if not isinstance(raw_ac, list):
+                raise ArenaValidationError(f"rules[{idx}] attach_codes 必须是代码列表（最多 {MAX_ATTACH_CODES} 只）")
+            if len(raw_ac) > MAX_ATTACH_CODES:
+                raise ArenaValidationError(f"rules[{idx}] attach_codes 最多允许 {MAX_ATTACH_CODES} 只关联标的")
+            norm_ac: list[str] = []
+            for ac in raw_ac:
+                nc = normalize_ts_code(str(ac or ""))
+                if not nc:
+                    raise ArenaValidationError(f"rules[{idx}] attach_codes 含非法代码: {ac!r}")
+                if nc not in norm_ac:
+                    norm_ac.append(nc)
+            if norm_ac:
+                row["attach_codes"] = norm_ac
+        if r.get("attach_sections") is not None:
+            raw_as = r.get("attach_sections")
+            if not isinstance(raw_as, list):
+                raise ArenaValidationError(f"rules[{idx}] attach_sections 必须是列表")
+            norm_as: list[str] = []
+            for s in raw_as:
+                sc = str(s or "").strip().lower()
+                if sc not in VALID_ATTACH_SECTIONS:
+                    raise ArenaValidationError(f"rules[{idx}] 非法 attach_sections={sc!r}（可选 {sorted(VALID_ATTACH_SECTIONS)}）")
+                if sc not in norm_as:
+                    norm_as.append(sc)
+            if norm_as:
+                row["attach_sections"] = norm_as
+        if r.get("one_shot"):
+            row["one_shot"] = True
         cleaned.append(row)
     return cleaned

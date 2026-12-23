@@ -79,7 +79,10 @@ def dojo_start_blind(
         event_type="TOOL_SCAN",
         payload={"tool": "dojo_start_blind", "scenario": sc, "dojo_uid": dojo_uid},
     )
-    return {"ok": True, "dojo_uid": dojo_uid, "scenario": sc, "session": res.get("session")}
+    out: dict[str, Any] = {"ok": True, "dojo_uid": dojo_uid, "scenario": sc, "session": res.get("session")}
+    if isinstance(seat.get("bound_session"), dict) and seat["bound_session"].get("session_id"):
+        out["session_isolation_notice"] = "考场防污染提示：dojo_* 建议在独立练习会话执行，或结束后日切 arena_resume 保持实盘会话轻装。"
+    return out
 
 
 def dojo_step(

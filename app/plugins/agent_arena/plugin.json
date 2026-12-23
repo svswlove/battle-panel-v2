@@ -26,7 +26,7 @@
   },
   "data": {
     "read": ["track_pool.db"],
-    "panel": [],
+    "panel": ["amv_regime_latest", "panic_breadth"],
     "json": ["stock_names"],
     "lib": [],
     "quotes": true,

@@ -67,14 +67,15 @@ def _make_bound_seat(
     return storage.mutate_seat(agent_id, _mut)
 
 
-def test_cadence_mon_thu_nightly_fri_sat_skip_sun_weekly() -> None:
-    # 2026-12-21 is Monday
+def test_cadence_trading_days_incl_fri_sat_skip_sun_weekly() -> None:
+    # 2026-12-21 is Monday; Spec v1.1: trading days (incl. Friday) -> nightly_review; Saturday -> None; Sunday -> weekly_review
     assert resolve_evening_review_kind(_dt.datetime(2026, 12, 21, 20, 59, tzinfo=TZ_SH)) is None
     assert resolve_evening_review_kind(_dt.datetime(2026, 12, 21, 21, 0, tzinfo=TZ_SH)) == "nightly_review"   # Mon
     assert resolve_evening_review_kind(_dt.datetime(2026, 12, 22, 21, 15, tzinfo=TZ_SH)) == "nightly_review"  # Tue
     assert resolve_evening_review_kind(_dt.datetime(2026, 12, 23, 22, 0, tzinfo=TZ_SH)) == "nightly_review"   # Wed
     assert resolve_evening_review_kind(_dt.datetime(2026, 12, 24, 21, 5, tzinfo=TZ_SH)) == "nightly_review"   # Thu
-    assert resolve_evening_review_kind(_dt.datetime(2026, 12, 25, 21, 15, tzinfo=TZ_SH)) is None              # Fri
+    assert resolve_evening_review_kind(_dt.datetime(2026, 12, 25, 21, 15, tzinfo=TZ_SH)) == "nightly_review"  # Fri (trading day)
+    assert resolve_evening_review_kind(_dt.datetime(2026, 12, 25, 21, 15, tzinfo=TZ_SH), holidays={"20261225"}) is None  # holiday skip
     assert resolve_evening_review_kind(_dt.datetime(2026, 12, 26, 21, 15, tzinfo=TZ_SH)) is None              # Sat
     assert resolve_evening_review_kind(_dt.datetime(2026, 12, 27, 21, 0, tzinfo=TZ_SH)) == "weekly_review"    # Sun
     assert resolve_evening_review_kind(_dt.datetime(2026, 12, 27, 23, 36, tzinfo=TZ_SH)) is None
@@ -106,7 +107,7 @@ def test_run_once_dedupe_fri_sat_quiet_and_sun_weekly(tmp_path: Path) -> None:
     st_mon = read_json_safe(storage.agent_dir("cat1") / "wake_state.json", {})
     assert st_mon.get("last_nightly_date8") == "20261221"
 
-    # Friday 21:20 -> after daytime pulses, Friday evening itself is completely quiet (0 21:00 / 21:15 wakes)
+    # Friday 21:20 -> trading day runs DAILY_DEBRIEF once (and does not fire pulse_2115)
     from tools.agent_arena.storage import atomic_write_json
     atomic_write_json(storage.agent_dir("cat1") / "wake_state.json", {
         "trade_date": "20261225",
@@ -116,8 +117,9 @@ def test_run_once_dedupe_fri_sat_quiet_and_sun_weekly(tmp_path: Path) -> None:
     })
     before_fri = len(sent)
     r_fri = run_once(storage, panel, now=_dt.datetime(2026, 12, 25, 21, 20, tzinfo=TZ_SH), bound_deliver_fn=_deliver)
-    assert [h for h in r_fri["hits"] if "2100" in h["rule_id"] or h["rule_id"] == "pulse_2115"] == []
-    assert len(sent) == before_fri
+    assert [h.get("review_kind") for h in r_fri["hits"] if h.get("review_kind")] == ["nightly_review"]
+    assert [h for h in r_fri["hits"] if h["rule_id"] == "pulse_2115"] == []
+    assert len(sent) == before_fri + 1
 
     # Saturday 21:20 -> completely quiet
     r_sat = run_once(storage, panel, now=_dt.datetime(2026, 12, 26, 21, 20, tzinfo=TZ_SH), bound_deliver_fn=_deliver)
@@ -128,7 +130,7 @@ def test_run_once_dedupe_fri_sat_quiet_and_sun_weekly(tmp_path: Path) -> None:
     t_sun = _dt.datetime(2026, 12, 27, 21, 5, tzinfo=TZ_SH)
     r_sun1 = run_once(storage, panel, now=t_sun, bound_deliver_fn=_deliver)
     assert [h["review_kind"] for h in r_sun1["hits"]] == ["weekly_review"]
-    assert "周日 21:00 周度总结与清理" in sent[-1][1]
+    assert "周日 21:00 周度流派体检" in sent[-1][1]
 
     r_sun2 = run_once(storage, panel, now=_dt.datetime(2026, 12, 27, 21, 30, tzinfo=TZ_SH), bound_deliver_fn=_deliver)
     assert r_sun2["hits"] == []

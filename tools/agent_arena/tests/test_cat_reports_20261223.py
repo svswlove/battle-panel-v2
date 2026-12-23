@@ -54,8 +54,16 @@ def test_live_market_overview_auto_triggers_amv_refresh_when_stale() -> None:
     pc = PanelClient(http_client=httpx.Client(transport=httpx.MockTransport(handler), base_url="http://test"))
     now_morning = datetime(2026, 12, 23, 9, 31, 10, tzinfo=TZ_SH)
     res = build_market_overview(pc, compact=True, now_dt=now_morning, normalize_series_fn=normalize_time_series)
+    assert res["amv_refreshing"] is True and res["latest"]["amv_refreshing"] is True
+    import time
+    for _ in range(20):
+        if ("POST", "/api/amv_refresh") in calls and state["refreshed"]:
+            break
+        time.sleep(0.02)
     assert ("POST", "/api/amv_refresh") in calls
-    lt = res["latest"]
+    time.sleep(0.05)
+    res2 = build_market_overview(pc, compact=True, now_dt=now_morning, normalize_series_fn=normalize_time_series)
+    lt = res2["latest"]
     assert lt["trade_date"] == "2026-12-23"
     assert lt["asof"] == "2026-12-23 09:31:05"
     assert lt["breadth"]["advance"] == 1850
@@ -126,7 +134,9 @@ def test_postclose_market_overview_synthesizes_close_phase_and_all_a_breadth() -
     assert lt["amv_pct"] == -3.12
     assert lt["breadth"]["advance"] == 717
     assert lt["amv_stale"] is False
-    assert "MA10" in lt["position_cap_note"]
+    assert "position_cap_note" not in lt
+    ov_full = build_market_overview(pc, compact=False, now_dt=now_ev, normalize_series_fn=normalize_time_series)
+    assert "MA10" in ov_full["latest"]["position_cap_note"]
 
 
 def test_arena_save_debrief_session_epoch_and_focus_stocks_objects(tmp_path: Path) -> None:
@@ -176,8 +186,8 @@ def test_evening_prompt_manual_and_sector_leaders_enhancements() -> None:
     )
     assert "龙虎榜" not in ev_prompt
     assert "仓位上限=" not in ev_prompt
-    assert "右侧趋势参考=0%" in ev_prompt
-    assert "5~8 笔" in ev_prompt and "核心赚钱假说" in ev_prompt
+    assert "右侧趋势参考=0%" not in ev_prompt
+    assert "[ROUTE:DAILY_DEBRIEF]" in ev_prompt and "前次预判客观硬判卷" in ev_prompt and "近20日自身体检6行摘要" in ev_prompt
 
     rules_man = get_arena_manual_op(seat, topic="a_share_rules")
     assert "零流派立场" in rules_man["content"] and "零拦截零扣分" in rules_man["content"]
@@ -437,6 +447,11 @@ def test_three_layer_evolution_novice_guard_graduation_and_derby_contract(tmp_pa
         rules=[{"rule_id": "w1", "type": "price_above", "ts_code": "600256.SH", "threshold": 8.50}],
         risk_contract={"max_single_pct": 45.0, "max_1r_equity_pct": 3.0},
     )
+    # Spec v1.1: 仅刷满 8 笔成交但名下尚无 ACTIVE 招式时仍受新手保护，拥有 >=1 条实盘 ACTIVE 招式 + risk_contract 才毕业
+    assert svc.arena_resume(tok_nov, current_epoch=1)["style_rules"]["position_sizing_mode"] == "novice_survival_guard"
+    pb_file = tmp_path / "arena" / "agents" / "nov_cat" / "playbooks.json"
+    pb_file.parent.mkdir(parents=True, exist_ok=True)
+    pb_file.write_text(json.dumps({"schema_version": 1, "schema_revision": 1, "playbooks": [{"playbook_id": "P1_live", "status": "ACTIVE", "target_regimes": ["HEADWIND"], "version": 1}]}), encoding="utf-8")
     res_grad = svc.arena_resume(tok_nov, current_epoch=1)
     assert res_grad["style_rules"]["position_sizing_mode"] == "self_contract"
 

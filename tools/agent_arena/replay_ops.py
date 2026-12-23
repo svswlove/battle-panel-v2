@@ -218,6 +218,8 @@ def replay_start(
             f"防背题盲测罩已开启：仅匿名化历史日期（Day-001 起）与证券/板块代码名称（STK-* / SEC-*），"
             f"保留真实股价、涨跌停与初始资金 {real_init_cash:.2f} 元（最小 1 手=100 股）；可直接传 STK-* 与真实报价查票或下单。"
         )
+    if isinstance(seat.get("bound_session"), dict) and seat["bound_session"].get("session_id"):
+        out["session_isolation_notice"] = "考场防污染提示：检测到绑定为日常实盘会话，80~160步战役推演建议使用独立考场会话或完赛后立即日切 arena_resume。"
     return _maybe_mask_and_save(storage, seat["agent_id"], camp, out, day_index=1)
 
 
@@ -587,6 +589,7 @@ def replay_stop(
         "initial_cash": camp.get("initial_cash"),
         "day_reports": copy.deepcopy(camp.get("day_reports") or []),
         "final_summary": copy.deepcopy(final_summary),
+        "context_rollover_hint": "战役推演已完赛；建议新开日度会话运行 arena_resume 轻装接续（≤1,500 tokens），避免历史虚拟K线滞留日常看盘会话。",
     }
     if camp.get("blind_mode") and isinstance(camp.get("blind_spec"), dict):
         masked_stop = _bm.mask_payload(camp["blind_spec"], out, current_day_index=camp.get("day_index"))

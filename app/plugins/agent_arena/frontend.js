@@ -37,6 +37,7 @@ export default {
       this._homework = null;
       this._campaigns = null;
       this._perf = null;
+      this._evolution = null;
       this._derby = null;
       const reqTab = String(ctx?.card?.args?.tab || '');
       this._tab = VALID_TABS.has(reqTab) ? reqTab : 'live';
@@ -173,17 +174,18 @@ export default {
           if (this._unmounted) return null;
           const aid = st?.active_agent_id || '';
           const dQs = `scope=${encodeURIComponent(this._derbyScope)}&window_key=${encodeURIComponent(this._derbyWindow)}`;
-          const [hw, camps, perf, derby] = await Promise.all([
+          const [hw, camps, perf, evo, derby] = await Promise.all([
             aid ? this._ctx.api.get(`/seats/${encodeURIComponent(aid)}/homework`) : null,
             aid ? this._ctx.api.get(`/seats/${encodeURIComponent(aid)}/campaigns`).catch(() => null) : null,
             aid ? this._ctx.api.get(`/seats/${encodeURIComponent(aid)}/performance`).catch(() => null) : null,
+            aid ? this._ctx.api.get(`/seats/${encodeURIComponent(aid)}/evolution`).catch(() => null) : null,
             this._tab === 'derby' ? this._ctx.api.get(`/derby?${dQs}`).catch(() => null) : Promise.resolve(this._derby),
           ]);
-          return { st, aid, hw, camps, perf, derby };
+          return { st, aid, hw, camps, perf, evo, derby };
         };
         const res = silent ? await this._runSilent(fetchBoth) : await fetchBoth();
         if (!res || this._unmounted) return;
-        this._state = res.st; this._activeId = res.aid; this._homework = res.hw; this._campaigns = res.camps; this._perf = res.perf;
+        this._state = res.st; this._activeId = res.aid; this._homework = res.hw; this._campaigns = res.camps; this._perf = res.perf; this._evolution = res.evo;
         if (res.derby) { this._derby = res.derby; if (res.derby.selected_window !== undefined) this._derbyWindow = res.derby.selected_window || ''; }
         this._companion?.syncArenaPageState?.(this._state);
         this._syncCheckinPoll();
@@ -208,7 +210,7 @@ export default {
       if (this._tab === 'campaign') {
         bodyHtml = renderCampaignWorkspace(this._state, this._campaigns, spUid, this._campReplay);
       } else if (this._tab === 'perf') {
-        bodyHtml = renderPerformanceWorkspace(this._state, this._perf, { benchMode: this._benchMode, discFilter: this._discFilter, hoverIdx: this._hoverIdx });
+        bodyHtml = renderPerformanceWorkspace(this._state, this._perf, { benchMode: this._benchMode, discFilter: this._discFilter, hoverIdx: this._hoverIdx, evolution: this._evolution });
       } else if (this._tab === 'derby') {
         bodyHtml = renderDerbyWorkspace(this._state, this._derby, { derbyScope: this._derbyScope, benchMode: this._benchMode, cfFilter: this._cfFilter, hoverIdx: this._hoverIdx, spectateUid: spUid });
       } else {

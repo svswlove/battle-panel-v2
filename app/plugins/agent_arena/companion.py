@@ -182,13 +182,15 @@ def _fmt_focus_chip(x: Any) -> str:
 def _compact_debrief(raw: Any) -> dict[str, Any] | None:
     if not isinstance(raw, dict): return None
     summary = str(raw.get("summary") or "").replace("\r\n", "\n").strip()
-    if not summary: return None
-    lines = [re.sub(r"^[#>\s]+", "", ln).strip() for ln in summary.splitlines() if ln.strip()]
+    headline = str(raw.get("headline") or "").strip()[:60]
+    if not summary and not headline: return None
+    lines = [re.sub(r"^[#>\s]+", "", ln).strip() for ln in (summary or headline).splitlines() if ln.strip()]
     clean = "\n".join(lines[:3])
     if len(clean) > 220: clean = clean[:219].rstrip(" ，,;；:：") + "…"
     kind = "weekly_review" if str(raw.get("kind") or "").strip().lower() == "weekly_review" else "nightly_review"
     focus = [v for x in (raw.get("focus_stocks") or []) if (v := _fmt_focus_chip(x))][:2]
-    return {"kind": kind, "kind_label": "周度复盘" if kind == "weekly_review" else "晚间简报", "trade_date": str(raw.get("trade_date") or "")[:12], "summary": clean, "focus_stocks": focus, "continuation_hook": str(raw.get("continuation_hook") or "如需深聊，请在你的专属绑定会话里继续。")[:80], "updated_at": str(raw.get("updated_at") or "")[:19]}
+    details = str(raw.get("details") or "").strip()[:1200]
+    return {"kind": kind, "kind_label": "周度复盘" if kind == "weekly_review" else "晚间简报", "trade_date": str(raw.get("trade_date") or "")[:12], "headline": headline or lines[0][:60], "summary": clean, "details": details, "playbook_version": raw.get("playbook_version"), "focus_stocks": focus, "continuation_hook": str(raw.get("continuation_hook") or "如需深聊，请在你的专属绑定会话里继续。")[:80], "updated_at": str(raw.get("updated_at") or "")[:19]}
 
 
 def _parse_dt(ts_str: Any) -> _dt.datetime | None:
@@ -364,6 +366,7 @@ def _build_single_companion(
         },
         "event_seq": event_seq, "latest_bubble": latest_bubble, "last_ask": last_ask, "debrief": debrief,
         "mood": mood, "clash": clash, "active_replay": _resolve_active_replay(store, seat),
+        "session_rollover": _MOOD.inspect_session_rollover(seat),
         "current_stock": {"ts_code": norm_cur, "name": cur_name, "in_positions": cur_pos is not None, "position": cur_pos, "in_sniper": cur_sniper} if norm_cur else None,
     }
 

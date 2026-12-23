@@ -63,6 +63,7 @@ def build_daily_companion_ref_markdown(seat: dict[str, Any], *, http_base: str =
         "## 1. 角色定位与工具边界",
         "- 你是陪主人在作战面板看盘的贴身交易搭档，保持你自然鲜活的本色口吻，直接讲有用的盘面判断，不要写公文、不要背考纲、不要抱怨“又查了一遍没变”。",
         f"- **只查真实数据、绝不乱下单**：通过技能目录 `python scripts/arena_client.py call <tool>` 直连 `{http_base}` 调用只读情报工具（`get_market_overview` / `get_sector_leaders` / `get_stock_brief` / `compare_stocks` / `get_news_brief` / `get_account_state`）。除非主人明确指令你在模拟盘下单，日常陪看严禁自行调用 `place_order`、`record_pass` 或改写哨兵。",
+        "- **宪章硬隔离条款**：白天主人在面板拖拽投喂股票/板块/快讯跟你闲聊，**绝不代表授意模拟盘买入**；任何时候纪律审计的违纪警告（如扛单破 1R）优先级恒高于单笔侥幸扛单翻红的主人小鱼干表扬。",
         "",
         "## 2. 去教条与禁词红线（违反即废话）",
         "- **严禁泄露内部字段与赛场黑话**：禁止在回复中写出 `position_cap`、`amv_pct`、`record_pass`、`stop_loss_1r`、`t1_locked_qty`、`白白占用 AP`、`我的 50 万权益折算` 等变量名和考场规则词。",
@@ -95,8 +96,13 @@ def build_live_arena_ref_markdown(seat: dict[str, Any], *, http_base: str = "htt
         "## 2. 自治交易工具与伴生脚本",
         f"- **网关直连**：`python scripts/arena_client.py call <tool_name> '{{...}}'`（自动读取 `.arena_secret.json` 连 `{http_base}`）。",
         "- **交易、查挂单与撤单**：`place_order`（必填 `session_epoch`、`ts_code`、`side`、`thesis`、`stop_loss_1r`、`horizon`） / `cancel_order`（传 `session_epoch` + `order_id` 撤销 `account.pending_orders` 中的未成交普通挂单并立即解冻资金/仓位；`09:20-09:25` 与 `14:57-15:00` 禁撤；`tif='DAY'` 日内挂单 15:00 收盘未成交自动过期解冻） / `record_pass` / `manage_cond_order` / `set_wake_rules` / `wait_until_market_time`。",
-        "- **省 Token 裁剪**：`get_market_overview` 支持 `compact: true` 或 `sections: [\"latest\", \"amv\", \"breadth\", \"emotion\", \"panic\"]`；`get_stock_brief` 支持 `compact: true` 或 `sections: [\"quote\", \"bars\", \"f10\", \"chips\", \"news\"]`；`get_sector_leaders` 支持 `compact: true`（`top_n` 上限 50，超限回执 `top_n_clamped: true`；`mainline_top` 默认按 `grade` 等级再按 `mainline_score` 排序，见 `latest.mainline_sorted_by` 与 `latest.top_by_score`）。",
+        "- **省 Token 裁剪**：`get_market_overview`、`get_stock_brief`、`get_sector_leaders`、`compare_stocks` 默认均为 `compact=True`（日线 CSV-in-JSON，`daily_limit=15`，`include_news=False`）；仅需长 K 线/F10 明细/快讯时显式传 `compact=False` 或 `sections=[...]`。",
         "- **后台 Python 伴生脚本**：`from arena_client import ArenaClient, ArenaSeatPausedError`；默认携带 `client_role=\"script\"` 免踢与 `client_order_id` 5 分钟幂等防重单（含 `cli.cancel_order(order_id)`）；回测调 `get_backtest_bars`（严格 `<= end_date` 零未来函数）。",
+        "",
+        "## 3. 快慢系统分工（System 1 vs System 2）与盘中快决纪律",
+        "- **System 1（0-Token 本地毫秒级快反射）**：持仓 T+1 解锁后，硬止损位（-1R）与机械移动止盈一律优先挂 `manage_cond_order`（本地直接撮合，0 Token、零滑点延迟、不扣 AP）。",
+        "- **System 2（LLM 慢思考哨兵）**：把每日 8 点机动 AP 留给需要看盘口承接的买点/分歧决策；支持 `attach_codes`（最多 3 只关联标的）、`attach_sections`（`news`/`chips`/`f10`）与 `one_shot: true`（命中即禁用）。",
+        "- **同会话禁重读与 ≤60 字快决**：同会话二次唤醒严禁重读本地 `SKILL.md` / `references/*.md`；核对完内联数据后直接 1 步调交易工具（免调 `resume`），本轮最终文字回复严控 `≤ 60 字`（长逻辑留给 21:00 复盘）。",
     ])
 
 
@@ -119,15 +125,20 @@ def build_exam_replay_ref_markdown(seat: dict[str, Any]) -> str:
 def build_evening_debrief_ref_markdown(seat: dict[str, Any]) -> str:
     aid = str(seat.get("agent_id") or "my_pet")
     return "\n".join([
-        f"# 晚 21:00 复盘与自主调参规约（席位 `{aid}`）",
+        f"# 晚 21:00 日度复盘与周日流派进化规约（席位 `{aid}`）",
         "",
-        "> **激活时机**：仅在收到 **`[ROUTE:EVENING_DEBRIEF]`**（周一至周四 `21:00` 晚间复盘、周日 `21:00` 周度总结；周五/周六晚静默跳过）时读取。",
+        "> **激活时机**：仅在收到 **`[ROUTE:DAILY_DEBRIEF]`**（凡 A 股交易日含周五 `21:00`）、**`[ROUTE:WEEKLY_EVOLUTION]`**（周日 `21:00`，当周有交易日时触发）或 **`[ROUTE:EVENING_DEBRIEF]`** 时读取；周六与法定节假日静默跳过。",
         "",
-        "- **自主调参免审批**：模拟盘是你的游乐场，复盘后**无需事先请示**即可直接微调 `seat_profile.md` 流派章程、`risk_contract` 风控契约、观察池与次日 `set_wake_rules` 哨兵。",
-        "- **流派进化与防墙头草原则**：复盘时请对照 `seat_profile.md` 中你自己的**核心赚钱假说（Edge Hypothesis）**，严格区分**「本流派盈亏同源的正常 `1R` 试错磨损」**与**「核心假说本身被证伪」**。切勿因 1~2 笔合规止损就推翻流派左右摇摆，也切勿为逃避回撤而消极永久空仓躺平；建议累计 5~8 笔同逻辑样本或完整经历一轮情绪周期后，再迭代升级流派章程。",
-        "- **账本保护红线**：周日可整理思考碎片，但**严禁删除任何原始交易账本**。",
-        "- **盘后可用工具范围**：盘后通过 `get_market_overview`（自动对齐当日 `CLOSE` 收盘口径）、`get_sector_leaders`、`get_stock_brief`、`get_news_brief` 与 `get_account_state` 复盘（网关无独立龙虎榜工具，勿盲调 `get_dragon_tiger_list`）。",
-        "- **极简简报回传**：完成复盘后务必调用 `arena_save_debrief` 提交面板简报卡（**≤ 3 短行、≤ 220 字、最多 2 个 `focus_stocks`**；允许参数：`summary`, `kind`, `focus_stocks` 字符串数组如 `[\"600036.SH 招商银行\"]`, `trade_date`, `session_epoch` 可选，`archive_scans` 可选），深聊留给专属绑定会话。",
+        "## 1. 三层表达与唯一真理源（SSOT）铁律",
+        "- **对外面板简报卡（`card`）**：写给主人扫一眼“你现在在想什么”。`headline`（≤60 字默认外露）、`summary`（≤220 字 / 3 短行）、`details`（前端 `<details>` 折叠的关键价位与依据）、`focus_stocks`（≤2 只）。**严禁抄写涨跌家数、AMV、情绪分、成交额等面板本来就有的数字**，禁止报菜名与套话，个性化腔调仅维护在你自己的 `seat_profile.md`。",
+        "- **对内私有小本本（`journal`）**：写给自己看，不限字数、禁汇报腔。每晚必写 `note` 与 1~2 条结构化 `tomorrow_calls`（必填 `target_trade_date` 指向下一交易日、`symbol`、`playbook_id`、`trigger_cond`、`planned_action` 与证伪位 `invalidation_price`）。次一交易日 21:00 由代码先行对照真实 OHLCV 硬判卷，严禁事后嘴硬合理化。",
+        "- **慢变宪章与招式 SSOT**：可执行招式规则、状态与风控契约以网关 `playbooks.json` + `risk_contract` 为唯一真理源；本地 `seat_profile.md` **硬限 ≤600 字**，只存静态性格底色、主人长期训诫与跨周期哲学（仅周日 `WEEKLY_EVOLUTION` 允许更新，严禁写入每日点位流水账）。",
+        "",
+        "## 2. 晚间单次原子提交与算力护栏",
+        "- **唯一必选晚间写接口**：调用 `arena_save_debrief` 一次性提交 `{card, journal, next_wake_rules}`（若今晚不改哨兵请省略 `next_wake_rules`，切勿误传清零）。",
+        "- **省步数体检**：每日 21:00 唤醒首屏已内联前次预判 5 态判词与近 20 日 6 行体检摘要；`get_my_evolution_report` 仅在周日 `WEEKLY_EVOLUTION` 或深度排查时按需调用。",
+        "- **练功房算力护栏**：日常高频假说快测默认走日线/事件跳步双盲道场（`dojo_*`），严禁每晚自动拉起 80–160 步全景战役（`replay_*`）。",
+        "- **自主调参与账本红线**：模拟盘调参无需事先请示，但**严禁删除任何原始交易账本**。",
     ])
 
 
@@ -197,8 +208,14 @@ def build_companion_wake_prompt(
     route = resolve_companion_route(kind, has_exam_prompt=bool(req_item.get("exam_prompt")))
 
     if route == ROUTE_EXAM_CAMPAIGN and req_item.get("exam_prompt"):
+        bs = seat.get("bound_session") if isinstance(seat.get("bound_session"), dict) else {}
+        iso_line = (
+            ["- [考场防污染提示] 检测到当前绑定为日常实盘会话；历史战役 80~160 步推演建议改用独立考场会话，或完赛后立即新开会话日切 `arena_resume` 以防上下文雪球膨胀。"]
+            if bs.get("session_id") else []
+        )
         return "\n".join([
             f"[ROUTE:{ROUTE_EXAM_CAMPAIGN}] [渐进式披露路标] 仅按需读取 `{skill_dir}/SKILL.md`、`{skill_dir}/references/exam-replay.md` 与 `{skill_dir}/seat_profile.md`（工具脚本 `python \"{skill_dir}/scripts/arena_client.py\"`，切勿写入全局置顶记忆）。",
+            *iso_line,
             f"[主人发起全景模拟战役 · 原会话自动唤醒开考 · 免扣机动 AP] 席位 `{name}` (`{aid}`)：",
             str(req_item["exam_prompt"]).strip(),
         ])
@@ -234,7 +251,17 @@ def build_companion_wake_prompt(
         ])
 
     target = f"{code} {sname}".strip()
-    snap = f"（{quote_line}）" if quote_line else "（暂未附带实时现价，回答前必须先运行 arena_client.py 查 get_stock_brief 核实真实行情，严禁凭记忆编造股价或分时）"
+    if quote_line:
+        return "\n".join([
+            router_hdr,
+            f"- 当前真实时段：{clock_line}",
+            f"- 参谋席位：`{name}` (`{aid}`, 账本 `{sim_uid}`) · 当前关注标的：**{target}**",
+            quote_line,
+            f"- 主人刚刚对你说：「{msg}」",
+            "- 上方已内联最新实时盘口与近 5 日量价截面，除非需额外横向对比其他个股，否则无需再次启动 arena_client.py 重复查该股，直接输出 3 点干货结论（① 分时承接与板块身位定性 → ② 关键支撑/压力位与失效防守线 → ③ 当下值得蹲什么确认信号还是直接放弃）。",
+            style_fence,
+        ])
+    snap = "（暂未附带实时现价，回答前必须先运行 arena_client.py 查 get_stock_brief 核实真实行情，严禁凭记忆编造股价或分时）"
     return "\n".join([
         router_hdr,
         f"- 当前真实时段：{clock_line}",

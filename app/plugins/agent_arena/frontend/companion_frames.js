@@ -209,6 +209,11 @@ export const COMPANION_CSS = `
 .aa-cp-box{padding:8px 10px;border-radius:var(--radius-sm);background:var(--card2);border:1px solid var(--line-soft);display:flex;flex-direction:column;gap:6px}
 .aa-cp-sub{font-size:0.68rem;color:var(--dim);line-height:1.42}
 .aa-cp-debrief{white-space:pre-line;font-size:0.69rem;color:var(--fg);line-height:1.45}
+.aa-cp-deb-hl{font-size:0.72rem;font-weight:600;color:var(--fg-strong);line-height:1.42}
+.aa-cp-deb-fold{font-size:0.68rem;color:var(--dim)}
+.aa-cp-deb-fold>summary{cursor:pointer;color:var(--accent-ink);font-weight:600;transition:color var(--fx-fast) var(--ease-standard)}
+.aa-cp-deb-fold>summary:focus-visible{outline:2px solid var(--accent);outline-offset:1px;border-radius:var(--radius-sm)}
+.aa-cp-deb-det{margin-top:4px;padding-top:4px;border-top:1px solid var(--line-soft);white-space:pre-line;color:var(--fg);line-height:1.45}
 .aa-cp-actions{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px}
 .aa-cp-actions .is-span2{grid-column:1 / -1}
 html[data-aa-feeding="1"],html[data-aa-feeding="1"] *{cursor:none!important}
@@ -262,12 +267,18 @@ export function resolveCompanionMenuParts(m, seat, comp, pose) {
       : '';
     statusHtml = `<div class="aa-cp-box"><div class="aa-cp-sub">${esc(sbLabel)}</div>${gwBannerHtml}${guardHtml}${sniperHtml}</div>`;
   }
-  const db = comp?.debrief && comp.debrief.summary ? comp.debrief : null;
+  const db = comp?.debrief && (comp.debrief.summary || comp.debrief.headline) ? comp.debrief : null;
   const dbFocusHtml = db && Array.isArray(db.focus_stocks) && db.focus_stocks.length
     ? `<div class="aa-cp-row">${db.focus_stocks.slice(0, 2).map((s) => `<span class="aa-cp-pill">${esc(s)}</span>`).join('')}</div>`
     : '';
+  const dbVerBadge = db && db.playbook_version ? `<span class="aa-cp-pill">🧬 v${esc(db.playbook_version)}</span>` : '';
+  const dbHeadline = db ? String(db.headline || db.summary || '').split('\n')[0].slice(0, 60) : '';
+  const dbHasFold = Boolean(db && ((db.summary && db.summary !== dbHeadline) || db.details));
+  const dbFoldHtml = dbHasFold
+    ? `<details class="aa-cp-deb-fold"><summary>展开复盘细节</summary>${db.summary && db.summary !== dbHeadline ? `<div class="aa-cp-debrief">${esc(db.summary)}</div>` : ''}${db.details ? `<div class="aa-cp-deb-det">${esc(db.details)}</div>` : ''}<div class="aa-cp-sub">${esc(db.continuation_hook || '如需深聊，请在你的专属绑定会话里继续。')}</div></details>`
+    : (db ? `<div class="aa-cp-sub">${esc(db.continuation_hook || '如需深聊，请在你的专属绑定会话里继续。')}</div>` : '');
   const debriefHtml = db
-    ? `<div class="aa-cp-box"><div class="aa-cp-row" style="justify-content:space-between"><span class="aa-cp-pill is-accent">${db.kind === 'weekly_review' ? '🗂️' : '🌙'} ${esc(db.kind_label || '晚间简报')}</span><span class="aa-cp-sub">${esc(db.trade_date || '')}</span></div><div class="aa-cp-debrief">${esc(db.summary)}</div>${dbFocusHtml}<div class="aa-cp-sub">${esc(db.continuation_hook || '如需深聊，请在你的专属绑定会话里继续。')}</div></div>`
+    ? `<div class="aa-cp-box"><div class="aa-cp-row" style="justify-content:space-between"><span class="aa-cp-row"><span class="aa-cp-pill is-accent">${db.kind === 'weekly_review' ? '🗂️' : '🌙'} ${esc(db.kind_label || '晚间简报')}</span>${dbVerBadge}</span><span class="aa-cp-sub">${esc(db.trade_date || '')}</span></div><div class="aa-cp-deb-hl">${esc(dbHeadline)}</div>${dbFocusHtml}${dbFoldHtml}</div>`
     : '';
   const clashHtml = renderClashStripHtml(comp?.clash, seat?.agent_id || '');
   const hasActiveReplay = Boolean(comp?.active_replay || seat?.active_replay_uid);

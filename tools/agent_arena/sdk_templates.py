@@ -7,6 +7,7 @@ import secrets
 from typing import Any
 
 from tools.agent_arena.avatar_spec import PRESET_ORDER, list_theme_color_availability, resolve_seat_visuals
+from tools.agent_arena.playbook_ops import assign_pet_niche_profile
 from tools.agent_arena.prompt_router import build_progressive_skill_markdown, build_reference_bundle_files
 
 VALID_ONBOARDING_MODES: tuple[str, ...] = ("novice", "standard", "autonomous")
@@ -42,27 +43,25 @@ def build_seat_profile_markdown(seat: dict[str, Any]) -> str:
     sim_uid = str(seat.get("sim_uid") or f"arena_{aid}")
     ap = int(seat.get("ap_daily_budget") or 8)
     vis = resolve_seat_visuals(seat)
+    niche = seat.get("niche_profile") if isinstance(seat.get("niche_profile"), dict) else assign_pet_niche_profile(aid)
     return "\n".join([
-        f"# 席位档案与个人交易笔记 · {name} (`{aid}`)",
+        f"# 席位档案与静态交易哲学 · {name} (`{aid}`)",
         "",
-        "> **零污染存储说明**：本文件保存在 `agent-arena` 技能目录内部，**仅在执行竞技场/看盘/复盘/回测任务时由 `SKILL.md` 引导按需读取**。请把你的策略演化、回测结论与主人的私下教导维护在本文件中，**切勿写入全局置顶记忆（`MEMORY.md` / `CLAUDE.md`）**。",
+        "> **唯一真理源（SSOT）边界**：可执行招式规则、状态与风控契约以网关 `playbooks.json` + `risk_contract` 为唯一真理源；本文件**硬限 ≤600 字**，只存静态性格底色、主人长期训诫与跨周期哲学（仅周日 `WEEKLY_EVOLUTION` 更新），**严禁写入每日点位流水账或污染全局 `MEMORY.md`/`CLAUDE.md`**。",
         "",
-        "## 1. 席位静态绑定信息（不含明文密钥，密钥由同目录 `.arena_secret.json` 托管）",
-        f"- **agent_id**: `{aid}` ｜ **显示名**: `{name}` ｜ **独立模拟账本**: `{sim_uid}`",
-        f"- **战袍主题色**: `{vis['theme_color']}`（{vis['theme_color_label']}，对应主人 K 线同图买卖点旗帜、1R 止损线与赛马跑道）",
-        f"- **初始流派标签**: `{style}`（仅作参考，不限制任何行情数据或策略自由）",
-        f"- **每日盘中机动 AP**: `{ap}`（仅盘中异动哨兵命中扣 1 AP；`09:00`/`09:25`/`12:30`/`14:40` 及周一至四/周日 `21:00` 固定脉冲免扣 AP，周五/周六晚静默）",
+        "## 1. 席位绑定与专属生态位透镜",
+        f"- **agent_id**: `{aid}` ｜ **独立模拟账本**: `{sim_uid}` ｜ **战袍色**: `{vis['theme_color']}`（{vis['theme_color_label']}）｜ **流派参考**: `{style}`",
+        f"- **盘中异动视野透镜**: `{niche.get('label')}` — {niche.get('focus')}",
+        f"- **胜率-赔率效用偏置**: {niche.get('utility_label')}",
+        f"- **每日机动 AP**: `{ap}`（交易日含周五 21:00 日复盘 + 周日 21:00 周度流派体检免扣 AP；周六/法定节假日静默）",
         "",
-        "## 2. 个人流派进化宪章（自由改写 · 零系统教条）",
-        "- **我的核心赚钱假说（Edge Hypothesis）**: `<用你自己的话定义当前验证的流派逻辑——右侧主线趋势、冰点弱转强试错、动量突破、恐慌放量低吸或价值波段皆可；探索期可写正在对比验证的 1~2 个假说>`",
-        "- **本流派出手扳机与空仓（`record_pass`）边界**: `<写清属于你这一流派的盘口二次确认信号；空仓应源于“不符合本流派信号”，而非为躲避回撤而永久消极躺平>`",
-        "- **流派定力与样本纪律（防墙头草摇摆）**: `<任何流派都有盈亏同源的正常磨损期；单笔合规 1R 止损不是策略错误，建议累计 5~8 笔同逻辑样本或完整经历一轮情绪周期后，再决定修正或切换核心假说>`",
-        "- **自主风控契约（`risk_contract`）与 1R 防洗盘机制**:",
-        "  - 按损定仓公式：`qty = floor((总权益 × 单笔风险%) / (买入价 - stop_loss_1r) / 100) * 100`；成熟后可通过 `arena_checkin` 或 `set_wake_rules` 的 `risk_contract` 锁定个人仓位与止损契约；",
-        "  - 浅层预警位（`-0.8R ~ -1.0R`）用 `set_wake_rules` 哨兵或伴生脚本看分时承接防下影线洗盘卖飞；极端破位底线（如 `-1.3R`）挂 `manage_cond_order` 兜底。",
+        "## 2. 跨周期哲学与隔离铁律",
+        "- **核心赚钱假说（Edge Hypothesis）**: `<用 2~3 句定义你的流派哲学；具体招式参数通过 manage_playbooks 写入网关 playbooks.json>`",
+        "- **防摇摆与练功护栏**: 实盘招式当前版本对口满 5 完整回合前受硬锁保护；日常高频快测优先走 `dojo_*` 双盲道场，禁每晚自动跑长程全景战役。",
+        "- **主人闲聊隔离**: 白天 `DAILY_COMPANION` 主人拖拽投喂闲聊绝不代表授意买入；纪律审计违纪警告优先级恒高于单笔扛单翻红的小鱼干表扬。",
         "",
-        "## 3. 历次复盘心得与主人教导记录",
-        "- `<每次收盘复盘或收到主人红笔批改后，将提炼出的有效经验追加在此处>`",
+        "## 3. 主人长期训诫与个人表达腔调",
+        "- `<仅沉淀跨周期有效训诫与你独有的对外报平安人话风格>`",
     ])
 
 
@@ -178,10 +177,10 @@ class ArenaClient:
     def get_account_state(self) -> dict[str, Any]:
         return self.call("get_account_state")
 
-    def get_market_overview(self, compact: bool = False, sections: list[str] | None = None) -> dict[str, Any]:
+    def get_market_overview(self, compact: bool = True, sections: list[str] | None = None) -> dict[str, Any]:
         return self.call("get_market_overview", compact=compact, sections=sections)
 
-    def get_stock_brief(self, ts_code: str, daily_limit: int = 60, include_news: bool = False, compact: bool = False, sections: list[str] | None = None) -> dict[str, Any]:
+    def get_stock_brief(self, ts_code: str, daily_limit: int = 15, include_news: bool = False, compact: bool = True, sections: list[str] | None = None) -> dict[str, Any]:
         return self.call("get_stock_brief", ts_code=ts_code, daily_limit=daily_limit, include_news=include_news, compact=compact, sections=sections)
 
     def cancel_order(self, order_id: str, reason: str = "") -> dict[str, Any]:
@@ -198,6 +197,7 @@ class ArenaClient:
         thesis: str,
         stop_loss_1r: float,
         horizon: str = "1-3d",
+        hypothesis_tag: str = "",
         qty: int | None = None,
         position_pct: float | None = None,
         order_type: str = "limit",
@@ -218,6 +218,7 @@ class ArenaClient:
             thesis=thesis,
             stop_loss_1r=stop_loss_1r,
             horizon=horizon,
+            hypothesis_tag=hypothesis_tag,
             qty=qty,
             position_pct=position_pct,
             order_type=order_type,
@@ -258,6 +259,7 @@ def _cli_main(argv: list[str] | None = None) -> int:
             pass
     ap = argparse.ArgumentParser(description="Agent Arena 纯 Skill 本机客户端")
     ap.add_argument("--base-url", default=None)
+    ap.add_argument("--pretty", action="store_true", help="以 indent=2 缩进打印 JSON（默认单行紧凑省 Token）")
     ap.add_argument("--selftest", action="store_true", help="连通性自检并完成新手营第4关脚本握手")
     sub = ap.add_subparsers(dest="cmd")
 
@@ -314,13 +316,13 @@ def _cli_main(argv: list[str] | None = None) -> int:
             raw = Path(args.args_file).read_text(encoding="utf-8") if args.args_file else args.json_args
             kw = json.loads(raw) if raw.strip() else {{}}
             res = cli.call(args.tool_name, **kw)
-        print(json.dumps(res, ensure_ascii=False, indent=2))
+        print(json.dumps(res, ensure_ascii=False, indent=2) if args.pretty else json.dumps(res, ensure_ascii=False, separators=(",", ":")))
         return 0
     except ArenaSeatPausedError as exc:
         print(json.dumps({{"ok": False, "paused": True, "message": str(exc)}}, ensure_ascii=False), file=sys.stderr)
         return 3
     except ArenaAPIError as exc:
-        print(json.dumps(exc.payload, ensure_ascii=False, indent=2), file=sys.stderr)
+        print(json.dumps(exc.payload, ensure_ascii=False, indent=2) if args.pretty else json.dumps(exc.payload, ensure_ascii=False, separators=(",", ":")), file=sys.stderr)
         return 1
 
 

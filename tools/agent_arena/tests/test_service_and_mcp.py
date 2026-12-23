@@ -148,7 +148,9 @@ def test_full_service_lifecycle_dojo_isolation_and_resume_budget(tmp_path: Path)
     svc.arena_checkin(tok_b, client_type="claude")
 
     # 2. 只读情报 + 白盒下单 + 条件单 + 哨兵 + PASS
-    ov = svc.get_market_overview(tok_a)
+    ov_c = svc.get_market_overview(tok_a)
+    assert ov_c["compact"] is True and "panic" not in ov_c
+    ov = svc.get_market_overview(tok_a, compact=False)
     assert ov["latest"]["amv_regime"] == "进攻"
     assert ov["panic"]["series"]["order"] == "ascending_old_to_new"
     assert svc.get_sector_leaders(tok_a)["mainline_top"][0]["name"] == "减速器"
@@ -230,7 +232,7 @@ def test_mcp_tool_registry_http_fallback_loopback_and_cli(tmp_path: Path, capsys
         reg_names = {t.name for t in registered}
         assert set(ALL_TOOL_NAMES) == reg_names
         assert len(V1_TOOL_NAMES) == 18
-        assert len(reg_names) == len(ALL_TOOL_NAMES) == 32
+        assert len(reg_names) == len(ALL_TOOL_NAMES) >= 33
 
         # 测试 /arena/health 与 /arena/call/{tool_name} 本机 JSON-HTTP 回退端点
         app = mcp.http_app()

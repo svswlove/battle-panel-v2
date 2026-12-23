@@ -322,7 +322,7 @@ def test_unknown_param_returns_400_and_red_light_hints_force_override(tmp_path: 
     for leaked in ("大族激光", "002008", "食品饮料", "白酒"):
         assert leaked not in sec_json
 
-    brief_res = svc.get_stock_brief(tok, ts_code="STK-A")
+    brief_res = svc.get_stock_brief(tok, ts_code="STK-A", compact=False)
     brief_json = json.dumps(brief_res, ensure_ascii=False)
     for leaked in ("通信设备", "2012", "示例控股股东", "2026", "立讯精密"):
         assert leaked not in brief_json

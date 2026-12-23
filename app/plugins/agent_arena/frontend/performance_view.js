@@ -1,6 +1,7 @@
 // app/plugins/agent_arena/frontend/performance_view.js · 单宠实盘战绩看板、实盘纪律审计与流派哨兵视图
 import { esc, fmtNum, pct, clsSign } from '../../../web/shared/format.js';
 import { formatHoverSummary } from './perf_chart.js?v=0.9.2';
+import { renderEvolutionCard } from './evolution_view.js?v=0.9.2';
 
 const DISC_FILTERS = [
   { id: 'all', label: '全部记录' },
@@ -245,6 +246,7 @@ export function renderPerformanceWorkspace(state, perfData, opts = {}) {
   return `
     <div class="aa-col">
       ${renderCurveCard(p.curve, p.discipline?.summary, benchMode, hoverIdx)}
+      ${renderEvolutionCard(opts.evolution)}
       ${renderArchiveCard(p.archive)}
       ${renderDisciplineCard(p.discipline, discFilter)}
       ${renderStyleAndSentinelCard(p.style_meta || state.style_meta, p.sentinel || state.sentinel)}

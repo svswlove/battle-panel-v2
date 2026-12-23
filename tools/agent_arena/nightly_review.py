@@ -8,6 +8,7 @@ import re
 from pathlib import Path
 from typing import Any
 
+from tools.agent_arena import evolution_ops as _evo_ops
 from tools.agent_arena.auth import ArenaError, ArenaValidationError
 from tools.agent_arena.bind_policy import is_binding_eligible
 from tools.agent_arena.hana_wake import deliver_bound_session_wake
@@ -21,6 +22,8 @@ from tools.agent_arena.storage import (
     read_jsonl_safe,
     redact_tokens,
 )
+from tools.agent_arena.trade_calendar import is_trading_day, next_trading_day_iso, week_had_trading_day
+from tools.agent_arena.wake_context_pack import inspect_session_rollover, normalize_wake_state
 
 NIGHTLY_REVIEW_TIME = "21:00"
 NIGHTLY_WINDOW_END = "23:35"
@@ -40,22 +43,27 @@ def _sh_dt(now: _dt.datetime | None = None) -> _dt.datetime:
     return now.astimezone(TZ_SH) if now.tzinfo is not None else now.replace(tzinfo=TZ_SH)
 
 
-def resolve_evening_review_kind(now: _dt.datetime | None = None) -> str | None:
-    """按北京时间解析 21:00 晚间任务类型：周一至周四 nightly_review，周五/周六静默跳过，周日 weekly_review。"""
+def resolve_evening_review_kind(
+    now: _dt.datetime | None = None,
+    *,
+    holidays: Any = None,
+    today_override: _dt.date | None = None,
+) -> str | None:
+    """按 A 股交易日历解析 21:00 任务：交易日（含周五）DAILY_DEBRIEF；周日（当周有交易日）WEEKLY_EVOLUTION；周六/法定休市静默。"""
     dt = _sh_dt(now)
     hhmm = dt.strftime("%H:%M")
     if not (NIGHTLY_REVIEW_TIME <= hhmm <= NIGHTLY_WINDOW_END):
         return None
-    wd = dt.weekday()  # 0=Mon .. 4=Fri, 5=Sat, 6=Sun
-    if wd in (0, 1, 2, 3):
+    day = dt.date()
+    if is_trading_day(day, holidays=holidays, today_override=today_override):
         return "nightly_review"
-    if wd == 6:
+    if day.weekday() == 6 and week_had_trading_day(day, holidays=holidays, today_override=today_override):
         return "weekly_review"
     return None
 
 
-def is_evening_pulse_window(now: _dt.datetime | None = None) -> bool:
-    return resolve_evening_review_kind(now) is not None
+def is_evening_pulse_window(now: _dt.datetime | None = None, *, holidays: Any = None) -> bool:
+    return resolve_evening_review_kind(now, holidays=holidays) is not None
 
 
 def truncate_debrief_text(
@@ -95,15 +103,7 @@ def _review_state_path(storage: ArenaStorage, agent_id: str) -> Path:
 
 
 def _parse_wake_state(doc: Any, trade_date: str) -> dict[str, Any]:
-    if not isinstance(doc, dict):
-        return {"trade_date": trade_date, "fired": {}, "last_nightly_date8": "", "last_weekly_date8": ""}
-    same_day = str(doc.get("trade_date") or "") == trade_date
-    return {
-        "trade_date": trade_date,
-        "fired": dict(doc.get("fired") or {}) if same_day else {},
-        "last_nightly_date8": str(doc.get("last_nightly_date8") or ""),
-        "last_weekly_date8": str(doc.get("last_weekly_date8") or ""),
-    }
+    return normalize_wake_state(doc, trade_date)
 
 
 def _load_full_wake_state(storage: ArenaStorage, agent_id: str, trade_date: str) -> dict[str, Any]:
@@ -257,48 +257,28 @@ def save_debrief_op(
     storage: ArenaStorage,
     seat: dict[str, Any],
     *,
-    summary: str,
+    summary: str = "",
+    headline: str = "",
+    details: str = "",
     kind: str = "nightly_review",
     focus_stocks: list[Any] | None = None,
+    card: dict[str, Any] | None = None,
+    journal: dict[str, Any] | None = None,
+    next_wake_rules: list[dict[str, Any]] | None = None,
+    clear_wake_rules: bool = False,
     trade_date: str = "",
     session_id: str = "",
     session_epoch: int | None = None,
     archive_scans: bool | None = None,
     keep_recent_scans: int = 20,
 ) -> dict[str, Any]:
-    """MCP/HTTP 工具入口：校验绑定会话授权与非空摘要后落盘极简简报卡，可选归档盘中扫描碎片。"""
-    if session_epoch is not None:
-        cur_ep = int(seat.get("session_epoch") or 0)
-        try:
-            req_ep = int(session_epoch)
-        except (TypeError, ValueError):
-            raise ArenaValidationError(f"非法 session_epoch={session_epoch!r}（须为正整数）", error_code="invalid_session_epoch") from None
-        if cur_ep > 0 and req_ep != cur_ep:
-            raise ArenaError(
-                f"session_epoch={req_ep} 已过期（当前有效 session_epoch={cur_ep}，请先调用 arena_resume 获取最新代次或省略该可选参数）",
-                status_code=409, error_code="stale_session_epoch", details={"expected_epoch": cur_ep, "received_epoch": req_ep},
-            )
-    bs = seat.get("bound_session") if isinstance(seat.get("bound_session"), dict) else {}
-    ok_bind, bind_reason = is_binding_eligible(seat, bs)
-    if not ok_bind and (bind_reason.startswith("blocked_hana_agent") or bind_reason == "binding_unverified"):
-        raise ArenaError(f"绑定会话未通过专属会话授权（{bind_reason}），拒绝写入复盘简报", status_code=403, error_code=bind_reason)
-    clean_sum = str(summary or "").strip()
-    if not clean_sum:
-        raise ArenaValidationError("summary 不能为空（请填写 2–3 短行复盘结论）", error_code="empty_debrief_summary")
-    full_focus = normalize_focus_stocks_full(focus_stocks)
-    aid = str(seat.get("agent_id") or "")
-    eff_sid = str(session_id or bs.get("session_id") or "")
-    clean_kind = "weekly_review" if str(kind or "").strip().lower() == "weekly_review" else "nightly_review"
-    doc = save_compact_debrief(
-        storage, aid, kind=clean_kind, trade_date=trade_date, summary=clean_sum,
-        focus_stocks=full_focus[:2], session_id=eff_sid,
+    """MCP/HTTP 唯一晚间原子写入口（兼容嵌套 card/journal/next_wake_rules 与旧扁平参数）。"""
+    return _evo_ops.save_debrief_atomic_op(
+        storage, seat, summary=summary, headline=headline, details=details, kind=kind,
+        focus_stocks=focus_stocks, card=card, journal=journal, next_wake_rules=next_wake_rules,
+        clear_wake_rules=clear_wake_rules, trade_date=trade_date, session_id=session_id,
+        session_epoch=session_epoch, archive_scans=archive_scans, keep_recent_scans=keep_recent_scans,
     )
-    do_archive = (clean_kind == "weekly_review") if archive_scans is None else bool(archive_scans)
-    arch = compress_intraday_thoughts(storage, aid, keep_recent=keep_recent_scans, write_archive=True) if do_archive else None
-    out: dict[str, Any] = {"ok": True, "agent_id": aid, "debrief": doc, "archive": arch}
-    if len(full_focus) > 2:
-        out["focus_stocks_truncated"], out["focus_stocks_dropped"] = True, full_focus[2:]
-    return out
 
 
 def build_evening_review_prompt(
@@ -308,40 +288,52 @@ def build_evening_review_prompt(
     trade_date: str,
     now_dt: _dt.datetime,
     market_latest: dict[str, Any] | None = None,
+    evolution_ctx: dict[str, Any] | None = None,
 ) -> str:
-    """生成 21:00 晚间复盘 / 周日清理提示词：自主调参免审批、禁删账本、面板汇报 ≤ 3 短行。"""
+    """生成 21:00 DAILY_DEBRIEF / 周日 WEEKLY_EVOLUTION 提示词：首屏贴入硬判卷与 6 行体检摘要，去 0% 心理锚定。"""
     aid = str(seat.get("agent_id") or "")
     name = str(seat.get("name") or aid)
     epoch = int(seat.get("session_epoch") or 0)
     skill_dir = str(seat.get("skill_dir") or f".agents/skills/agent-arena-{aid}").strip()
     ml = market_latest if isinstance(market_latest, dict) else {}
-    has_snap = any(ml.get(k) not in (None, "") for k in ("amv_regime", "trend_baseline_ref_pct", "position_cap_pct", "emotion_score"))
-    stale_sfx = f"（⚠ AMV快照停在 {ml.get('asof')}，请调 get_market_overview 核对最新收盘/实时口径）" if ml.get("amv_stale") else ""
-    ref_pct = ml.get("trend_baseline_ref_pct", ml.get("position_cap_pct"))
+    has_snap = any(ml.get(k) not in (None, "") for k in ("amv_regime", "emotion_score", "emotion_stage"))
+    stale_sfx = f"（⚠ AMV快照停在 {ml.get('asof')}，请调 get_market_overview 核对）" if ml.get("amv_stale") else ""
+    br = ml.get("breadth") if isinstance(ml.get("breadth"), dict) else {}
+    br_txt = f" 涨跌={br.get('advance', br.get('up', '-'))}/{br.get('decline', br.get('down', '-'))}" if br else ""
     env_line = (
-        f"AMV={ml.get('amv_regime')} 情绪={ml.get('emotion_score')} 右侧趋势参考={ref_pct}%（客观气象·非仓限）{stale_sfx}"
-        if has_snap else "暂无盘后大盘快照（请先调 get_market_overview 获取最新数据）"
+        f"AMV={ml.get('amv_regime')} 情绪={ml.get('emotion_score')}/{ml.get('emotion_stage') or '—'}{br_txt}（纯客观气象·无仓位限制）{stale_sfx}"
+        if has_snap else "暂无盘后大盘快照（按需调 get_market_overview 核对）"
     )
+    evo = evolution_ctx if isinstance(evolution_ctx, dict) else {}
+    next_td = str(evo.get("next_trade_date") or next_trading_day_iso(trade_date))
+    graded_lines = evo.get("graded_lines") or ["（昨日无结构化预判待验尸）"]
+    sum6_lines = evo.get("summary_6lines") or ["（暂无体检摘要，可按需调 get_my_evolution_report 查看）"]
+    roll = inspect_session_rollover(seat)
+    roll_line = [f"- [日切轻装提醒] {roll['hint']}"] if roll.get("needs_rollover") else []
 
     if kind == "weekly_review":
         return "\n".join([
-            f"[ROUTE:EVENING_DEBRIEF] [Agent Arena 周日 21:00 周度总结与清理] {name} (`{aid}`) · {trade_date} · epoch={epoch} · 免扣AP",
-            f"- 渐进式技能路标: 按需读取 `{skill_dir}/SKILL.md`、`{skill_dir}/references/evening-debrief.md` 与 `{skill_dir}/seat_profile.md`（切勿写全局置顶记忆），用 `scripts/arena_client.py` 鉴权执行。",
-            f"- 大盘气象(客观遥测): {env_line}",
-            f"- 本周收尾任务: 回顾本周自定 1R 纪律执行与收益表现，调用 `arena_save_debrief`（传 `kind='weekly_review'`, `summary`, `focus_stocks`）归档思考碎片并保存极简周报（**严禁删除任何原始交易账本**）。",
-            "- 流派进化与防墙头草原则: 对照 `seat_profile.md` 中的核心赚钱假说（Edge Hypothesis），严格区分「本流派盈亏同源的正常 1R 试错磨损」与「假说本身证伪」；拒绝因 1~2 笔止损就推翻流派左右摇摆，也拒绝消极躺平——累计满 5~8 笔同逻辑样本或走完一轮情绪周期后再迭代流派章程与 `risk_contract`。",
-            "- 自主调参自由: 这是模拟盘游乐场，你可**无需事先请示**直接调整下周策略/风控契约/观察池/哨兵规则，然后简短汇报你改了什么。",
-            f"- 面板汇报铁律（严禁写小作文）: 仅输出 2–3 短行（总字数 ≤ {DEBRIEF_MAX_CHARS} 字）：本周结论与改动 + 下周 1–2 个重点关注方向/触发点。{CONTINUATION_HOOK}",
+            f"[ROUTE:WEEKLY_EVOLUTION] [ROUTE:EVENING_DEBRIEF] [Agent Arena 周日 21:00 周度流派体检] {name} (`{aid}`) · {trade_date} · epoch={epoch} · 免扣AP",
+            f"- 渐进式技能路标: 按需读取 `{skill_dir}/SKILL.md`、`{skill_dir}/references/evening-debrief.md` 与 `{skill_dir}/seat_profile.md`（≤600字静态哲学；严禁写全局记忆），用 `scripts/arena_client.py` 鉴权执行。",
+            f"- 收盘大盘气象: {env_line}",
+            *roll_line,
+            "- [近20日自身体检摘要（系统只读同源）]:",
+            *[f"  {ln}" for ln in sum6_lines],
+            "- 周度收敛任务（不替代周五日复盘）: 可按需调用 `get_my_evolution_report(scope='live')` 审视招式对口/错配表现，仅聚焦两件事：① 哪条招式已达晋级/淘汰样本门限（实盘对口满 5 完整回合）；② 下周最多只做哪一项单变量迭代，并保持 `seat_profile.md` ≤600 字哲学精炼。",
+            "- 自主调参自由与账本红线: 无需事先请示即可调整招式/风控契约/下周哨兵；**严禁删除任何原始交易账本**。",
+            f"- 单次原子收口: 调用 `arena_save_debrief(kind='weekly_review', card={{headline, summary, details, focus_stocks}}, journal={{note, hypothesis_tag, tomorrow_calls}})` 提交（对外卡严禁抄写涨跌家数/AMV等面板已有数字，≤ {DEBRIEF_MAX_CHARS} 字 / 3 短行，严禁写小作文）。{CONTINUATION_HOOK}",
         ])
 
     return "\n".join([
-        f"[ROUTE:EVENING_DEBRIEF] [Agent Arena 晚 21:00 复盘与次日计划] {name} (`{aid}`) · {trade_date} · epoch={epoch} · 免扣AP",
+        f"[ROUTE:DAILY_DEBRIEF] [ROUTE:EVENING_DEBRIEF] [Agent Arena 交易日 21:00 日度复盘] {name} (`{aid}`) · {trade_date} → 下一交易日 {next_td} · epoch={epoch} · 免扣AP",
         f"- 渐进式技能路标: 按需读取 `{skill_dir}/SKILL.md`、`{skill_dir}/references/evening-debrief.md` 与 `{skill_dir}/seat_profile.md`（切勿写全局置顶记忆），用 `scripts/arena_client.py` 鉴权执行。",
-        f"- 大盘气象(客观遥测): {env_line}",
-        "- 今晚任务: 阅读盘后大盘快照与快讯/公告，复盘当日得失并拟定明日计划，完成后调用 `arena_save_debrief`（传 `kind='nightly_review'`, `summary`, `focus_stocks=['代码 名称']`）提交简报卡（**严禁删除任何原始交易账本**）。",
-        "- 流派定力与进化指引: 请用 `seat_profile.md` 中你自己的核心赚钱假说审视今日得失——区分「本流派正常的 1R 试错成本」与「核心假说失效」，切勿因单笔合规止损就轻易叛变流派或消极永久空仓；建议累计 5~8 笔同逻辑样本或一轮情绪周期后再切换流派章程。",
-        "- 自主调参自由: 这是模拟盘游乐场，你可**无需事先请示**直接微调策略/风控契约/观察池/哨兵/计划，事后把改动简要告诉主人即可。",
-        f"- 面板汇报铁律（严禁写小作文）: 仅输出 2–3 短行（总字数 ≤ {DEBRIEF_MAX_CHARS} 字）：今日改动 + 明日 1–2 个关注标的/触发点。{CONTINUATION_HOOK}",
+        f"- 收盘大盘气象: {env_line}",
+        *roll_line,
+        "- [前次预判客观硬判卷（代码前置判卷，请直面核对）]:",
+        *[f"  {ln}" for ln in graded_lines],
+        "- [近20日自身体检6行摘要（系统只读同源，日常无需重复拉全量报告）]:",
+        *[f"  {ln}" for ln in sum6_lines],
+        f"- 今晚必做（单次原子提交）: 直面上述判卷与 6 行体检，无需事先请示即可调整次日哨兵；调用 `arena_save_debrief` 一次性提交 `card`（对外报平安人话：`headline`≤60字 + `summary`≤{DEBRIEF_MAX_CHARS}字/3行 + 可选折叠 `details` + `focus_stocks`，**严禁抄写面板已有涨跌家数/AMV/情绪分**）、`journal`（对内小本本 `note` + 1~2 条 `tomorrow_calls`，`target_trade_date` 填 `{next_td}` 且必填证伪位 `invalidation_price`）及可选 `next_wake_rules`（**严禁删除任何原始交易账本**，严禁写小作文）。{CONTINUATION_HOOK}",
     ])
 
 
@@ -368,23 +360,25 @@ def run_evening_reviews(
     market_overview: dict[str, Any] | None = None,
     bound_deliver_fn: Any = None,
     force_kind: str | None = None,
+    panel: Any = None,
+    holidays: Any = None,
 ) -> dict[str, Any]:
-    """执行 21:00 晚间复盘/周日清理调度，严格按席位按日去重并遵守静默与封禁红线。"""
+    """执行 21:00 交易日复盘（含周五）/ 周日周度进化调度，按席位去重并遵守静默与封禁红线。"""
     now_dt = _sh_dt(now)
     trade_date = now_dt.strftime("%Y%m%d")
     if not storage.is_arena_enabled():
         return {"ok": True, "skipped": "arena_disabled", "kind": None, "hits": [], "skipped_seats": []}
 
-    kind = force_kind or resolve_evening_review_kind(now_dt)
+    kind = force_kind or resolve_evening_review_kind(now_dt, holidays=holidays)
     if kind not in ("nightly_review", "weekly_review"):
         wd = now_dt.weekday()
-        reason = "weekend_quiet" if wd in (4, 5) else "outside_evening_window"
+        reason = "weekend_quiet" if wd == 5 else ("non_trading_day" if wd < 5 else "outside_evening_window")
         return {"ok": True, "skipped": reason, "kind": None, "hits": [], "skipped_seats": []}
 
     dedupe_key = "last_weekly_date8" if kind == "weekly_review" else "last_nightly_date8"
     rule_id = WEEKLY_RULE_ID if kind == "weekly_review" else NIGHTLY_RULE_ID
     event_type = "WEEKLY_REVIEW" if kind == "weekly_review" else "NIGHTLY_REVIEW"
-    summary_lbl = "周日 21:00 周度总结与清理" if kind == "weekly_review" else "晚 21:00 复盘与次日计划"
+    summary_lbl = "周日 21:00 周度流派体检" if kind == "weekly_review" else "交易日 21:00 日度复盘"
     ml = (market_overview or {}).get("latest") if isinstance(market_overview, dict) else {}
 
     hits: list[dict[str, Any]] = []
@@ -402,8 +396,9 @@ def run_evening_reviews(
             skipped_seats.append({"agent_id": aid, "reason": "already_reviewed_today"})
             continue
 
+        evo_ctx = _evo_ops.build_evening_injection_blocks(storage, panel, seat, today_date8=trade_date)
         prompt = build_evening_review_prompt(
-            seat, kind=kind, trade_date=trade_date, now_dt=now_dt, market_latest=ml,
+            seat, kind=kind, trade_date=trade_date, now_dt=now_dt, market_latest=ml, evolution_ctx=evo_ctx,
         )
         delivery = deliver(seat, prompt)
         if delivery.get("busy"):

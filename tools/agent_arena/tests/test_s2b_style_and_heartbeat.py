@@ -124,12 +124,12 @@ def test_open_data_access_soft_style_reference_and_flexible_wake_rules(tmp_path:
     assert ck_val["style_rules"]["max_single_position_pct"] == 35.0
 
     # 1. 全流派数据全量开放：short_term / value 都可拿长周期 200 根日线、完整 F10、逐笔、板块与快讯
-    b_st = svc.get_stock_brief(tok_st, ts_code="000001.SZ", daily_limit=200)
+    b_st = svc.get_stock_brief(tok_st, ts_code="000001.SZ", daily_limit=200, compact=False)
     assert b_st["f10"]["pe_ttm"] == 18.0
     assert len(b_st["quote"]["ticks"]) == 30
     assert mock["bars_limits_seen"][-1] == 200
 
-    b_val = svc.get_stock_brief(tok_val, ts_code="000001.SZ", daily_limit=200)
+    b_val = svc.get_stock_brief(tok_val, ts_code="000001.SZ", daily_limit=200, compact=False)
     assert b_val["f10"]["pe_ttm"] == 18.0
     assert len(b_val["quote"]["ticks"]) == 30
     assert mock["bars_limits_seen"][-1] == 200
@@ -204,23 +204,23 @@ def test_wake_loop_style_pulses_and_heartbeat_persistence(tmp_path: Path) -> Non
     for aid in ("st_cat", "val_cat"):
         storage.mutate_seat(aid, lambda s: s.update({"status": "ONLINE", "session_epoch": 1, "ap_date": "20261217", "ap_used_today": 0}))
 
-    # 14:41 时：全流派同等响应脉冲（均触发 14:41 前的 4 段脉冲：09:00 / 09:25 / 12:30 / 14:40）
+    # 14:41 时：同 Tick 合并投递，每席 1 封合并唤醒包含 4 段脉冲
     t_1441 = _dt.datetime(2026, 12, 17, 14, 41, tzinfo=TZ_SH)
     r1 = run_once(storage, panel, now=t_1441, include_fixed_pulses=True, mode="loop", interval_s=15.0)
-    st_rules = [h["rule_id"] for h in r1["hits"] if h["agent_id"] == "st_cat"]
-    val_rules = [h["rule_id"] for h in r1["hits"] if h["agent_id"] == "val_cat"]
+    st_hit = [h for h in r1["hits"] if h["agent_id"] == "st_cat"]
+    val_hit = [h for h in r1["hits"] if h["agent_id"] == "val_cat"]
     expected_pulses = {"pulse_0900", "pulse_0925", "pulse_1230", "pulse_1440"}
-    assert set(st_rules) == expected_pulses
-    assert set(val_rules) == expected_pulses
+    assert len(st_hit) == 1 and set(st_hit[0]["rule_ids"]) == expected_pulses
+    assert len(val_hit) == 1 and set(val_hit[0]["rule_ids"]) == expected_pulses
 
     hb_path = storage.base_dir / "wake_heartbeat.json"
     assert hb_path.is_file()
     hb = json.loads(hb_path.read_text(encoding="utf-8"))
     assert hb["status"] == "RUNNING"
     assert hb["cycle_count"] == 1
-    assert hb["total_hits_today"] == 8
-    assert hb["per_agent"]["st_cat"]["hits_today"] == 4
-    assert hb["per_agent"]["val_cat"]["hits_today"] == 4
+    assert hb["total_hits_today"] == 2
+    assert hb["per_agent"]["st_cat"]["hits_today"] == 1
+    assert hb["per_agent"]["val_cat"]["hits_today"] == 1
     assert "arena_tok_" not in hb_path.read_text(encoding="utf-8")
 
     # run_loop 单周期退出的同时落盘 STOPPED 状态

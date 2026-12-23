@@ -26,6 +26,7 @@ _SKINS = load_sibling_module(__file__, __package__ or "", "agent_arena", "skin_p
 _STRENGTH = load_sibling_module(__file__, __package__ or "", "agent_arena", "pet_strength_adapter")
 _INV = load_sibling_module(__file__, __package__ or "", "agent_arena", "invites")
 _CDET = load_sibling_module(__file__, __package__ or "", "agent_arena", "campaign_detail")
+_EVO = load_sibling_module(__file__, __package__ or "", "agent_arena", "evolution")
 
 
 class CreateSeatBody(BaseModel):
@@ -588,4 +589,5 @@ def register(ctx: Any, *, sim_base_dir: Optional[Path] = None) -> APIRouter:
     _SKINS.register_skin_pack_routes(router, store)
     _INV.register_invite_routes(router, store, sim_base_dir=sim_base_dir)
     _CDET.register_campaign_detail_routes(router, ctx, store, sim_base_dir=sim_base_dir)
+    _EVO.register_evolution_routes(router, ctx, store, sim_base_dir=sim_base_dir)
     return router

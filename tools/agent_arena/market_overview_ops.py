@@ -6,6 +6,7 @@ import contextlib
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 import tempfile
+import threading
 import time
 from typing import Any
 
@@ -16,6 +17,8 @@ TZ_SH = timezone(timedelta(hours=8))
 AMV_LIVE_MAX_AGE_S = 180.0
 AMV_REFRESH_COOLDOWN_S = 45.0
 AMV_REFRESH_TIMEOUT_S = 22.0
+_AMV_REFRESH_LOCK = threading.Lock()
+_AMV_REFRESH_IN_PROGRESS: set[str] = set()
 
 
 def _d8(val: Any) -> str:
@@ -65,13 +68,13 @@ def _touch_cooldown(client: Any, now_m: float) -> None:
             sp.write_text(str(time.time()), encoding="utf-8")
 
 
-def _maybe_refresh_live_amv(client: Any, amv: dict[str, Any], emo: dict[str, Any], now_dt: datetime) -> dict[str, Any]:
+def _maybe_refresh_live_amv(client: Any, amv: dict[str, Any], emo: dict[str, Any], now_dt: datetime) -> tuple[dict[str, Any], bool]:
     today_d8, hm = now_dt.strftime("%Y%m%d"), now_dt.strftime("%H:%M")
     amv_d8 = _d8(amv.get("trade_date"))
     reg_d8 = _d8((amv.get("regime") or {}).get("date"))
     emo_d8 = _d8(emo.get("asof"))
     if reg_d8 == today_d8 and hm >= "15:15":
-        return amv
+        return amv, False
     asof_dt = _parse_sh_dt(amv.get("asof"))
     asof_hms = asof_dt.strftime("%H:%M:%S") if asof_dt else ""
     in_win = now_dt.weekday() < 5 and "09:25" <= hm <= "15:15"
@@ -83,29 +86,41 @@ def _maybe_refresh_live_amv(client: Any, amv: dict[str, Any], emo: dict[str, Any
     )
     need_emo = bool(emo_d8 == today_d8 and (not amv_d8 or amv_d8 < emo_d8) and (not reg_d8 or reg_d8 < today_d8))
     if not (need_clock or need_emo):
-        return amv
-    now_m = time.monotonic()
-    if _cooldown_active(client, now_m):
-        return amv
-    _touch_cooldown(client, now_m)
-    refreshed = None
-    with contextlib.suppress(Exception):
-        refreshed = client.request_json("POST", "/api/amv_refresh", use_cache=False, allow_404=True, timeout_s=AMV_REFRESH_TIMEOUT_S)
-    if isinstance(refreshed, dict) and refreshed.get("ok") is not False:
-        fresh_amv = client._get_optional("/api/p/amv/summary", use_cache=False)
-        if isinstance(fresh_amv, dict) and not fresh_amv.get("_error"):
-            with client._cache_lock:
-                for k in [k for k in client._cache if k.startswith("live|") and "/api/p/amv/summary" in k]:
-                    client._cache.pop(k, None)
-            return fresh_amv
-    return amv
+        return amv, False
+    refresh_key = f"{id(client)}:{getattr(client, 'base_url', '')}"
+    with _AMV_REFRESH_LOCK:
+        if refresh_key in _AMV_REFRESH_IN_PROGRESS:
+            return amv, True
+        now_m = time.monotonic()
+        if _cooldown_active(client, now_m):
+            return amv, False
+        _touch_cooldown(client, now_m)
+        _AMV_REFRESH_IN_PROGRESS.add(refresh_key)
+
+    def _bg_refresh() -> None:
+        try:
+            refreshed = None
+            with contextlib.suppress(Exception):
+                refreshed = client.request_json("POST", "/api/amv_refresh", use_cache=False, allow_404=True, timeout_s=AMV_REFRESH_TIMEOUT_S)
+            if isinstance(refreshed, dict) and refreshed.get("ok") is not False:
+                with client._cache_lock:
+                    for k in [k for k in client._cache if k.startswith("live|") and "/api/p/amv/summary" in k]:
+                        client._cache.pop(k, None)
+                with contextlib.suppress(Exception):
+                    client._get_optional("/api/p/amv/summary", use_cache=False)
+        finally:
+            with _AMV_REFRESH_LOCK:
+                _AMV_REFRESH_IN_PROGRESS.discard(refresh_key)
+
+    threading.Thread(target=_bg_refresh, name="arena-amv-refresh", daemon=True).start()
+    return amv, True
 
 
 def build_market_overview(
     client: Any,
     *,
     sim_session: str | None = None,
-    compact: bool = False,
+    compact: bool = True,
     sections: list[str] | None = None,
     sim_day: str = "",
     now_dt: datetime | None = None,
@@ -134,8 +149,9 @@ def build_market_overview(
     panic = client._get_optional("/api/panic", use_cache=True, sim_session=sim_session, **day_kw) if need_panic else {}
 
     cur_now = now_dt or datetime.now(TZ_SH)
+    amv_refreshing = False
     if sim_session is None and need_amv:
-        amv = _maybe_refresh_live_amv(client, amv, emo, cur_now)
+        amv, amv_refreshing = _maybe_refresh_live_amv(client, amv, emo, cur_now)
 
     reg_obj = dict(amv.get("regime") or {})
     cap_obj = dict(amv.get("position_cap") or {})
@@ -234,21 +250,28 @@ def build_market_overview(
         "panic_state": panic.get("state") or panic.get("stage"),
         "breadth": breadth,
     }
-    if cap_note:
+    if cap_note and not compact:
         latest["position_cap_note"] = cap_note
+    if amv_refreshing:
+        latest["amv_refreshing"] = True
     if live_last_asof and live_last_asof != eff_asof:
         latest["amv_live_last_asof"] = live_last_asof
     if compact and not want:
-        return {"ok": True, "compact": True, "latest": latest}
+        res_c: dict[str, Any] = {"ok": True, "compact": True, "latest": latest}
+        if amv_refreshing:
+            res_c["amv_refreshing"] = True
+        return res_c
 
     panic_series = normalize_series_fn(panic.get("series") if isinstance(panic.get("series"), list) else [], limit=3 if compact else 15)
     reg_raw = {k: reg_obj.get(k) for k in ("state", "date", "asof", "pct", "amv", "ma10") if k in reg_obj} if compact else reg_obj
-    cap_raw = {k: cap_obj.get(k) for k in ("trade_date", "final_pct", "base_pct", "regime", "note") if k in cap_obj} if compact else cap_obj
-    if cap_note and "note" not in cap_raw:
+    cap_raw = {k: cap_obj.get(k) for k in ("trade_date", "final_pct", "base_pct", "regime") if k in cap_obj} if compact else cap_obj
+    if cap_note and not compact and "note" not in cap_raw:
         cap_raw["note"] = cap_note
     out: dict[str, Any] = {"ok": True, "latest": latest}
     if compact:
         out["compact"] = True
+    if amv_refreshing:
+        out["amv_refreshing"] = True
     if not want or "amv" in want:
         out["amv"] = {"trade_date": eff_trade_date, "asof": eff_asof, "phase": eff_phase, "amv": amv.get("amv"), "amv_pct": eff_amv_pct, "regime": reg_raw, "position_cap": cap_raw, "breadth": breadth}
     if not want or "emotion" in want:
@@ -266,7 +289,7 @@ def build_sector_leaders(
     sector_code: str | None = None,
     style_profile: str = "balanced",
     sim_session: str | None = None,
-    compact: bool = False,
+    compact: bool = True,
     normalize_series_fn: Any,
 ) -> dict[str, Any]:
     prof = get_style_profile(style_profile)
@@ -323,10 +346,12 @@ def build_sector_leaders(
             "top_mainline": top_ml, "top_by_score": top_by_score,
             "real_pct_live": live_active, "live_phase": rank.get("live_phase") or ml.get("live_phase"),
         },
-        "mainline_top": mainline_top, "rank_top": rank_slice, "intraday_pct_top": intraday_pct_top,
+        "mainline_top": mainline_top, "intraday_pct_top": intraday_pct_top,
     }
     if compact:
         out["compact"] = True
+    else:
+        out["rank_top"] = rank_slice
     if eff_top_n != req_top_n:
         out["top_n_requested"], out["top_n_effective"], out["top_n_clamped"] = req_top_n, eff_top_n, True
     if not rank_rows:

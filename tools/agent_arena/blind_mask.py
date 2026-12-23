@@ -71,14 +71,22 @@ def _deterministic_scale(seed: str) -> float:
 deterministic_scale = _deterministic_scale
 
 
-def create_blind_spec(replay_uid: str, start_date: str, *, price_scale: float | None = None) -> dict[str, Any]:
+def create_blind_spec(
+    replay_uid: str,
+    start_date: str,
+    *,
+    price_scale: float | None = None,
+    semi_blind: bool = False,
+) -> dict[str, Any]:
     _ = price_scale
     d8 = _norm_d8(start_date) or str(start_date or "").strip()
     return {
         "enabled": True,
+        "semi_blind": bool(semi_blind),
         "replay_uid": str(replay_uid),
         "start_date": d8,
         "price_scale": 1.0,
+        "code_base_price": {},
         "code_to_alias": {},
         "alias_to_code": {},
         "name_to_alias": {},
@@ -89,6 +97,39 @@ def create_blind_spec(replay_uid: str, start_date: str, *, price_scale: float | 
         "date_to_alias": {d8: "Day-001"} if d8 else {},
         "day_counter": 1,
     }
+
+
+def normalize_semi_blind_price(spec: dict[str, Any] | None, ts_code: str, val: Any, *, base_price: float | None = None) -> Any:
+    """半盲模式基准日 100.00 归一化：抹去绝对股价防背题，同时 100% 保留涨跌幅与形态结构。"""
+    if not isinstance(spec, dict) or not spec.get("semi_blind") or val is None or isinstance(val, bool) or not isinstance(val, (int, float)):
+        return val
+    code = normalize_ts_code(ts_code) or str(ts_code or "")
+    bp_map = spec.setdefault("code_base_price", {})
+    bp = bp_map.get(code)
+    if (not bp or float(bp) <= 0) and base_price and float(base_price) > 0:
+        bp = float(base_price)
+        bp_map[code] = bp
+    elif (not bp or float(bp) <= 0) and float(val) > 0:
+        bp = float(val)
+        bp_map[code] = bp
+    if not bp or float(bp) <= 0:
+        return val
+    return round(float(val) / float(bp) * 100.0, 2)
+
+
+def format_anonymous_echelon_tag(spec: dict[str, Any], sector_obj: dict[str, Any], sector_alias: str) -> str:
+    """半盲模式匿名板块身位拓扑标签（如 [主线题材SEC-A·热度#1·3连板]），保留板块拓扑且不泄真名。"""
+    rk = sector_obj.get("rank")
+    grade = str(sector_obj.get("grade") or "").strip()
+    ht = sector_obj.get("height") or sector_obj.get("max_lb") or sector_obj.get("lb_height")
+    parts = [f"主线题材{sector_alias}"]
+    if rk not in (None, ""):
+        parts.append(f"热度#{rk}")
+    elif grade:
+        parts.append(f"级别{grade}")
+    if ht not in (None, "") and int(ht) >= 2:
+        parts.append(f"{int(ht)}连板")
+    return "[" + "·".join(parts) + "]"
 
 
 def register_code(spec: dict[str, Any], raw_code: str, name: str = "") -> str:
@@ -366,7 +407,7 @@ def _mask_dict(spec: dict[str, Any], obj: dict[str, Any], *, cur_day: int | None
         if k == "years" and isinstance(v, list):
             out[k] = [f"Y{i + 1}" for i in range(len(v))]
             continue
-        if k in ("mainline_top", "rank_top", "top_sectors", "sectors"):
+        if k in ("mainline_top", "rank_top", "intraday_pct_top", "top_sectors", "sectors"):
             out[k] = _mask_any(spec, v, cur_day=cur_day, is_sector_ctx=True)
             continue
         if k in ("leaders", "core_mids"):
@@ -415,6 +456,14 @@ def _mask_dict(spec: dict[str, Any], obj: dict[str, Any], *, cur_day: int | None
             out[k] = v if k in _SAFE_PASSTHROUGH_KEYS else _scrub_text(spec, v)
             continue
         out[k] = _mask_any(spec, v, cur_day=cur_day, is_sector_ctx=is_sector_ctx)
+    if is_sector_item and spec.get("semi_blind") and code_alias:
+        out["echelon_tag"] = format_anonymous_echelon_tag(spec, obj, code_alias)
+    if spec.get("semi_blind") and raw_code and not is_sector_item and normalize_ts_code(str(raw_code)):
+        real_c = normalize_ts_code(str(raw_code))
+        bp_seed = obj.get("prev_close") or obj.get("open") or obj.get("close") or obj.get("last")
+        for pk in ("open", "high", "low", "close", "last", "prev_close", "limit_up", "limit_down"):
+            if pk in out and isinstance(out[pk], (int, float)) and not isinstance(out[pk], bool):
+                out[pk] = normalize_semi_blind_price(spec, real_c, out[pk], base_price=float(bp_seed) if bp_seed else None)
     return out
 
 
@@ -423,6 +472,8 @@ def _mask_any(spec: dict[str, Any], obj: Any, *, cur_day: int | None = None, is_
         return _mask_dict(spec, obj, cur_day=cur_day, is_sector_ctx=is_sector_ctx)
     if isinstance(obj, list):
         return [_mask_any(spec, x, cur_day=cur_day, is_sector_ctx=is_sector_ctx) for x in obj]
+    if isinstance(obj, str):
+        return _scrub_text(spec, obj)
     return obj
 
 

@@ -417,12 +417,12 @@ def test_compact_token_budget_sector_stale_flag_default_open_names_and_manual_pa
     svc.arena_checkin(tok, skip_tutorial=True)
 
     # 1) compact=True 显著降低 get_market_overview 与 get_stock_brief 返回体积
-    ov_full = svc.get_market_overview(tok)
+    ov_full = svc.get_market_overview(tok, compact=False)
     ov_comp = svc.get_market_overview(tok, compact=True)
     assert estimate_tokens(ov_comp) < estimate_tokens(ov_full) * 0.45
     assert "panic" not in ov_comp and ov_comp["latest"]["amv_regime"] == "空"
 
-    sb_full = svc.get_stock_brief(tok, ts_code="600256.SH", daily_limit=60)
+    sb_full = svc.get_stock_brief(tok, ts_code="600256.SH", daily_limit=60, compact=False, include_news=True)
     sb_comp = svc.get_stock_brief(tok, ts_code="600256.SH", compact=True)
     sb_sec = svc.get_stock_brief(tok, ts_code="600256.SH", sections=["quote"])
     assert estimate_tokens(sb_comp) < estimate_tokens(sb_full) * 0.45

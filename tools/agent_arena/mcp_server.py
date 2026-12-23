@@ -18,6 +18,7 @@ if TYPE_CHECKING:
 from tools.agent_arena.auth import ArenaAuthError, ArenaError, ArenaValidationError, AuthManager
 from tools.agent_arena.hana_wake import auto_bind_calling_session
 from tools.agent_arena.invites_gateway import mark_invite_bootstrapped
+from tools.agent_arena.mcp_evolution_tools import EVOLUTION_TOOL_NAMES, register_evolution_tools
 from tools.agent_arena.mcp_replay_tools import REPLAY_TOOL_NAMES, register_replay_tools
 from tools.agent_arena.panel_client import DEFAULT_PANEL_URL, PanelClient
 from tools.agent_arena.sdk_templates import build_bootstrap_bundle
@@ -58,7 +59,7 @@ S3_TOOL_NAMES: tuple[str, ...] = (
     "arena_save_debrief",
     "cancel_order",
 )
-ALL_TOOL_NAMES: tuple[str, ...] = V1_TOOL_NAMES + S3_TOOL_NAMES + REPLAY_TOOL_NAMES
+ALL_TOOL_NAMES: tuple[str, ...] = V1_TOOL_NAMES + S3_TOOL_NAMES + REPLAY_TOOL_NAMES + EVOLUTION_TOOL_NAMES
 _INTERNAL_OP_ARGS: frozenset[str] = frozenset({"self", "storage", "auth", "panel", "tracer", "seat", "token"})
 
 
@@ -252,36 +253,34 @@ def build_mcp_server(service: ArenaService, *, default_token: str | None = None)
 
     @mcp.tool()
     def arena_save_debrief(
-        summary: str, kind: str = "nightly_review", focus_stocks: list[Any] | None = None,
-        trade_date: str = "", session_epoch: int | None = None, session_id: str = "",
-        archive_scans: bool | None = None, keep_recent_scans: int = 20, token: str | None = None,
+        summary: str = "", kind: str = "nightly_review", focus_stocks: list[Any] | None = None,
+        card: dict[str, Any] | None = None, journal: dict[str, Any] | None = None,
+        next_wake_rules: list[dict[str, Any]] | None = None, clear_wake_rules: bool = False,
+        headline: str = "", details: str = "", trade_date: str = "", session_epoch: int | None = None,
+        session_id: str = "", archive_scans: bool | None = None, keep_recent_scans: int = 20, token: str | None = None,
     ) -> dict[str, Any]:
-        """保存 21:00 晚间/周度极简简报卡（≤3 短行、≤220 字、最多 2 个关注标的，focus_stocks 传字符串数组）并可选归档思考碎片。"""
-        return _run(
-            "arena_save_debrief", token, summary=summary, kind=kind, focus_stocks=focus_stocks,
-            trade_date=trade_date, session_epoch=session_epoch, session_id=session_id,
-            archive_scans=archive_scans, keep_recent_scans=keep_recent_scans,
-        )
+        """晚间/周度唯一必选原子写接口：一次提交对外 card（headline/summary/details/focus_stocks）、对内小本本 journal（note/tomorrow_calls）与可选 next_wake_rules。"""
+        return _run("arena_save_debrief", token, summary=summary, headline=headline, details=details, kind=kind, focus_stocks=focus_stocks, card=card, journal=journal, next_wake_rules=next_wake_rules, clear_wake_rules=clear_wake_rules, trade_date=trade_date, session_epoch=session_epoch, session_id=session_id, archive_scans=archive_scans, keep_recent_scans=keep_recent_scans)
 
     # ---------------- B. 只读情报侦查 ----------------
 
     @mcp.tool()
-    def get_market_overview(compact: bool = False, sections: list[str] | None = None, replay_uid: str | None = None, thought: str = "", token: str | None = None) -> dict[str, Any]:
-        """大盘全景：AMV 体制、仓位上限、情绪温度计与恐慌广度（compact=True 或 sections=['latest','amv','breadth','emotion','panic']；战役防剧透）。"""
+    def get_market_overview(compact: bool = True, sections: list[str] | None = None, replay_uid: str | None = None, thought: str = "", token: str | None = None) -> dict[str, Any]:
+        """大盘全景：AMV 体制、仓位上限、情绪温度计与恐慌广度（默认 compact=True；完整版传 compact=False 或指定 sections）。"""
         return _run("get_market_overview", token, compact=compact, sections=sections, replay_uid=replay_uid, thought=thought)
 
     @mcp.tool()
-    def get_sector_leaders(level: str = "L2", top_n: int = 8, sector_code: str | None = None, compact: bool = False, replay_uid: str | None = None, thought: str = "", token: str | None = None) -> dict[str, Any]:
-        """主线板块强度、盘中实时板块涨幅榜与核心领涨/梯队标的（支持 compact=True 省流、top_n 上限 50 显式标记；战役中自动防剧透）。"""
+    def get_sector_leaders(level: str = "L2", top_n: int = 8, sector_code: str | None = None, compact: bool = True, replay_uid: str | None = None, thought: str = "", token: str | None = None) -> dict[str, Any]:
+        """主线板块强度、盘中实时板块涨幅榜与核心领涨/梯队标的（默认 compact=True 省略重叠 rank_top；top_n 上限 50）。"""
         return _run("get_sector_leaders", token, level=level, top_n=top_n, sector_code=sector_code, compact=compact, replay_uid=replay_uid, thought=thought)
 
     @mcp.tool()
-    def get_stock_brief(ts_code: str, daily_limit: int = 60, include_news: bool = True, compact: bool = False, sections: list[str] | None = None, replay_uid: str | None = None, thought: str = "", token: str | None = None) -> dict[str, Any]:
-        """单只标的量价日线、五档盘口、F10、筹码与快讯（支持 compact=True 或 sections=['quote','bars'] 裁剪省 Token）。"""
+    def get_stock_brief(ts_code: str, daily_limit: int = 15, include_news: bool = False, compact: bool = True, sections: list[str] | None = None, replay_uid: str | None = None, thought: str = "", token: str | None = None) -> dict[str, Any]:
+        """单只标的量价日线、五档盘口、F10、筹码与快讯（默认 compact=True CSV 日线、daily_limit=15、include_news=False）。"""
         return _run("get_stock_brief", token, ts_code=ts_code, daily_limit=daily_limit, include_news=include_news, compact=compact, sections=sections, replay_uid=replay_uid, thought=thought)
 
     @mcp.tool()
-    def compare_stocks(ts_codes: list[str], compact: bool = False, sections: list[str] | None = None, replay_uid: str | None = None, thought: str = "", token: str | None = None) -> dict[str, Any]:
+    def compare_stocks(ts_codes: list[str], compact: bool = True, sections: list[str] | None = None, replay_uid: str | None = None, thought: str = "", token: str | None = None) -> dict[str, Any]:
         """2~8 只候选股横向 PK（供选股对比与淘汰备选；盲测支持 STK-*，支持 compact/sections，可传 thought）。"""
         return _run("compare_stocks", token, ts_codes=ts_codes, compact=compact, sections=sections, replay_uid=replay_uid, thought=thought)
 
@@ -316,37 +315,16 @@ def build_mcp_server(service: ArenaService, *, default_token: str | None = None)
     @mcp.tool()
     def place_order(
         session_epoch: int,
-        ts_code: str,
-        side: str,
-        thesis: str,
-        stop_loss_1r: float,
-        horizon: str,
-        qty: int | None = None,
-        position_pct: float | None = None,
-        order_type: str = "limit",
-        price: float | None = None,
-        rejected_candidates: list[dict[str, Any]] | None = None,
-        max_slippage_pct: float | None = None,
-        allow_stale_limit: bool = False,
-        force_override: bool = False,
-        override_reason: str = "",
-        replay_uid: str | None = None,
-        thought: str = "",
-        client_role: str = "main",
-        client_order_id: str = "",
-        evidence_source: str = "",
-        token: str | None = None,
+        ts_code: str, side: str, thesis: str, stop_loss_1r: float, horizon: str,
+        hypothesis_tag: str = "", qty: int | None = None, position_pct: float | None = None,
+        order_type: str = "limit", price: float | None = None,
+        rejected_candidates: list[dict[str, Any]] | None = None, max_slippage_pct: float | None = None,
+        allow_stale_limit: bool = False, force_override: bool = False, override_reason: str = "",
+        replay_uid: str | None = None, thought: str = "", client_role: str = "main",
+        client_order_id: str = "", evidence_source: str = "", token: str | None = None,
     ) -> dict[str, Any]:
-        """白盒下单到专属模拟宇宙（必填 thesis/stop_loss_1r/horizon；rejected_candidates 选填；伴生 Python 脚本请传 client_role='script' 与 client_order_id 享免踢与 5 分钟防重单）。"""
-        return _run(
-            "place_order", token, session_epoch=session_epoch, ts_code=ts_code, side=side,
-            thesis=thesis, stop_loss_1r=stop_loss_1r, horizon=horizon, qty=qty,
-            position_pct=position_pct, order_type=order_type, price=price,
-            rejected_candidates=rejected_candidates, max_slippage_pct=max_slippage_pct,
-            allow_stale_limit=allow_stale_limit, force_override=force_override,
-            override_reason=override_reason, replay_uid=replay_uid, thought=thought,
-            client_role=client_role, client_order_id=client_order_id, evidence_source=evidence_source,
-        )
+        """白盒下单到专属模拟宇宙（必填 thesis/stop_loss_1r/horizon，建议传 hypothesis_tag 招式ID；伴生脚本传 client_role='script' 与 client_order_id）。"""
+        return _run("place_order", token, session_epoch=session_epoch, ts_code=ts_code, side=side, thesis=thesis, stop_loss_1r=stop_loss_1r, horizon=horizon, hypothesis_tag=hypothesis_tag, qty=qty, position_pct=position_pct, order_type=order_type, price=price, rejected_candidates=rejected_candidates, max_slippage_pct=max_slippage_pct, allow_stale_limit=allow_stale_limit, force_override=force_override, override_reason=override_reason, replay_uid=replay_uid, thought=thought, client_role=client_role, client_order_id=client_order_id, evidence_source=evidence_source)
 
     @mcp.tool()
     def cancel_order(
@@ -358,22 +336,12 @@ def build_mcp_server(service: ArenaService, *, default_token: str | None = None)
 
     @mcp.tool()
     def record_pass(
-        session_epoch: int,
-        reason: str,
-        ts_code: str = "",
-        rejected_candidates: list[dict[str, Any]] | None = None,
-        mood_tag: str = "冷静",
-        replay_uid: str | None = None,
-        thought: str = "",
-        client_role: str = "main",
-        token: str | None = None,
+        session_epoch: int, reason: str, ts_code: str = "", hypothesis_tag: str = "", pass_kind: str = "",
+        rejected_candidates: list[dict[str, Any]] | None = None, mood_tag: str = "冷静",
+        replay_uid: str | None = None, thought: str = "", client_role: str = "main", token: str | None = None,
     ) -> dict[str, Any]:
-        """放弃出手并提交白盒理由与可选淘汰标的，记录守纪 PASS。"""
-        return _run(
-            "record_pass", token, session_epoch=session_epoch, reason=reason,
-            ts_code=ts_code, rejected_candidates=rejected_candidates, mood_tag=mood_tag,
-            replay_uid=replay_uid, thought=thought, client_role=client_role,
-        )
+        """放弃出手并提交白盒理由、招式标签与可选淘汰标的，记录守纪 PASS。"""
+        return _run("record_pass", token, session_epoch=session_epoch, reason=reason, ts_code=ts_code, hypothesis_tag=hypothesis_tag, pass_kind=pass_kind, rejected_candidates=rejected_candidates, mood_tag=mood_tag, replay_uid=replay_uid, thought=thought, client_role=client_role)
 
     @mcp.tool()
     def manage_cond_order(
@@ -487,8 +455,9 @@ def build_mcp_server(service: ArenaService, *, default_token: str | None = None)
         """破壁揭晓本人双盲道场局，获取评分与复盘报告。"""
         return _run("dojo_reveal", token, session_epoch=session_epoch, dojo_uid=dojo_uid, allocations=allocations)
 
-    # ---------------- E. 全景时光机战役（7 工具） ----------------
+    # ---------------- E. 全景时光机战役（7 工具）与自主进化工具 ----------------
     register_replay_tools(mcp, _run)
+    register_evolution_tools(mcp, _run)
 
     # ---------------- 本机 JSON-HTTP 网关端点（纯 Skill 直连 + 一键装机） ----------------
     h_fn, b_fn, c_fn = _make_http_handlers(service)
