@@ -3,10 +3,9 @@ import { esc, num, pct, code6 } from './format.js';
 import { lsGetJson, lsSetJson } from './dom.js';
 import { fmtYi, signCls, buildLinePath } from './dragon_penetration_matrix.js';
 
-export const INTRA_SETTINGS_KEY = 'v2.dp.intraSettings', SURGE_THRESH_OPTIONS = [1.8, 2.0, 2.5, 3.0];
-export const DEFAULT_INTRA_SETTINGS = Object.freeze({ granularity: '5m', showPremium: true, showBaseline: true, showCumRatio: true, showBanner: true, surgeThresh: 2.0 });
-const MATRIX_GEO = { W: 420, H: 156, PAD_L: 40, PAD_R: 42, PAD_T: 10, PAD_B: 20 };
-const SINGLE_GEO = { W: 860, H: 250, PAD_L: 50, PAD_R: 54, PAD_T: 16, PAD_B: 26 };
+export const LEGACY_INTRA_SETTINGS_KEY = 'v2.dp.intraSettings', INTRA_SETTINGS_KEY = 'v2.dp.intraSettings.v2', INTRA_BANNER_NOTE = '仅示波动放量，非见底信号，待盘后官档确认', SURGE_THRESH_OPTIONS = [1.8, 2.0, 2.5, 3.0];
+export const DEFAULT_INTRA_SETTINGS = Object.freeze({ granularity: '5m', showPremium: true, showBaseline: true, showCumRatio: true, showBanner: true, surgeThresh: 3.0 });
+const MATRIX_GEO = { W: 420, H: 156, PAD_L: 40, PAD_R: 42, PAD_T: 10, PAD_B: 20 }, SINGLE_GEO = { W: 860, H: 250, PAD_L: 50, PAD_R: 54, PAD_T: 16, PAD_B: 26 };
 
 function sanitizeSettings(raw) {
   const src = raw && typeof raw === 'object' ? raw : {}, th = Number(src.surgeThresh);
@@ -27,22 +26,23 @@ export function buildFullSessionSlots(granularity = '5m') {
   for (let i = 0; i < mins.length; i += 5) slots5.push(mins[Math.min(i + 4, mins.length - 1)]);
   return { slots: slots5, middayIdx: 23, step: 5 };
 }
-function classifySlotTag(t, idxPct, prevIdxPct) {
-  if (t >= '14:30') return '尾盘抢筹';
+export function classifySlotTag(t, idxPct, prevIdxPct) {
+  if (t >= '14:30') return '尾盘放量';
   const drop = (idxPct !== null && prevIdxPct !== null) ? (idxPct - prevIdxPct) : 0;
-  if ((idxPct !== null && idxPct <= -0.3) || drop <= -0.25) return '急跌护盘';
-  return ((idxPct !== null && idxPct >= 0.4) || drop >= 0.25) ? '放量拉升' : '突击放量';
+  return ((idxPct !== null && idxPct <= -0.3) || drop <= -0.25) ? '弱势放量' : (((idxPct !== null && idxPct >= 0.4) || drop >= 0.25) ? '强势放量' : '脉冲放量');
 }
-export function aggregateIntradayBars(times, rawBars, granularity = '5m', surgeThresh = 2.0, idxId = '') {
+// 横幅门槛（页内横幅与全站横幅共用）：同槽 ≥3 指齐放量，且各触发指 prem_bp > 0
+export function isBannerWaveOK(slotEvents) { const list = Array.isArray(slotEvents) ? slotEvents : []; return list.length >= 3 && list.every((ev) => { const p = num(ev?.prem_bp); return p !== null && p > 0; }); }
+export function aggregateIntradayBars(times, rawBars, granularity = '5m', surgeThresh = 3.0, idxId = '') {
   const { slots, middayIdx, step } = buildFullSessionSlots(granularity), tArr = Array.isArray(times) ? times : [], bArr = Array.isArray(rawBars) ? rawBars : [], nRaw = Math.min(tArr.length, bArr.length);
-  const minAmt = idxId === 'all_a' ? (granularity === '1m' ? 1.5 : 4.0) : (granularity === '1m' ? 0.25 : 0.8);
+  const minAmt = idxId === 'all_a' ? (granularity === '1m' ? 1.5 : 7.5) : (granularity === '1m' ? 0.25 : 1.5);
   const buckets = new Array(slots.length).fill(null);
   let lastValidSlot = -1, prevIdxPct = null;
   const makeBucket = (si, a, base, iVal, eVal, pVal) => {
     const ratio = base > 1e-6 ? (a / base) : 0, isSurge = a >= minAmt && ratio >= surgeThresh, tag = isSurge ? classifySlotTag(slots[si], iVal, prevIdxPct) : '';
     if (iVal !== null) prevIdxPct = iVal;
     if (si > lastValidSlot) lastValidSlot = si;
-    return { slotIdx: si, t: slots[si], a, b: base, ratio, i: iVal, e: eVal, p: pVal, isSurge, isProtect: isSurge && (tag === '急跌护盘' || tag === '尾盘抢筹'), tag };
+    return { slotIdx: si, t: slots[si], a, b: base, ratio, i: iVal, e: eVal, p: pVal, isSurge, isProtect: isSurge && (tag === '弱势放量' || tag === '尾盘放量'), tag };
   };
   if (step === 1) {
     const mapIdx = new Map(slots.map((s, idx) => [s, idx]));
@@ -63,12 +63,12 @@ export function aggregateIntradayBars(times, rawBars, granularity = '5m', surgeT
   return { slots, middayIdx, buckets, lastValidSlot };
 }
 export function buildIntradayTimeline(indices, order, times, settings) {
-  const gran = settings.granularity || '5m', thresh = Number(settings.surgeThresh) || 2.0, events = [];
+  const gran = settings.granularity || '5m', thresh = Number(settings.surgeThresh) || 3.0, events = [];
   (order || []).forEach((id) => {
     const idxObj = id !== 'all_a' ? indices?.[id] : null;
     if (!Array.isArray(idxObj?.bars)) return;
     const agg = aggregateIntradayBars(times, idxObj.bars, gran, thresh, id), leadCode = Array.isArray(idxObj.etfs) && idxObj.etfs[0] ? idxObj.etfs[0].code : '';
-    agg.buckets.forEach((bk) => { if (bk?.isSurge) events.push({ t: bk.t, slotIdx: bk.slotIdx, index_id: id, short_name: idxObj.short_name || idxObj.name || id, amt_yi: Number(bk.a.toFixed(2)), base_yi: Number(bk.b.toFixed(2)), ratio: Number(bk.ratio.toFixed(2)), idx_pct: bk.i, prem_bp: bk.p, tag: bk.tag || '突击放量', isProtect: bk.isProtect, lead_code: leadCode }); });
+    agg.buckets.forEach((bk) => { if (bk?.isSurge) events.push({ t: bk.t, slotIdx: bk.slotIdx, index_id: id, short_name: idxObj.short_name || idxObj.name || id, amt_yi: Number(bk.a.toFixed(2)), base_yi: Number(bk.b.toFixed(2)), ratio: Number(bk.ratio.toFixed(2)), idx_pct: bk.i, prem_bp: bk.p, tag: bk.tag || '脉冲放量', isProtect: bk.isProtect, lead_code: leadCode }); });
   });
   return events.sort((a, b) => (a.t !== b.t ? b.t.localeCompare(a.t) : (a.ratio !== b.ratio ? b.ratio - a.ratio : b.amt_yi - a.amt_yi))).slice(0, 12);
 }
@@ -78,7 +78,7 @@ function symmetricExtent(vals, minHalf = 0.4, pad = 1.15) {
 }
 export function buildIntradayChart({ idxId, idxObj, times, settings, compact = true }) {
   const { W, H, PAD_L, PAD_R, PAD_T, PAD_B } = compact ? MATRIX_GEO : SINGLE_GEO, plotW = W - PAD_L - PAD_R, plotH = H - PAD_T - PAD_B, barZoneH = plotH * 0.44, barBaseY = PAD_T + plotH;
-  const gran = settings.granularity || '5m', thresh = Number(settings.surgeThresh) || 2.0, { slots, middayIdx, buckets } = aggregateIntradayBars(times, idxObj?.bars, gran, thresh, idxId);
+  const gran = settings.granularity || '5m', thresh = Number(settings.surgeThresh) || 3.0, { slots, middayIdx, buckets } = aggregateIntradayBars(times, idxObj?.bars, gran, thresh, idxId);
   const nSlots = slots.length, xAt = (i) => PAD_L + (nSlots <= 1 ? 0 : ((i + 0.5) / nSlots) * plotW), barW = Math.max(1.2, (plotW / Math.max(nSlots, 1)) * (gran === '1m' ? 0.72 : 0.68));
   const idxExt = symmetricExtent(buckets.map((bk) => bk?.i ?? null), 0.45, 1.15), premExt = symmetricExtent(buckets.map((bk) => bk?.p ?? null), 12.0, 1.18), amtVals = [];
   buckets.forEach((bk) => { if (!bk) return; amtVals.push(bk.a); if (settings.showBaseline && bk.b > 0) amtVals.push(bk.b); });
@@ -112,7 +112,7 @@ export function formatIntradayReadout(idxObj, bucket, settings) {
   const showRatio = !settings || settings.showCumRatio !== false;
   const tag = (t) => `<span class="dp-mr-tag">${t}</span>`;
   if (bucket) {
-    const surgeTag = bucket.isSurge ? `<span class="dp-intra-pill${bucket.isProtect ? ' is-protect' : ''}">${esc(bucket.tag || '突击')}</span>` : '';
+    const surgeTag = bucket.isSurge ? `<span class="dp-intra-pill${bucket.isProtect ? ' is-protect' : ''}">${esc(bucket.tag || '脉冲')}</span>` : '';
     return `<span class="dp-mr-left"><span class="dp-mr-pen" title="该时段跟踪ETF成交额">${tag('额')}${esc(fmtYi(bucket.a, 2))}</span>${showRatio ? `<span class="dp-mr-chg ${bucket.isSurge ? 'dp-up' : 'dp-dim'}" title="相对基线放量倍数">${tag('比')}${esc(fmtRatio(bucket.ratio))}</span>` : ''}</span><span class="dp-mr-right"><span class="dp-mr-chg ${signCls(bucket.i)}" title="指数分时涨跌幅">${tag('指')}${esc(pct(bucket.i, 2))}</span>${settings?.showPremium ? `<span class="dp-mr-idx ${signCls(bucket.p)}" title="ETF相对指数溢价差(bp)">${tag('溢')}${esc(fmtBp(bucket.p))}</span>` : ''}${surgeTag}</span>`;
   }
   const sm = idxObj?.summary || {}, ratioCls = (num(sm.cum_ratio) ?? -1) >= 1.5 ? 'dp-up' : 'dp-dim';
@@ -120,18 +120,18 @@ export function formatIntradayReadout(idxObj, bucket, settings) {
 }
 export function renderIntradayAlertBanner(timeline, meta, settings, dismissedKey = '') {
   if (!settings || settings.showBanner === false || !Array.isArray(timeline) || !timeline.length) return '';
-  const latestT = timeline[0].t, wave = timeline.filter((ev) => ev.t === latestT).slice(0, 3), waveKey = `${meta?.date || ''}|${latestT}|${wave.map((e) => e.index_id).join(',')}`;
-  if (!wave.length || (dismissedKey && dismissedKey === waveKey)) return '';
-  const isProtect = wave.some((e) => e.isProtect), lead = wave[0], badgeText = wave.length >= 2 ? `${wave.length}指共振` : (lead.tag || '突击放量');
+  const latestT = timeline[0].t, slotEvents = timeline.filter((ev) => ev.t === latestT), wave = slotEvents.slice(0, 3), waveKey = `${meta?.date || ''}|${latestT}|${wave.map((e) => e.index_id).join(',')}`;
+  if (!wave.length || !isBannerWaveOK(slotEvents) || (dismissedKey && dismissedKey === waveKey)) return '';
+  const isProtect = wave.some((e) => e.isProtect), lead = wave[0], badgeText = slotEvents.length >= 2 ? `${slotEvents.length}指齐放量` : (lead.tag || '脉冲放量');
   const summaryParts = wave.map((ev) => `<span class="dp-intra-banner-chip"><b>${esc(ev.short_name)}</b> ${esc(fmtRatio(ev.ratio))}(${esc(fmtYi(ev.amt_yi, 1))}) <span class="${signCls(ev.idx_pct)}">${esc(pct(ev.idx_pct, 2))}</span></span>`).join('<span class="dp-dim">·</span>');
-  return `<div class="dp-intra-banner${isProtect ? ' is-protect' : ''}" data-dp-intra-banner="1" role="status"><div class="dp-intra-banner-main"><span class="dp-intra-banner-icon">⚡</span><span class="dp-intra-pill${isProtect ? ' is-protect' : ''}">${esc(badgeText)}</span><span class="dp-mcard-dt">${esc(latestT)}</span><span class="dp-intra-banner-items">${summaryParts}</span></div><div class="dp-intra-banner-acts"><button type="button" class="dp-btn dp-btn-outline dp-btn-xs" data-dp-banner-jump="${esc(String(lead.slotIdx ?? 0))}" data-dp-banner-idx="${esc(lead.index_id)}">定位该时刻</button><button type="button" class="dp-btn dp-btn-outline dp-btn-xs" data-dp-banner-dismiss="${esc(waveKey)}" title="暂隐本波异动提醒（出现新异动将重新提醒）">×</button></div></div>`;
+  return `<div class="dp-intra-banner${isProtect ? ' is-protect' : ''}" data-dp-intra-banner="1" role="status" title="${esc(INTRA_BANNER_NOTE)}"><div class="dp-intra-banner-main"><span class="dp-intra-banner-icon">⚡</span><span class="dp-intra-pill${isProtect ? ' is-protect' : ''}">${esc(badgeText)}</span><span class="dp-mcard-dt">${esc(latestT)}</span><span class="dp-intra-banner-items">${summaryParts}</span></div><div class="dp-intra-banner-acts"><button type="button" class="dp-btn dp-btn-outline dp-btn-xs" data-dp-banner-jump="${esc(String(lead.slotIdx ?? 0))}" data-dp-banner-idx="${esc(lead.index_id)}">定位该时刻</button><button type="button" class="dp-btn dp-btn-outline dp-btn-xs" data-dp-banner-dismiss="${esc(waveKey)}" title="暂隐本波异动提醒（出现新异动将重新提醒）">×</button></div></div>`;
 }
 export function renderIntradayMatrixOverview(quadrants, timeline, meta, settings) {
-  const quads = Array.isArray(quadrants) ? quadrants : [], events = Array.isArray(timeline) ? timeline : [], gran = settings?.granularity || '5m', thresh = settings?.surgeThresh || 2.0;
+  const quads = Array.isArray(quadrants) ? quadrants : [], events = Array.isArray(timeline) ? timeline : [], gran = settings?.granularity || '5m', thresh = settings?.surgeThresh || 3.0;
   const quadHtml = quads.length ? `<div class="dp-ov-quad-mini">${quads.map((q) => `<div class="dp-ov-quad-cell"><span class="dp-ov-q-left"><span>${esc(q.name)}</span> <b>${esc(q.share_pct != null ? `${q.share_pct.toFixed(0)}%` : '—')}</b></span><span class="dp-ov-q-right"><span class="dp-dim">${esc(fmtYi(q.amt_yi, 0))}·${esc(num(q.cum_ratio) !== null ? `${q.cum_ratio.toFixed(1)}x` : '—')}</span> <span class="${signCls(q.idx_pct)}">${esc(pct(q.idx_pct, 1))}</span></span></div>`).join('')}</div>` : '<div class="dp-dim">暂无四象限分时汇总</div>';
-  const tlHtml = events.length ? `<div class="dp-intra-tl">${events.slice(0, 4).map((ev) => `<div class="dp-surge-item${ev.isProtect ? ' is-high' : ''}" data-dp-select-idx="${esc(ev.index_id)}" data-dp-intra-ev="1" title="点击切换底部 ETF 成交明细"><span class="dp-surge-main"><span class="dp-mcard-dt">${esc(ev.t)}</span><span class="dp-surge-badge${ev.isProtect ? ' is-high' : ''}">${esc(ev.tag)}</span><span class="dp-intra-ev-name">${esc(ev.short_name)}</span><span class="dp-surge-tag">${esc(fmtYi(ev.amt_yi, 1))} (${esc(fmtRatio(ev.ratio))})</span></span><span class="dp-surge-meta"><span class="${signCls(ev.idx_pct)}">${esc(pct(ev.idx_pct, 2))}</span><span class="dp-dim">${esc(fmtBp(ev.prem_bp))}</span></span></div>`).join('')}</div>` : `<div class="dp-dim">当前 ${esc(gran)} / ≥${esc(String(thresh))}x 暂无显著突击放量脉冲</div>`;
+  const tlHtml = events.length ? `<div class="dp-intra-tl">${events.slice(0, 4).map((ev) => `<div class="dp-surge-item${ev.isProtect ? ' is-high' : ''}" data-dp-select-idx="${esc(ev.index_id)}" data-dp-intra-ev="1" title="点击切换底部 ETF 成交明细"><span class="dp-surge-main"><span class="dp-mcard-dt">${esc(ev.t)}</span><span class="dp-surge-badge${ev.isProtect ? ' is-high' : ''}">${esc(ev.tag)}</span><span class="dp-intra-ev-name">${esc(ev.short_name)}</span><span class="dp-surge-tag">${esc(fmtYi(ev.amt_yi, 1))} (${esc(fmtRatio(ev.ratio))})</span></span><span class="dp-surge-meta"><span class="${signCls(ev.idx_pct)}">${esc(pct(ev.idx_pct, 2))}</span><span class="dp-dim">${esc(fmtBp(ev.prem_bp))}</span></span></div>`).join('')}</div>` : `<div class="dp-dim">当前 ${esc(gran)} / ≥${esc(String(thresh))}x 暂无显著脉冲放量</div>`;
   const baseLbl = meta?.baseline_source === '5d_same_min' ? '5日同分基线' : '20日U型基线';
-  return `<div class="dp-mcard-overview" data-dp-overview="1" data-dp-intra-overview="1"><div class="dp-ov-top"><div class="dp-ov-block"><div class="dp-ov-hd"><span>盘中宽基资金四象限</span><span class="dp-dim">核心19只ETF实时成交</span></div>${quadHtml}</div><div class="dp-ov-block dp-ov-sentinel"><div class="dp-ov-hd"><span>突击放量时间轴</span><span class="dp-dim">${esc(gran)} · ≥${esc(String(thresh))}x · ${esc(baseLbl)}</span></div>${tlHtml}</div></div><div class="dp-ov-tips"><span><span class="dp-kbd">悬停</span>7图同步分钟十字线</span><span><span class="dp-kbd">右键指数</span>打开K线/自选菜单</span><span><span class="dp-kbd">柱红/橙</span>超阈值突击放量</span><span><span class="dp-kbd">蓝线</span>ETF−指数溢价(bp)</span></div></div>`;
+  return `<div class="dp-mcard-overview" data-dp-overview="1" data-dp-intra-overview="1"><div class="dp-ov-top"><div class="dp-ov-block"><div class="dp-ov-hd"><span>盘中宽基资金四象限</span><span class="dp-dim">核心19只ETF实时成交</span></div>${quadHtml}</div><div class="dp-ov-block dp-ov-sentinel"><div class="dp-ov-hd"><span>脉冲放量时间轴</span><span class="dp-dim">${esc(gran)} · ≥${esc(String(thresh))}x · ${esc(baseLbl)}</span></div>${tlHtml}</div></div><div class="dp-ov-tips"><span><span class="dp-kbd">悬停</span>7图同步分钟十字线</span><span><span class="dp-kbd">右键指数</span>打开K线/自选菜单</span><span><span class="dp-kbd">柱红/橙</span>超阈值脉冲放量</span><span><span class="dp-kbd">蓝线</span>ETF−指数溢价(bp)</span><span class="dp-dim">${esc(INTRA_BANNER_NOTE)}</span></div></div>`;
 }
 export function renderIntradayEtfTable(idxObj, meta) {
   const etfs = Array.isArray(idxObj?.etfs) ? idxObj.etfs : [], title = idxObj?.name || idxObj?.short_name || '全A';

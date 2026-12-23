@@ -229,14 +229,14 @@ function makeIntradayPayload() {
   defs.forEach(([id, name, short_name, index_code, style, etf_count, code, etfName]) => {
     const isAll = id === 'all_a';
     const bars = times.map((t, k) => {
-      // 在 09:41–09:45 制造 2.4x 放量（5m 柱达 2.4x），在 09:50 制造 3.5x 强突击
+      // 在 09:41–09:45 制造 2.4x 放量（5m 柱 2.4x，不达新默认 3.0x），在 09:46–09:50 制造 3.6x 强放量（5m 柱达 3.6x、命中 ≥3指+正溢价横幅门槛）
       const base = isAll ? 2.0 : 0.4;
       let mult = 1.0;
       if (k >= 10 && k <= 14) mult = 2.4;
-      if (k === 19) mult = 3.6;
+      if (k >= 15 && k <= 19) mult = 3.6;
       const a = Number((base * mult).toFixed(3));
-      const idxPct = Number((k >= 10 && k <= 14 ? -0.45 : (0.15 + k * 0.01)).toFixed(2));
-      const premBp = Number((k >= 10 && k <= 14 ? 14.5 : 3.2).toFixed(1));
+      const idxPct = Number((k >= 10 && k <= 19 ? -0.45 : (0.15 + k * 0.01)).toFixed(2));
+      const premBp = Number((k >= 10 && k <= 19 ? 14.5 : 3.2).toFixed(1));
       return { a, b: base, i: idxPct, e: Number((idxPct + premBp / 100).toFixed(2)), p: premBp };
     });
     indices[id] = {
@@ -374,6 +374,7 @@ async function run() {
   host.querySelector('[data-dp-intra-gran="1m"]').click();
   patchSvgRects(host);
   const barsCount1m = host.querySelectorAll('[data-dp-chart-id="000300.SH"] .dp-intra-bar').length;
+  host.querySelector('[data-dp-intra-thresh="2"]').click();
   const surgeAt2x = host.querySelectorAll('[data-dp-chart-id="000300.SH"] .dp-intra-bar.is-surge').length;
 
   host.querySelector('[data-dp-intra-toggle="showPremium"]').click();
@@ -384,7 +385,7 @@ async function run() {
   host.querySelector('[data-dp-intra-thresh="3"]').click();
   const surgeAt3x = host.querySelectorAll('[data-dp-chart-id="000300.SH"] .dp-intra-bar.is-surge').length;
   const extraApiCallsOnSettings = apiUrls.length - apiCountBeforeSettings;
-  const storedIntra = JSON.parse(dom.window.localStorage.getItem('v2.dp.intraSettings') || '{}');
+  const storedIntra = JSON.parse(dom.window.localStorage.getItem('v2.dp.intraSettings.v2') || '{}');
 
   // Test single drill-down modal in intraday mode then close
   host.querySelector('[data-dp-drill="000300.SH"]').click();

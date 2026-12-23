@@ -186,7 +186,7 @@ def _fetch_history_data(quotes: Any, baskets: List[Dict[str, Any]], target_d8: s
     return target_d8, bars_by_glb, prev_close, {e["glb"]: _u_curve_min_map(e["avg20_yi"]) for e in etf_defs}, "u_curve_avg20"
 
 def _classify_event_tag(hhmm: str, idx_pct: Optional[float]) -> str:
-    return "尾盘抢筹" if hhmm >= "14:30" else ("急跌护盘" if (idx_pct is not None and idx_pct <= -0.30) else ("放量拉升" if (idx_pct is not None and idx_pct >= 0.40) else "突击放量"))
+    return "尾盘放量" if hhmm >= "14:30" else ("弱势放量" if (idx_pct is not None and idx_pct <= -0.30) else ("强势放量" if (idx_pct is not None and idx_pct >= 0.40) else "脉冲放量"))
 
 def _bar_dict(amt: float, base: float, idx_pct: Optional[float], etf_pct: Optional[float], prem_bp: Optional[float]) -> Dict[str, Any]:
     return {"a": round(amt, 3), "b": round(base, 3), "i": round(idx_pct, 2) if idx_pct is not None else None, "e": round(etf_pct, 2) if etf_pct is not None else None, "p": round(prem_bp, 1) if prem_bp is not None else None}

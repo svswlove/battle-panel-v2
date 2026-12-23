@@ -215,7 +215,7 @@ export function createDragonPenetration(host, opts = {}) {
   const renderIntradaySingleSection = (idxId, idxObj, times) => {
     const set = st.intraSettings, built = buildIntradayChart({ idxId, idxObj, times, settings: set, compact: false });
     const legItems = [
-      '<span class="dp-leg-item"><span class="dp-leg-dot" style="background:var(--up)"></span>突击护盘/放量柱</span>',
+      '<span class="dp-leg-item"><span class="dp-leg-dot" style="background:var(--up)"></span>脉冲/弱势放量柱</span>',
       `<span class="dp-leg-item"><span class="dp-leg-line" style="background:var(--warn)"></span>${esc(idxObj?.short_name || '指数')}分时涨跌(右轴)</span>`,
       ...(set.showPremium ? ['<span class="dp-leg-item"><span class="dp-leg-line" style="background:var(--accent)"></span>ETF−指数溢价差(bp,左轴)</span>'] : []),
       ...(set.showBaseline ? ['<span class="dp-leg-item"><span class="dp-leg-dashed"></span>5日同分均额基线</span>'] : []),
@@ -294,7 +294,7 @@ export function createDragonPenetration(host, opts = {}) {
           else {
             const rows = [tipRow('ETF成交', fmtYi(bk.a, 2)), tipRow('基线均额', fmtYi(bk.b, 2)), tipRow('时段量比', `${bk.ratio.toFixed(2)}x`), tipRow('指数涨跌', pct(bk.i, 2))];
             if (bk.p !== null) rows.push(tipRow('相对溢价', `${bk.p > 0 ? '+' : ''}${bk.p.toFixed(1)}bp`));
-            placeTip(ref.tipEl, x, ctx.W, `<div class="dp-tip-dt"><span class="dp-tip-date">${esc(bk.t)}</span><span class="dp-meta-tag">${esc(bk.isSurge ? (bk.tag || '突击放量') : (st.intraSettings.granularity === '1m' ? '1分钟' : '5分钟'))}</span></div>${rows.join('')}`);
+            placeTip(ref.tipEl, x, ctx.W, `<div class="dp-tip-dt"><span class="dp-tip-date">${esc(bk.t)}</span><span class="dp-meta-tag">${esc(bk.isSurge ? (bk.tag || '脉冲放量') : (st.intraSettings.granularity === '1m' ? '1分钟' : '5分钟'))}</span></div>${rows.join('')}`);
           }
         }
       });

@@ -475,7 +475,7 @@ def _make_fake_intraday_days() -> Dict[str, Dict[str, Any]]:
             "20261215": [_FakeBarObj("20261215", t, 3980.0 if t == "09:33" else 4004.0, 2e8) for t in times],
         }
     for glb in ("sh510300", "sh510050", "sh510500", "sh512100", "sh588000", "sz159915"):
-        # 5 日基线：每分钟 0.20 亿；今日 09:33 突击放量 0.80 亿（4.0x）且相对指数正溢价
+        # 5 日基线：每分钟 0.20 亿；今日 09:33 脉冲放量 0.80 亿（4.0x）且相对指数正溢价
         days_map[glb] = {
             "20261211": [_FakeBarObj("20261211", t, 4.00, 0.20e8) for t in times],
             "20261214": [_FakeBarObj("20261214", t, 4.00, 0.20e8) for t in times],
@@ -510,7 +510,7 @@ def test_penetration_intraday_live_5d_baseline_and_surge(tmp_path: Path) -> None
     assert bar_933["i"] == pytest.approx(-0.5, abs=0.02)
     assert bar_933["p"] == pytest.approx(30.0, abs=0.5)
     assert len(body["quadrants"]) == 4
-    assert any(ev["t"] == "09:33" and ev["tag"] == "急跌护盘" for ev in body["timeline"])
+    assert any(ev["t"] == "09:33" and ev["tag"] == "弱势放量" for ev in body["timeline"])
 
 
 def test_penetration_intraday_history_and_sim_replay_cutoff(tmp_path: Path) -> None:

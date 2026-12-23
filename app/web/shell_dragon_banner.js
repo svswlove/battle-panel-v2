@@ -1,6 +1,6 @@
 // 面板 v2 壳 · 龙队盘中异动全站跨页顶部居中悬浮横幅（任意页面弹出 + 一键直达定位）
 import { esc, pct, num } from './shared/format.js';
-import { readIntraSettings, buildIntradayTimeline } from './shared/dragon_penetration_intraday.js';
+import { readIntraSettings, buildIntradayTimeline, isBannerWaveOK, INTRA_SETTINGS_KEY, INTRA_BANNER_NOTE } from './shared/dragon_penetration_intraday.js';
 
 export const BANNER_ID = 'dragon-live-banner', BANNER_MUTE_KEY = 'v2.dp.bannerMuteUntil', BANNER_SEEN_KEY = 'v2.dp.bannerSeen', FRESH_WINDOW_MIN = 10;
 const POLL_MS = 30000, INIT_DELAY_MS = 2200, PROTECT_HIDE_MS = 12000, NORMAL_HIDE_MS = 9000, RESUME_MIN_MS = 2500, MUTE_DURATION_MS = 1800000;
@@ -23,10 +23,10 @@ export function pickFreshDragonWave(doc, settings, opts = {}) {
   if (!timeline.length) return null;
   const latestT = timeline[0].t, asofMins = hhmmToMins(doc.meta.asof), latestMins = hhmmToMins(latestT);
   if (!opts.allowPostclose && asofMins !== null && latestMins !== null && (asofMins - latestMins < 0 || asofMins - latestMins > FRESH_WINDOW_MIN)) return null;
-  const wave = timeline.filter((ev) => ev.t === latestT).slice(0, 3);
-  if (!wave.length) return null;
+  const slotEvents = timeline.filter((ev) => ev.t === latestT), wave = slotEvents.slice(0, 3);
+  if (!wave.length || !isBannerWaveOK(slotEvents)) return null;
   const dateStr = String(doc.meta.date || '');
-  return { waveKey: `${dateStr}|${latestT}|${wave.map((e) => e.index_id).slice().sort().join(',')}`, date: dateStr, latestT, isProtect: wave.some((e) => e.isProtect), badgeText: wave.length >= 2 ? `龙队 ${wave.length}指共振` : `龙队 ${wave[0].tag || '突击放量'}`, lead: wave[0], wave };
+  return { waveKey: `${dateStr}|${latestT}|${wave.map((e) => e.index_id).slice().sort().join(',')}`, date: dateStr, latestT, isProtect: wave.some((e) => e.isProtect), badgeText: slotEvents.length >= 2 ? `龙队 ${slotEvents.length}指齐放量` : `龙队 ${wave[0].tag || '脉冲放量'}`, lead: wave[0], wave };
 }
 
 export function dragonBannerHtml(waveObj) {
@@ -34,7 +34,7 @@ export function dragonBannerHtml(waveObj) {
   const isP = Boolean(waveObj.isProtect), lead = waveObj.lead || waveObj.wave[0];
   const chips = waveObj.wave.map((ev) => `<span class="db-chip"><b>${esc(ev.short_name)}</b><span>${esc(fmtRatio(ev.ratio))}(${esc(fmtYi(ev.amt_yi))})</span><span class="${signCls(ev.idx_pct)}">${esc(pct(ev.idx_pct, 2))}</span></span>`).join('<span class="db-dim">·</span>');
   const jAttr = `data-db-action="jump" data-db-idx="${esc(lead.index_id)}" data-db-slot="${esc(String(lead.slotIdx ?? 0))}"`;
-  return `<div class="db-bar${isP ? ' is-protect' : ''}"><div class="db-meta"><span class="db-icon" aria-hidden="true">⚡</span><span class="db-badge${isP ? ' is-protect' : ''}">${esc(waveObj.badgeText)}</span><span class="db-time">${esc(waveObj.latestT)}</span></div><button type="button" class="db-main" ${jAttr} title="点击直达「龙队穿透」并定位到该异动时刻">${chips}</button><div class="db-ops"><button type="button" class="db-act is-primary" ${jAttr}>查看</button><button type="button" class="db-act" data-db-action="mute" title="30 分钟内不再弹出跨页龙队横幅">静音30分</button><button type="button" class="db-icon-btn" data-db-action="close" aria-label="关闭">×</button></div><div class="db-prog" aria-hidden="true"><div class="db-prog-bar"></div></div></div>`;
+  return `<div class="db-bar${isP ? ' is-protect' : ''}" title="${esc(INTRA_BANNER_NOTE)}"><div class="db-meta"><span class="db-icon" aria-hidden="true">⚡</span><span class="db-badge${isP ? ' is-protect' : ''}">${esc(waveObj.badgeText)}</span><span class="db-time">${esc(waveObj.latestT)}</span></div><button type="button" class="db-main" ${jAttr} title="点击直达「龙队穿透」并定位到该异动时刻">${chips}</button><div class="db-ops"><button type="button" class="db-act is-primary" ${jAttr}>查看</button><button type="button" class="db-act" data-db-action="mute" title="30 分钟内不再弹出跨页龙队横幅">静音30分</button><button type="button" class="db-icon-btn" data-db-action="close" aria-label="关闭">×</button></div><div class="db-prog" aria-hidden="true"><div class="db-prog-bar"></div></div></div>`;
 }
 
 const readMuteUntil = () => { try { const v = Number(localStorage.getItem(BANNER_MUTE_KEY) || 0); return Number.isFinite(v) ? v : 0; } catch { return 0; } };
@@ -115,7 +115,7 @@ export function initShellDragonBanner(opts) {
   const onMouseEnter = () => { if (!bannerEl || bannerEl.hidden) return; if (hideTimer != null) { clearTimeout(hideTimer); hideTimer = null; hideRemainingMs = Math.max(RESUME_MIN_MS, hideDeadline - Date.now()); } bannerEl.classList.add('is-paused'); };
   const onMouseLeave = () => { if (!bannerEl || bannerEl.hidden || hideTimer != null) return; const rem = Math.max(RESUME_MIN_MS, hideRemainingMs || NORMAL_HIDE_MS); hideDeadline = Date.now() + rem; bannerEl.classList.remove('is-paused'); hideTimer = setTimeout(hideBanner, rem); };
   const onSettingsChange = (ev) => { if ((ev?.detail || readIntraSettings())?.showBanner === false) hideBanner(); };
-  const onStorage = (ev) => { if (ev?.key === 'v2.dp.intraSettings' && !readIntraSettings().showBanner) hideBanner(); };
+  const onStorage = (ev) => { if (ev?.key === INTRA_SETTINGS_KEY && !readIntraSettings().showBanner) hideBanner(); };
   if (bannerEl) { bannerEl.addEventListener('click', onBannerClick); bannerEl.addEventListener('mouseenter', onMouseEnter); bannerEl.addEventListener('mouseleave', onMouseLeave); }
   if (typeof window !== 'undefined') { window.addEventListener('panel:dp-settings-change', onSettingsChange); window.addEventListener('storage', onStorage); }
   initTimer = setTimeout(() => { if (!destroyed) { pollNow(); pollTimer = setInterval(() => pollNow(), pollMs); pollTimer?.unref?.(); } }, initDelayMs);

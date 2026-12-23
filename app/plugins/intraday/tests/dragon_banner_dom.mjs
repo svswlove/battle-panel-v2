@@ -20,7 +20,7 @@ function makeLiveDoc({ isLive = true, asof = '10:00', surgeAt = '10:00', idxPct 
   times.push('10:00');
   const mkBars = () => times.map((t) => {
     const hit = t === surgeAt;
-    return { a: hit ? 3.2 : 0.35, b: 0.4, i: hit ? idxPct : 0.1, e: hit ? (idxPct + 0.12) : 0.12, p: hit ? 12.0 : 2.0 };
+    return { a: hit ? 6.4 : 0.35, b: 0.4, i: hit ? idxPct : 0.1, e: hit ? (idxPct + 0.12) : 0.12, p: hit ? 12.0 : 2.0 };
   });
   return {
     ok: true,
@@ -28,11 +28,12 @@ function makeLiveDoc({ isLive = true, asof = '10:00', surgeAt = '10:00', idxPct 
     schema: 1,
     meta: { date: '2026-12-15', asof, is_live: isLive, is_postclose: !isLive, sim_replay: false, baseline_source: '5d_same_min' },
     times,
-    order: ['all_a', '000300.SH', '000905.SH'],
+    order: ['all_a', '000300.SH', '000905.SH', '000852.SH'],
     indices: {
       all_a: { id: 'all_a', short_name: '全A', bars: mkBars(), etfs: [] },
       '000300.SH': { id: '000300.SH', short_name: '沪深300', bars: mkBars(), etfs: [{ code: '510300' }] },
       '000905.SH': { id: '000905.SH', short_name: '中证500', bars: mkBars(), etfs: [{ code: '510500' }] },
+      '000852.SH': { id: '000852.SH', short_name: '中证1000', bars: mkBars(), etfs: [{ code: '512100' }] },
     },
   };
 }
@@ -54,7 +55,7 @@ async function run() {
   nb.hidden = false;
   Object.defineProperty(nb, 'offsetHeight', { value: 52, configurable: true });
 
-  const settings = { granularity: '5m', showPremium: true, showBaseline: true, showCumRatio: true, showBanner: true, surgeThresh: 2.0 };
+  const settings = { granularity: '5m', showPremium: true, showBaseline: true, showCumRatio: true, showBanner: true, surgeThresh: 3.0 };
   const wavePostclose = mod.pickFreshDragonWave(makeLiveDoc({ isLive: false }), settings);
   const waveStale = mod.pickFreshDragonWave(makeLiveDoc({ isLive: true, asof: '10:00', surgeAt: '09:35' }), settings);
   const waveFresh = mod.pickFreshDragonWave(makeLiveDoc({ isLive: true, asof: '10:00', surgeAt: '09:55' }), settings);
@@ -118,7 +119,7 @@ async function run() {
   console.log(JSON.stringify({
     postcloseIgnored: wavePostclose === null,
     staleIgnored: waveStale === null,
-    freshPicked: Boolean(waveFresh && waveFresh.isProtect && waveFresh.wave.length === 2),
+    freshPicked: Boolean(waveFresh && waveFresh.isProtect && waveFresh.wave.length === 3),
     shownOnOtherPage,
     offsetWithNews,
     dedupSameWave: w1 !== null && w2 === null,
