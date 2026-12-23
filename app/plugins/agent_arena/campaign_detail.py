@@ -197,6 +197,8 @@ def build_campaign_detail(
     else:
         level, notice = "full", ""
     if events_truncated:
+        if level == "full":
+            level = "partial"
         notice = f"{notice} 事件日志超出扫描上限，仅统计已扫描部分。".strip()
 
     return {

@@ -294,4 +294,5 @@ def test_campaign_detail_cancel_dedupe_missing_exec_and_event_scan_cap(tmp_path:
     monkeypatch.setattr(_campaign_detail, "EVENTS_SCAN_MAX_LINES", 2)
     d2 = client.get(f"/api/p/agent_arena/seats/cat_audit/campaigns/{uid}/detail").json()
     assert d2["data_completeness"]["events_truncated"] is True
+    assert d2["data_completeness"]["level"] == "partial"
     assert "超出扫描上限" in d2["data_completeness"]["notice"]
