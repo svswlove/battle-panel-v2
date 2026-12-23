@@ -5,7 +5,7 @@ from __future__ import annotations
 import copy, re, threading, time
 from datetime import datetime, timedelta, timezone
 from typing import Any
-from urllib.parse import urlencode
+from urllib.parse import urlencode, urlsplit
 
 import httpx
 
@@ -21,6 +21,22 @@ from tools.agent_arena.style_profiles import (
 
 DEFAULT_PANEL_URL = "http://127.0.0.1:8810"
 DEFAULT_CACHE_TTL_S = 4.0
+
+
+def sanitize_http_base(raw: Any, fallback: str) -> str:
+    """校验 bootstrap 传入的 http_base：仅接受合法 http/https URL，非法则回退默认。"""
+    val = str(raw or "").strip().rstrip("/")
+    if not val:
+        return fallback
+    if len(val) > 200 or any(ch.isspace() or ch in "\\\"'<>" for ch in val):
+        return fallback
+    try:
+        parts = urlsplit(val)
+    except ValueError:
+        return fallback
+    if parts.scheme not in ("http", "https") or not parts.netloc or parts.username or parts.password or parts.query or parts.fragment:
+        return fallback
+    return val
 
 _TIME_KEYS_DEFAULT: tuple[str, ...] = (
     "source_ts",

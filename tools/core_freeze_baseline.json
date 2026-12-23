@@ -43,7 +43,7 @@
     "app/web/shared/quad_geom.js": 101,
     "app/web/shared/svg.js": 38,
     "app/web/shared/theme.js": 31,
-    "app/web/shell.css": 519,
+    "app/web/shell.css": 545,
     "app/web/shell.js": 293,
     "app/web/shell_ai.js": 164,
     "app/web/shell_ai_drawer.css": 67,
@@ -68,8 +68,9 @@
     "app/web/shell_news_banner_view.js": 146,
     "app/web/shell_overlays.js": 198,
     "app/web/shell_search.js": 103,
-    "app/web/shell_sim.js": 268,
+    "app/web/shell_sim.js": 274,
     "app/web/shell_sim_hotkeys.js": 101,
+    "app/web/shell_sim_ledger.js": 272,
     "app/web/shell_status.js": 101,
     "app/web/shell_theme.js": 249
   }

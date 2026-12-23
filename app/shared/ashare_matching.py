@@ -406,10 +406,8 @@ def normalize_order_book(quote: dict[str, Any], *, default_vol_unit: str = "hand
         mult = 1.0
     else:
         mult = 1.0 if str(unit_src or "hands").strip().lower() == "shares" else 100.0
-
     asks, asks_explicit_empty = _parse_book_side(q, "asks", _ASK_FLAT_KEYS, mult, False)
     bids, bids_explicit_empty = _parse_book_side(q, "bids", _BID_FLAT_KEYS, mult, True)
-
     last = _safe_float(q.get("last"))
     if last is None or last <= 0:
         last = _safe_float(q.get("price"))
@@ -533,12 +531,10 @@ def match_order_book(
         if otype == "limit" and pending_mode:
             return _book_result("PENDING", "NO_QUOTE", "缺少实时盘口，继续挂单等待", remaining_qty=req_qty)
         return _book_result("REJECTED", "NO_QUOTE", "缺少实时盘口行情", remaining_qty=req_qty)
-
     is_buy = side_u == "BUY"
     if not allow_stale and quote.get("fresh") is False:
         st, msg = ("PENDING", "当前行情非实时盘口，限价委托挂单等待实时盘口") if otype == "limit" else ("REJECTED", "当前行情非实时盘口，禁止市价单成交")
         return _book_result(st, "QUOTE_STALE", msg, remaining_qty=req_qty)
-
     is_norm = "asks_explicit_empty" in quote and "bids_explicit_empty" in quote
     if is_norm:
         levels, has_book = (quote["asks"], quote["has_asks_book"]) if is_buy else (quote["bids"], quote["has_bids_book"])
@@ -551,7 +547,6 @@ def match_order_book(
         has_book = bool(levels) or explicit_empty
         lu = _safe_float(limit_up) if limit_up is not None else _safe_float(quote.get("limit_up"))
         ld = _safe_float(limit_down) if limit_down is not None else _safe_float(quote.get("limit_down"))
-
     if not levels:
         book = quote if is_norm else normalize_order_book(quote)
         if lu != book["limit_up"] or ld != book["limit_down"]:
@@ -572,7 +567,6 @@ def match_order_book(
         if book["last"] <= 0:
             return _book_result("REJECTED", "NO_PRICE", "盘口与最新价均缺失，无法撮合", remaining_qty=req_qty)
         levels = [{"price": book["last"], "vol_shares": None}]
-
     meta = _code_meta(ts_code)
     dec, tick = meta[3], meta[4]
     if otype == "limit" and not pending_mode and strict_price_cage and not is_call_auction and lp is not None:
@@ -591,7 +585,6 @@ def match_order_book(
     slip_mult = (1.0 + slip_val / 10000.0) if is_buy else (1.0 - slip_val / 10000.0)
     lu_r = _round_dec(lu, dec) if (slip_val > 0 and lu is not None) else None
     ld_r = _round_dec(ld, dec) if (slip_val > 0 and ld is not None) else None
-
     filled_qty, notional, consumed = 0, 0.0, []
     is_limit = otype == "limit" and lp is not None
     cap_px = lu_r if is_buy else ld_r
@@ -623,7 +616,6 @@ def match_order_book(
         filled_qty += take
         notional += take * eff_px
         consumed.append({"price": eff_px, "qty": take, "level_price": lv_px})
-
     if filled_qty <= 0:
         if otype == "limit" or pending_mode:
             return _book_result("PENDING", "LIMIT_NOT_CROSSED", "委托价未触及对手盘口或可用整手量不足，继续挂单", remaining_qty=req_qty)

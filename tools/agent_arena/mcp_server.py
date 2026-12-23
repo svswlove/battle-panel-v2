@@ -6,7 +6,6 @@ import inspect
 import os
 import sys
 from typing import TYPE_CHECKING, Any
-from urllib.parse import urlsplit
 
 from starlette.applications import Starlette
 from starlette.requests import Request
@@ -21,10 +20,10 @@ from tools.agent_arena.hana_wake import auto_bind_calling_session
 from tools.agent_arena.invites_gateway import mark_invite_bootstrapped
 from tools.agent_arena.mcp_evolution_tools import EVOLUTION_TOOL_NAMES, register_evolution_tools
 from tools.agent_arena.mcp_replay_tools import REPLAY_TOOL_NAMES, register_replay_tools
-from tools.agent_arena.panel_client import DEFAULT_PANEL_URL, PanelClient
+from tools.agent_arena.panel_client import DEFAULT_PANEL_URL, PanelClient, sanitize_http_base
 from tools.agent_arena.sdk_templates import build_bootstrap_bundle
 from tools.agent_arena.service import ArenaService
-from tools.agent_arena.skill_sync import get_token_skill_hash
+from tools.agent_arena.skill_sync import get_token_skill_hash, validate_skill_dir
 from tools.agent_arena.skin_packs_api import register_skin_pack_mcp_routes, skin_pack_starlette_routes
 from tools.agent_arena.storage import ArenaStorage, now_str, redact_tokens
 
@@ -70,38 +69,6 @@ def assert_loopback_host(host: str) -> str:
     if clean not in LOOPBACK_HOSTS:
         raise ValueError(f"安全红线：Agent Arena MCP 网关仅允许绑定本机回环地址 {sorted(LOOPBACK_HOSTS)}，拒绝 {host!r}")
     return clean
-
-
-def _sanitize_http_base(raw: Any, fallback: str) -> str:
-    """校验 bootstrap 传入的 http_base：仅接受合法 http/https URL，非法则回退默认。"""
-    val = str(raw or "").strip().rstrip("/")
-    if not val:
-        return fallback
-    if len(val) > 200 or any(ch.isspace() or ch in "\\\"'<>" for ch in val):
-        return fallback
-    try:
-        parts = urlsplit(val)
-    except ValueError:
-        return fallback
-    if parts.scheme not in ("http", "https") or not parts.netloc or parts.username or parts.password or parts.query or parts.fragment:
-        return fallback
-    return val
-
-
-def _validate_skill_dir(raw: Any) -> tuple[str, bool]:
-    """校验 bootstrap 传入的 skill_dir：拒绝 `..` 与明显越界路径。"""
-    val = str(raw or "").strip()
-    if not val:
-        return "", True
-    if len(val) > 260 or "\x00" in val or any(ord(ch) < 32 for ch in val):
-        return "", False
-    norm = val.replace("\\", "/")
-    parts = [p for p in norm.split("/") if p not in ("", ".")]
-    if not parts or any(p == ".." for p in parts):
-        return "", False
-    if norm in ("/", "~") or (len(norm) == 3 and norm[1:] == ":/"):
-        return "", False
-    return val, True
 
 
 def _extract_bearer(headers: dict[str, str]) -> str:
@@ -523,7 +490,7 @@ def _make_http_handlers(service: ArenaService):
             return JSONResponse(err.to_dict(), status_code=err.status_code)
         try:
             seat = service.auth.authenticate(tok, allow_pending=True)
-            req_skill_dir, skill_dir_ok = _validate_skill_dir(body.get("skill_dir"))
+            req_skill_dir, skill_dir_ok = validate_skill_dir(body.get("skill_dir"))
             if not skill_dir_ok:
                 return JSONResponse({"ok": False, "error": "invalid_skill_dir", "message": "skill_dir 非法：拒绝包含 .. 或越界的路径"}, status_code=400)
             req_bind_tag = str(body.get("bind_tag") or "").strip()[:96]
@@ -544,7 +511,7 @@ def _make_http_handlers(service: ArenaService):
                 seat = service.storage.mutate_seat(seat["agent_id"], _upd)
             host_hdr = str(request.headers.get("host") or f"{DEFAULT_MCP_HOST}:{DEFAULT_MCP_PORT}").strip()
             scheme = str(request.url.scheme or "http")
-            http_base = _sanitize_http_base(body.get("http_base"), f"{scheme}://{host_hdr}".rstrip("/"))
+            http_base = sanitize_http_base(body.get("http_base"), f"{scheme}://{host_hdr}".rstrip("/"))
             bundle = build_bootstrap_bundle(seat, http_base=http_base, raw_token=tok)
             shash = str(bundle.get("skill_bundle_hash") or "")
             if shash and not seat.get("_is_pending_invite") and seat.get("agent_id"):

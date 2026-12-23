@@ -68,6 +68,22 @@ def _check_dir_ownership(cand: Path, aid: str) -> str:
     return "unknown"
 
 
+def validate_skill_dir(raw: Any) -> tuple[str, bool]:
+    """校验 bootstrap 传入的 skill_dir：拒绝 `..` 与明显越界路径。"""
+    val = str(raw or "").strip()
+    if not val:
+        return "", True
+    if len(val) > 260 or "\x00" in val or any(ord(ch) < 32 for ch in val):
+        return "", False
+    norm = val.replace("\\", "/")
+    parts = [p for p in norm.split("/") if p not in ("", ".")]
+    if not parts or any(p == ".." for p in parts):
+        return "", False
+    if norm in ("/", "~") or (len(norm) == 3 and norm[1:] == ":/"):
+        return "", False
+    return val, True
+
+
 def resolve_syncable_skill_dir(seat: dict[str, Any]) -> tuple[Path | None, str]:
     aid = str(seat.get("agent_id") or "").strip().lower()
     if not aid:
