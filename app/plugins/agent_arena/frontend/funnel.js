@@ -45,6 +45,13 @@ const VERDICT_LABELS = {
   ORDER_SUBMIT: '下单',
 };
 
+function fmtStockLabel(name, code) {
+  const c = String(code || '').trim();
+  const n = String(name || '').trim();
+  if (!n || n.toUpperCase() === c.toUpperCase()) return c;
+  return c ? `${n} ${c}` : n;
+}
+
 function formatWakeMeta(w) {
   const rid = String(w?.rule_id || '').trim();
   const rtype = String(w?.rule_type || '').trim();
@@ -83,7 +90,7 @@ export function renderSniperCard(state) {
             <div class="aa-form-row">
               <span class="aa-badge">${esc(lbl)}</span>
               ${r.ts_code
-                ? `<button type="button" class="aa-code-btn" data-aa-kline="${esc(r.ts_code)}" data-open-kline="${esc(r.ts_code)}">${esc(r.ts_code)}</button>`
+                ? `<button type="button" class="aa-code-btn" data-aa-kline="${esc(r.ts_code)}" data-aa-kname="${esc(r.name || '')}" data-open-kline="${esc(r.ts_code)}" data-open-name="${esc(r.name || '')}">${esc(fmtStockLabel(r.name, r.ts_code))}</button>`
                 : `<strong class="aa-mono">${esc(target)}</strong>`}
               <span class="aa-sub aa-mono">${esc(thr)}</span>
             </div>
@@ -107,7 +114,7 @@ export function renderSniperCard(state) {
   const s2 = (funnel.stage2_scans || []).slice(0, 6).map((x) => `
     <div class="aa-stage-item">
       <div class="aa-form-row">
-        <button type="button" class="aa-code-btn" data-aa-kline="${esc(x.ts_code)}" data-aa-kname="${esc(x.name)}" data-open-kline="${esc(x.ts_code)}" data-open-name="${esc(x.name)}">🎯 ${esc(x.name)} ${esc(x.ts_code)}</button>
+        <button type="button" class="aa-code-btn" data-aa-kline="${esc(x.ts_code)}" data-aa-kname="${esc(x.name)}" data-open-kline="${esc(x.ts_code)}" data-open-name="${esc(x.name)}">🎯 ${esc(fmtStockLabel(x.name, x.ts_code))}</button>
         <span class="aa-sub">${esc(TOOL_LABELS[x.tool] || '数据查验')}</span>
       </div>
     </div>
@@ -116,8 +123,8 @@ export function renderSniperCard(state) {
   const s3 = (funnel.stage3_rejects || []).slice(0, 5).map((x) => `
     <div class="aa-stage-item">
       <div class="aa-form-row">
-        <button type="button" class="aa-code-btn" data-aa-kline="${esc(x.ts_code)}" data-aa-kname="${esc(x.name)}" data-open-kline="${esc(x.ts_code)}" data-open-name="${esc(x.name)}">❌ ${esc(x.name)} ${esc(x.ts_code)}</button>
-        <span class="aa-sub">败于 ${esc(x.chosen_ts_code || '空仓观望')}</span>
+        <button type="button" class="aa-code-btn" data-aa-kline="${esc(x.ts_code)}" data-aa-kname="${esc(x.name)}" data-open-kline="${esc(x.ts_code)}" data-open-name="${esc(x.name)}">❌ ${esc(fmtStockLabel(x.name, x.ts_code))}</button>
+        <span class="aa-sub">败于 ${esc(fmtStockLabel(x.chosen_name, x.chosen_ts_code) || '空仓观望')}</span>
       </div>
       <div class="aa-sub">${esc(x.reason || '')}</div>
     </div>
@@ -133,7 +140,7 @@ export function renderSniperCard(state) {
         <div class="aa-form-row">
           <span class="aa-badge ${tagCls}">${esc(actText)}</span>
           ${x.ts_code
-            ? `<button type="button" class="aa-code-btn" data-aa-kline="${esc(x.ts_code)}" data-aa-kname="${esc(x.name)}" data-open-kline="${esc(x.ts_code)}" data-open-name="${esc(x.name)}">${esc(x.name)} ${esc(x.ts_code)}</button>`
+            ? `<button type="button" class="aa-code-btn" data-aa-kline="${esc(x.ts_code)}" data-aa-kname="${esc(x.name)}" data-open-kline="${esc(x.ts_code)}" data-open-name="${esc(x.name)}">${esc(fmtStockLabel(x.name, x.ts_code))}</button>`
             : '<strong>空仓观望</strong>'}
           ${x.stop_loss_1r ? `<span class="aa-sub aa-num">止损位 ${fmtNum(x.stop_loss_1r)}</span>` : ''}
           ${hall}

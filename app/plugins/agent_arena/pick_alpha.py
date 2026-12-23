@@ -30,10 +30,28 @@ def load_stock_names(ctx: Any) -> dict[str, str]:
     return {}
 
 
+_INDEX_NAMES: dict[str, str] = {
+    "000001.SH": "上证指数", "000016.SH": "上证50", "000300.SH": "沪深300",
+    "000688.SH": "科创50", "000852.SH": "中证1000", "000905.SH": "中证500",
+    "399001.SZ": "深证成指", "399006.SZ": "创业板指", "899050.BJ": "北证50",
+    "880005.SH": "涨跌家数", "880006.SH": "涨跌停数", "880009.SH": "全A等权",
+    "880823.SH": "微盘股指",
+}
+
+
 def stock_name_of(code: str, names: dict[str, str]) -> str:
-    if not code:
+    c = str(code or "").strip().upper()
+    if not c:
         return ""
-    return names.get(code) or names.get(code.split(".")[0]) or code
+    if c in _INDEX_NAMES:
+        return _INDEX_NAMES[c]
+    if nm := names.get(c) or names.get(code):
+        return nm
+    # 防止 000001.SH / 000688.SH 等上交所指数误撞深市个股简称
+    base, _, mkt = c.partition(".")
+    if (mkt == "SH" and base.startswith(("000", "880", "930"))) or (mkt == "SZ" and base.startswith("399")):
+        return c
+    return names.get(base) or c
 
 
 def read_sim_account(sim_uid: str, *, sim_base_dir: Path | None = None) -> dict[str, Any] | None:
@@ -332,12 +350,14 @@ def build_scout_funnel(
                     stage2_scans.append({"ts": ts_str, "tool": tool, "ts_code": cs, "name": stock_name_of(cs, stock_names), "fresh": pl.get("fresh")})
         elif et == "CANDIDATE_REJECT" and len(stage3_rejects) < 12:
             rc = str(pl.get("ts_code") or "")
+            cc = str(pl.get("chosen_ts_code") or "")
             stage3_rejects.append({
                 "ts": ts_str,
                 "ts_code": rc,
                 "name": stock_name_of(rc, stock_names),
                 "reason": str(pl.get("reason") or ""),
-                "chosen_ts_code": str(pl.get("chosen_ts_code") or ""),
+                "chosen_ts_code": cc,
+                "chosen_name": stock_name_of(cc, stock_names) if cc else "",
             })
         elif et in ("ORDER_SUBMIT", "ORDER_PASS") and len(stage4_verdict) < 12:
             if pl.get("kind") in ("cond_order_add", "cond_order_cancel", "order_cancel"):
