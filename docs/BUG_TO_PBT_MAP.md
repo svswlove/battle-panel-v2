@@ -1,6 +1,6 @@
 # Historical Bugs → Property-Based Tests Traceability Map
 
-Complete 100% traceability matrix mapping all **120 historical commits** matching `git log --grep=fix -i` in `panel-v2` to deterministic, zero-external-dependency property-based tests (powered by [`app/tests/_prop.py`](../app/tests/_prop.py)).
+Complete 100% traceability matrix mapping all **121 historical commits** matching `git log --grep=fix -i` in `panel-v2` to deterministic, zero-external-dependency property-based tests (powered by [`app/tests/_prop.py`](../app/tests/_prop.py)).
 
 ## Test Suite Layout
 
@@ -14,10 +14,11 @@ Complete 100% traceability matrix mapping all **120 historical commits** matchin
 | `app/tests/pbt_security_contracts.py` | Review/concept/alert/news XSS & SVG path containment, `check_panel_consistency` C1/C2, frontend ESM/STYLE_ID/theme/DOM contracts, ops freshness/off-hours, desktop workspace guard & CI hygiene |
 | `app/tests/test_historical_bugs_pbt.py` | Pytest entrypoint, framework self-tests, and 100% traceability gate against this document |
 
-## Complete 120/120 Commit Matrix
+## Complete 121/121 Commit Matrix
 
 | Commit | Date | Root Cause | Property Invariant | Test Function |
 |---|---|---|---|---|
+| `ed157db` | 2026-12-23 | Protective condition orders (`stop_loss`/`trailing_sell`/`ma5_break`) gapping open or slipping below `1R` falsely triggered `stop_breach`, live `paper_bridge.evaluate` skipped `qty=0` sell conds, replay delayed cond limit fills missed `cond_id`/`logic_tag`, and novice/discipline audit truncated event windows | Matching/cond order attribution, fail-closed `1.5R` `deep_floor` anti-gaming, T+1 Day-1 lock, and replay PIT invariants preserved | `test_pbt_cond_target_tol_validator_and_preopen_marker` |
 | `8c96c74` | 2026-12-23 | Live `get_market_overview` missed on-demand `/api/amv_refresh` and post-close EOD `CLOSE` alignment, `focus_stocks` truncated dict reprs, `arena_save_debrief` rejected `session_epoch`, and manuals/prompts omitted `RED_GATE` & T+1 1R lock notices | Arena market overview freshness, focus-stock normalization, and replay/live contract hygiene preserved | `test_pbt_ops_portable_ci_and_optional_dep_hygiene` |
 | `66d873e` | 2026-12-23 | `get_daily_review` missed inline/yearless/weekend-tagged delayed backfill headers, `live_quote_phase` merged `09:25–09:29` into `intraday`, and `audit_discipline` lacked structured `gate_details` | Replay PIT daily-review non-leakage, auction phase boundaries, and matching discipline invariants preserved | `test_pbt_blind_synth_dates_and_alias_non_leakage` |
 | `61ff8b9` | 2026-12-23 | Truncated replay level degradation & `raw_token` enforcement on invite promote | Replay PIT isolation and onboarding token contract invariants preserved | `test_pbt_blind_synth_dates_and_alias_non_leakage` |
