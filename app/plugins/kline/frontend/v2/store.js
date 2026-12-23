@@ -10,7 +10,7 @@ export const CANDLE_PERIODS = Object.freeze(['d', 'w', 'm60', 'm30', 'm15', 'm5'
 export const DRAWER_TABS = Object.freeze(['overview', 'f10', 'quote', 'score', 'order']);
 export const DEFAULT_RIGHT_TAB = 'score';
 export const VIEW_MODES = Object.freeze(['single', 'split', 'compare']);
-export const MAIN_KEYS = Object.freeze(['defaultTrend', 'ma', 'ma2', 'boll', 'supertrend', 'chanlun']);
+export const MAIN_KEYS = Object.freeze(['defaultTrend', 'ma', 'ma2', 'boll', 'supertrend', 'chanlun', 'struct']);
 export const SUB_KEYS = Object.freeze(['amount', 'amv', 'kdj', 'brick', 'macd', 'rsi', 'tianyan']);
 export const INTRA_SUB_KEYS = Object.freeze(['vol', 'macd', 'kdj']);
 export const TPL_COUNT = 3, TPL_GLYPHS = Object.freeze(['①', '②', '③']);
@@ -64,6 +64,7 @@ export const createDefaultMain = () => ({
   boll: { enabled: false, period: 20, multiplier: 2, colors: { upper: 'var(--cyan-300)', middle: 'var(--dim)', lower: 'var(--cyan-300)' }, widths: { upper: 1, middle: 1, lower: 1 } },
   supertrend: { enabled: false, period: 10, mult: 3, src: 0, atrAlgo: 1, alpha: 1 },
   chanlun: { enabled: false, boxPen: true, boxSeg: true, showPens: true, showSegs: true, penValue: false, penValueN: 3, showMerge: false, mergeWidth: 14, showFractal: false, showSegBSP: false, showPenBSP: false, bspRange: 'last', bspAnchor: 'extreme', showTrend: false, penAlgo: 0, segAlgo: 2, boxAlgo: 0 },
+  struct: { enabled: false, showLines: true, showGaps: true, showLevels: true, minTouches: 3, minBreak: 20, pivotSpan: 3 },
   mainOrder: MAIN_KEYS.slice(),
 });
 export const createDefaultSub = () => ({
@@ -72,8 +73,11 @@ export const createDefaultSub = () => ({
   kdjP: { rsv: 9, short: 3, long: 21 }, macdP: { fast: 12, slow: 26, signal: 9 }, tianyanP: { mode: 'auto', window: 60, period: 26 },
   amvC: { amv: 'var(--up)', ma: 'var(--warn)', white: '' }, paneOrder: ['amount', 'macd', 'kdj', 'tianyan', 'amv', 'brick', 'rsi'],
 });
+const applyStructPreset = (s) => { if (s?.main && s?.sub) { s.main.defaultTrend.enabled = false; s.main.struct.enabled = true; s.sub.kdj = false; } return s; };
+const isPreStructVirginS2 = (s) => !!(s && s.enabled === false && s.main && typeof s.main === 'object' && !('struct' in s.main) && s.main.defaultTrend?.enabled !== false && ['ma', 'ma2', 'boll', 'supertrend', 'chanlun'].every((k) => !s.main[k]?.enabled) && (!s.sub || (s.sub.kdj !== false && !s.sub.amv && !s.sub.brick && !s.sub.tianyan && !s.sub.rsi?.enabled)));
 export function createDefaultSettings() {
   const saved = Array.from({ length: TPL_COUNT }, (_, i) => ({ enabled: defaultTplEnabled(i), main: createDefaultMain(), sub: createDefaultSub() }));
+  applyStructPreset(saved[2]);
   return {
     ts: 0, tpl: { active: 0, saved }, main: saved[0].main, sub: saved[0].sub,
     tools: { chips: false, intradayChips: false, chipDecay: 1, chipBasis: 'free', chipDist: 'hybrid', adjust: true, paneRatios: { d: [], w: [], t: [], m: [] }, bs: true, cost: false, tpsl: false, tpslOp: 0.35, dn: false, dna: false, tianyanFloor: false, infoDensity: 'standard', canvasBg: 'horz', chartStyle: 'glass', intradaySub: ['vol'], intradaySubOrder: ['vol', 'macd', 'kdj'], splitDateLock: false },
@@ -98,10 +102,12 @@ function migratePaneRatios(raw) {
 }
 export function mergeSettingsInto(target, raw) {
   if (!raw || typeof raw !== 'object') return target;
-  if (raw.main) deepAssign(target.tpl.saved[0].main, raw.main);
-  if (raw.sub) deepAssign(target.tpl.saved[0].sub, raw.sub);
+  const flatSlot = (!raw.tpl && Number.isInteger(target.tpl?.active) && target.tpl.saved[target.tpl.active]) ? target.tpl.saved[target.tpl.active] : target.tpl.saved[0];
+  if (raw.main) deepAssign(flatSlot.main, raw.main);
+  if (raw.sub) deepAssign(flatSlot.sub, raw.sub);
   if (Array.isArray(raw.tpl?.saved)) {
     raw.tpl.saved.slice(0, TPL_COUNT).forEach((s, i) => { if (!s || !target.tpl.saved[i]) return; if (typeof s.enabled === 'boolean') target.tpl.saved[i].enabled = s.enabled; if (s.main) deepAssign(target.tpl.saved[i].main, s.main); if (s.sub) deepAssign(target.tpl.saved[i].sub, s.sub); });
+    if (raw.tpl.saved[2]?.main && !('struct' in raw.tpl.saved[2].main)) { if (isPreStructVirginS2(raw.tpl.saved[2])) applyStructPreset(target.tpl.saved[2]); else target.tpl.saved[2].main.struct.enabled = false; }
     if (Number.isInteger(raw.tpl.active) && target.tpl.saved[raw.tpl.active]) target.tpl.active = raw.tpl.active;
   }
   const t = target.tools; if (raw.tools && typeof raw.tools === 'object') deepAssign(t, raw.tools);

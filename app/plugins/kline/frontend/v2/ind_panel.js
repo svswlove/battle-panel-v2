@@ -4,10 +4,11 @@ import { enabledTplIndices, INTRA_SUB_KEYS, isTplEnabled, MAIN_KEYS, SUB_KEYS, T
 
 const POP_ID = 'klv2-popover', KBD_LS_KEY = 'v2.kline.kbdWizard';
 const MA_TOKENS = ['var(--accent)', 'var(--signal-main)', 'var(--mf-orange)', 'var(--purple-300)', 'var(--down)', 'var(--cyan-300)'];
-const MAIN_META = { defaultTrend: '黄白线', ma: 'MA 均线组 A', ma2: 'MA 均线组 B', boll: 'BOLL 布林带', supertrend: '超级趋势', chanlun: '缠论全层' };
+const MAIN_META = { defaultTrend: '黄白线', ma: 'MA 均线组 A', ma2: 'MA 均线组 B', boll: 'BOLL 布林带', supertrend: '超级趋势', chanlun: '缠论全层', struct: '结构划线（撑压/缺口）' };
 const SUB_META = { amount: '成交额（五色）', amv: 'AMV 活跃市值', kdj: 'KDJ 指标', brick: '砖形图', macd: 'MACD 指标', rsi: 'RSI 指标', tianyan: '天眼（主力/量价）' };
 const INTRA_SUB_META = { vol: '成交量', macd: 'MACD 指标', kdj: 'KDJ 指标' }, TY_MODES = [['auto', '自动'], ['l2', 'L2紫线'], ['kline', 'K线红线']];
 const CHAN_FLAGS = [['showPens', '笔', true], ['showSegs', '线段', true], ['showMerge', '合并K', false], ['showFractal', '分型', false], ['boxPen', '笔中枢', true], ['boxSeg', '线段中枢', true], ['showSegBSP', '线段买卖', false], ['showPenBSP', '笔买卖', false], ['showTrend', '趋势读数', false], ['penValue', '笔价值区', false]];
+const STRUCT_FLAGS = [['showLines', '斜切线(撑压/转撑)'], ['showGaps', '未补缺口带'], ['showLevels', '前高突破/守低']];
 const clone = (x) => JSON.parse(JSON.stringify(x)), clampInt = (v, lo, hi, fb) => Math.max(lo, Math.min(hi, Math.round(Number(v) || fb)));
 const seg = (act, items, curV) => `<div class="klv2-seg">${items.map(([v, lb]) => `<button type="button" class="klv2-seg-btn${String(v) === String(curV) ? ' is-on' : ''}" data-act="${act}" data-v="${esc(v)}">${esc(lb)}</button>`).join('')}</div>`;
 const ck = (act, label, on, extra = '') => `<label class="klv2-pop-row"><span>${esc(label)}</span><input type="checkbox" data-act="${act}"${extra}${on ? ' checked' : ''}></label>`;
@@ -33,6 +34,8 @@ const PARAM_SETTERS = {
   stsrc: (c, t) => { c.src = Number(t.value) | 0; }, statr: (c, t) => { c.atrAlgo = Number(t.value) | 0; }, stalpha: (c, t) => { c.alpha = Math.max(0.1, Math.min(1, Number(t.value) || 1)); },
   chck: (c, t, _i, f) => { if (f) c[f] = t.checked; }, chnum: (c, t, _i, f) => { if (f) c[f] = clampInt(t.value, 2, f === 'mergeWidth' ? 40 : 10, 3); },
   chsel: (c, t, _i, f) => { if (f) c[f] = (f === 'bspRange' || f === 'bspAnchor') ? t.value : (Number(t.value) | 0); },
+  srck: (c, t, _i, f) => { if (f) c[f] = t.checked; },
+  srnum: (c, t, _i, f) => { if (f === 'minTouches') c.minTouches = clampInt(t.value, 2, 5, 3); else if (f === 'minBreak') c.minBreak = clampInt(t.value, 8, 250, 20); else if (f === 'pivotSpan') c.pivotSpan = clampInt(t.value, 2, 6, 3); },
 };
 
 export function createIndPanel(store) {
@@ -57,6 +60,11 @@ export function createIndPanel(store) {
         + popRow('合并宽 / 价值笔', `${nIn('data-p="chnum" data-k="chanlun" data-f="mergeWidth"', cfg.mergeWidth || 14, 2, 40)}${nIn('data-p="chnum" data-k="chanlun" data-f="penValueN"', cfg.penValueN || 3, 2, 10)}`)
         + popRow('档位 / 锚点', `${cSel('bspRange', cfg.bspRange || 'last', [['last', '最新'], ['all', '全部']])}${cSel('bspAnchor', cfg.bspAnchor || 'extreme', [['extreme', '极值日'], ['confirm', '确认日']])}`)
         + popRow('笔 / 段 / 中枢', `${cSel('penAlgo', cfg.penAlgo ?? 0, [[0, '严笔'], [1, '严笔+破']])}${cSel('segAlgo', cfg.segAlgo ?? 2, [[0, '原著'], [1, '改良'], [2, '特征'], [3, '特征+破']])}${cSel('boxAlgo', cfg.boxAlgo ?? 0, [[0, '经典'], [1, '智能']])}`);
+    }
+    if (k === 'struct') {
+      return `<div class="klv2-pop-grid">${STRUCT_FLAGS.map(([f, lb]) => `<label class="klv2-pop-row" style="padding:2px 4px"><span>${lb}</span><input type="checkbox" data-p="srck" data-k="struct" data-f="${f}"${cfg[f] !== false ? ' checked' : ''}></label>`).join('')}</div>`
+        + popRow('最少触点 / 分形确认', `${nIn('data-p="srnum" data-k="struct" data-f="minTouches"', cfg.minTouches || 3, 2, 5)}${nIn('data-p="srnum" data-k="struct" data-f="pivotSpan"', cfg.pivotSpan || 3, 2, 6)}`)
+        + popRow('前高跨度门槛（日）', nIn('data-p="srnum" data-k="struct" data-f="minBreak"', cfg.minBreak || 20, 8, 250));
     }
     return '';
   }

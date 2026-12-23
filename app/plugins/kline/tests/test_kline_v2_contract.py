@@ -51,6 +51,8 @@ EXPECTED_V2_FILES = {
     "primitives.js",
     "split_info.js",
     "store.js",
+    "struct_calc.js",
+    "struct_render.js",
     "styles.js",
     "styles_craft.js",
     "sub_legend.js",

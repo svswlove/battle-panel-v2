@@ -20,13 +20,14 @@ export function reconcileAmvMa(bars) {
 export function buildCandleHudIndicators(ind, idx) {
   const o = ind || {}, len = Array.isArray(o.yellow) ? o.yellow.length : (Array.isArray(o.white) ? o.white.length : 0);
   const i = (idx == null || idx < 0 || idx >= len) ? (len - 1) : idx;
-  if (i < 0) return { yellow: null, white: null, ma: [], ma2: [], boll: null, supertrend: null, chanlun: null };
+  if (i < 0) return { yellow: null, white: null, ma: [], ma2: [], boll: null, supertrend: null, chanlun: null, struct: null };
   const mapMa = (a) => (Array.isArray(a) ? a.map((sp) => ({ label: sp.label || '', color: sp.color || 'var(--accent)', val: num(sp.values?.[i]) })) : []), dir = o.supertrend?.dir?.[i];
   return {
     yellow: num(o.yellow?.[i]), white: num(o.white?.[i]), ma: mapMa(o.ma), ma2: mapMa(o.ma2),
     boll: o.boll ? { up: num(o.boll.up?.[i]), mid: num(o.boll.mid?.[i]), dn: num(o.boll.dn?.[i]) } : null,
     supertrend: Array.isArray(o.supertrend?.dir) ? { dir, val: num(dir === 1 ? o.supertrend.lower?.[i] : o.supertrend.upper?.[i]) } : null,
     chanlun: o.chanlun ? { pens: o.chanlun.pens?.length || 0, segs: o.chanlun.segs?.length || 0 } : null,
+    struct: o.struct?.summary ? { ...o.struct.summary, isHist: i < len - 1 } : null,
   };
 }
 export function buildSubLegendRows(snap) {

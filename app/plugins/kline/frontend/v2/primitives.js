@@ -197,3 +197,4 @@ export { createDailyChipsCanvas, drawDailyChips } from './chips_render.js?v=0.9.
 export { createStyledCandlesPrimitive, createTrendLinesPrimitive } from './candle_trend_render.js?v=0.9.72';
 export { createBrickCraftPrimitive, createKdjCraftPrimitive, createSmoothLinesPrimitive } from './sub_render.js?v=0.9.72';
 export { createBollCraftPrimitive };
+export { createStructPrimitive } from './struct_render.js?v=0.9.72';

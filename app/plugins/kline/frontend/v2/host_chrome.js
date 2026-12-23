@@ -189,6 +189,7 @@ export function createHostChrome(store, dataCache, handlers) {
     if (main.boll?.enabled) { const bo = indicators?.boll; items.push(dot('var(--cyan-300)', 'BOLL', bo ? `上${fmtPx(bo.up)} 轴${fmtPx(bo.mid)} 下${fmtPx(bo.dn)}` : `${main.boll.period || 20},${main.boll.multiplier || 2}`)); }
     if (main.supertrend?.enabled) { const stv = indicators?.supertrend; items.push(dot(stv?.dir === 1 ? 'var(--down)' : 'var(--up)', 'ST', stv?.val != null ? `${fmtPx(stv.val)}${stv.dir === 1 ? ' 多' : ' 空'}` : `${main.supertrend.period || 10},${main.supertrend.mult || 3}`)); }
     if (main.chanlun?.enabled) { const ch = indicators?.chanlun; items.push(dot('var(--p-purple-300)', '缠论', ch ? `笔${ch.pens}/段${ch.segs}` : '开')); }
+    if (main.struct?.enabled) { const sr = indicators?.struct, ps = [sr?.resPrice != null && `${sr.resLabel || '压'}${fmtPx(sr.resPrice)}`, sr?.supPrice != null && `${sr.supLabel || '撑'}${fmtPx(sr.supPrice)}`, sr?.gapCount > 0 && `缺${sr.gapCount}`].filter(Boolean); items.push(dot('var(--warn)', sr?.isHist ? '结构(现)' : '结构', ps.length ? ps.join(' · ') : '开')); }
     els.candleHudLine2.innerHTML = items.join(''); els.candleHudLine2.hidden = !items.length;
   }
   function renderIntradayHud(info, volDiff, st) {
