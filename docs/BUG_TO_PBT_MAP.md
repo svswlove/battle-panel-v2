@@ -1,6 +1,6 @@
 # Historical Bugs → Property-Based Tests Traceability Map
 
-Complete 100% traceability matrix mapping all **114 historical commits** matching `git log --grep=fix -i` in `panel-v2` to deterministic, zero-external-dependency property-based tests (powered by [`app/tests/_prop.py`](../app/tests/_prop.py)).
+Complete 100% traceability matrix mapping all **120 historical commits** matching `git log --grep=fix -i` in `panel-v2` to deterministic, zero-external-dependency property-based tests (powered by [`app/tests/_prop.py`](../app/tests/_prop.py)).
 
 ## Test Suite Layout
 
@@ -14,10 +14,16 @@ Complete 100% traceability matrix mapping all **114 historical commits** matchin
 | `app/tests/pbt_security_contracts.py` | Review/concept/alert/news XSS & SVG path containment, `check_panel_consistency` C1/C2, frontend ESM/STYLE_ID/theme/DOM contracts, ops freshness/off-hours, desktop workspace guard & CI hygiene |
 | `app/tests/test_historical_bugs_pbt.py` | Pytest entrypoint, framework self-tests, and 100% traceability gate against this document |
 
-## Complete 114/114 Commit Matrix
+## Complete 120/120 Commit Matrix
 
 | Commit | Date | Root Cause | Property Invariant | Test Function |
 |---|---|---|---|---|
+| `8c96c74` | 2026-12-23 | Live `get_market_overview` missed on-demand `/api/amv_refresh` and post-close EOD `CLOSE` alignment, `focus_stocks` truncated dict reprs, `arena_save_debrief` rejected `session_epoch`, and manuals/prompts omitted `RED_GATE` & T+1 1R lock notices | Arena market overview freshness, focus-stock normalization, and replay/live contract hygiene preserved | `test_pbt_ops_portable_ci_and_optional_dep_hygiene` |
+| `66d873e` | 2026-12-23 | `get_daily_review` missed inline/yearless/weekend-tagged delayed backfill headers, `live_quote_phase` merged `09:25–09:29` into `intraday`, and `audit_discipline` lacked structured `gate_details` | Replay PIT daily-review non-leakage, auction phase boundaries, and matching discipline invariants preserved | `test_pbt_blind_synth_dates_and_alias_non_leakage` |
+| `61ff8b9` | 2026-12-23 | Truncated replay level degradation & `raw_token` enforcement on invite promote | Replay PIT isolation and onboarding token contract invariants preserved | `test_pbt_blind_synth_dates_and_alias_non_leakage` |
+| `8fbf211` | 2026-12-23 | Invite token rotation and zero-cost campaign replay audit edge cases | Frontend ESM/DOM contracts and replay non-leakage invariants preserved | `test_pbt_frontend_esm_style_theme_and_dom_contracts` |
+| `3050d2b` | 2026-12-23 | Sentinel rules & scout funnel lacked deduplicated `name + code` formatting | Frontend ESM/DOM and style zero-raw-color contracts preserved | `test_pbt_frontend_esm_style_theme_and_dom_contracts` |
+| `b9deb71` | 2026-12-23 | `env_live_gate` unguarded `limit_down=None` and dojo omitted filtered review notice | Replay PIT breadth `limit_down=None` and blind non-leakage invariants preserved | `test_pbt_blind_synth_dates_and_alias_non_leakage` |
 | `745e740` | 2026-12-23 | Round-2 arena gaps: cache keys lacked `trade_date#day_index`, `_infer_quote_fresh` compared replay `asof` to real wall clock, peer intraday gate compared bare `sim_time` across days, step clamp note used stale `+20` text, and `get_daily_review` lacked future written-date header filtering | Replay PIT isolation, cross-day continuous clock monotonicity, and quote/cache hygiene preserved | `test_pbt_blind_synth_dates_and_alias_non_leakage` |
 | `1e283ee` | 2026-12-23 | Parallel audit fixes: reverted intraday `limit_down` heuristic from `880006` 1m `open`, fixed `sim.dojo`→`sim.main` cardId, decoupled `shell_sim_ledger` popover | Frontend ESM/DOM contracts and replay breadth invariants preserved | `test_pbt_frontend_esm_style_theme_and_dom_contracts` |
 | `84ec96b` | 2026-12-23 | `spectate_overlay.js` imported `shell_sim_ledger` via broken relative `../../../web/` path causing 404 | Frontend ESM module path & import contracts remain valid | `test_pbt_frontend_esm_style_theme_and_dom_contracts` |
