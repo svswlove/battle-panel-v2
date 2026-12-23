@@ -363,17 +363,24 @@ export async function handleInviteAction(card, act, actBtn) {
   if (act === 'resume-pending-invite') {
     const iid = actBtn.getAttribute('data-aa-invite-id') || '';
     if (!iid) return true;
-    const res = await card._ctx.api.post(`/invites/${encodeURIComponent(iid)}/refresh`, { ttl_seconds: 1800 });
+    const prev = (card._modal?.kind === 'invite-handshake' && (card._modal?.invite?.invite_id || card._modal?.inviteId) === iid) ? card._modal : null;
+    // 只读查看进度：走 GET /invites/{id}，不触发换新码，避免轮换 token 与把 BOOTSTRAPPED 重置为 WAITING
+    const res = await card._ctx.api.get(`/invites/${encodeURIComponent(iid)}`);
+    const inv = res?.invite || {};
+    const stage = inv.stage || 'waiting';
+    const isDead = stage === 'expired' || stage === 'cancelled';
     card._modal = {
-      kind: 'invite-handshake', mode: 'invite', stage: 'waiting', copied: false,
-      invite: res.invite, inviteId: res.invite?.invite_id || iid, inviteSkin: res.invite?.chibi_skin || '',
-      agentId: res.invite?.agent_id || '', agentName: res.invite?.name || '',
-      text: res.invite_prompt || '', title: '💌 继续配对握手 · 已刷新最新邀请码',
-      startedMs: Date.now(), nowMs: Date.now(), ttlRemainingSec: res.invite?.ttl_remaining_sec ?? 1800,
+      kind: 'invite-handshake', mode: 'invite', stage, copied: Boolean(prev?.copied),
+      invite: inv, inviteId: inv.invite_id || iid, inviteSkin: inv.chibi_skin || '',
+      agentId: inv.agent_id || '', agentName: inv.name || '',
+      connectedSeat: stage === 'connected' ? (res?.seat || inv.seat || null) : null,
+      text: prev?.text || '', title: '💌 连接进度 · 只读查看（不更换邀请码）',
+      startedMs: prev?.startedMs || Date.now(), nowMs: Date.now(), ttlRemainingSec: inv.ttl_remaining_sec ?? 0,
     };
     card._render?.();
-    startInvitePoller(card);
-    emitArenaToast('📡 已恢复配对大厅并刷新最新邀请码');
+    if (!isDead && stage !== 'connected') startInvitePoller(card);
+    else stopInvitePoller(card);
+    emitArenaToast(stage === 'connected' ? '🟢 该邀请已完成握手转正' : (stage === 'bootstrapped' ? '📦 已拉取 Skill，等待首次报到（邀请码保持有效）' : '📡 已打开连接进度（原邀请码保持有效）'));
     return true;
   }
   if (act === 'copy-onboard-cmd') {

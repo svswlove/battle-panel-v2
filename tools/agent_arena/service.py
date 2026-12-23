@@ -215,6 +215,7 @@ class ArenaService:
                 self.storage, pending_id, actual_uid=actual_uid, client_type=client_type,
                 chosen_color=chosen_color, norm_av=norm_av, norm_skin=norm_skin,
                 norm_caps=norm_caps, norm_ob=norm_ob, bound_sess=bound_sess, wake_transport=wake_transport,
+                raw_token=token,
             )
         else:
             def _mut(s: dict[str, Any]) -> None:

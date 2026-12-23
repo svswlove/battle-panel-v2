@@ -1,5 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 import { renderInviteHandshakeModal, renderPendingInvitesBar } from '../frontend/invite_handshake.js';
 import { renderCampaignDetailWorkspace } from '../frontend/campaign_detail_view.js';
@@ -102,4 +105,30 @@ test('campaign detail workspace renders full report, local replay bar, pet_stren
   });
   assert.match(degradeHtml, /该局为早期历史记录/);
   assert.doesNotMatch(CSS, /#[0-9a-fA-F]{3,8}\b|rgba?\(|hsla?\(/);
+});
+
+const FRONTEND_DIR = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'frontend');
+const readFront = (name) => fs.readFileSync(path.join(FRONTEND_DIR, name), 'utf8');
+
+test('resume pending invite only reads progress via GET and bootstrapped skin keeps token', () => {
+  const hsSrc = readFront('invite_handshake.js');
+  const start = hsSrc.indexOf("act === 'resume-pending-invite'");
+  const end = hsSrc.indexOf("act === 'copy-onboard-cmd'");
+  assert.ok(start > 0 && end > start);
+  const seg = hsSrc.slice(start, end);
+  // 点击「查看连接进度」只发 GET /invites/{id}，绝不调 POST /refresh 轮换 token
+  assert.match(seg, /api\.get\(/);
+  assert.doesNotMatch(seg, /api\.post\(/);
+  assert.doesNotMatch(seg, /\/refresh/);
+  // 仅显式「换新码」按钮才走 POST /refresh
+  assert.match(hsSrc, /act === 'invite-refresh'[\s\S]{0,80}refreshInviteModal/);
+
+  const paSrc = readFront('pixel_avatar.js');
+  // BOOTSTRAPPED 改皮肤：按后端 token_rotated=false 保留原邀请词与已装机阶段，不重置 copied
+  assert.match(paSrc, /token_rotated === false/);
+  const keptIdx = paSrc.indexOf('const keptStage = res.token_rotated === false');
+  assert.ok(keptIdx > 0);
+  const keptSeg = paSrc.slice(keptIdx, paSrc.indexOf('host._modal.text = res.invite_prompt', keptIdx));
+  assert.match(keptSeg, /host\._modal\.stage = 'bootstrapped'/);
+  assert.doesNotMatch(keptSeg, /copied/);
 });

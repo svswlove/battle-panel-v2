@@ -2,6 +2,8 @@
 """app/plugins/agent_arena/campaign_detail.py · 副本战役历史战报聚合、pet_strength 联动与零消耗本地回放路由。"""
 from __future__ import annotations
 
+import contextlib
+import json
 from collections import defaultdict
 from pathlib import Path
 from typing import Any
@@ -16,6 +18,39 @@ _ALPHA = load_sibling_module(__file__, __package__ or "", "agent_arena", "pick_a
 _PS = load_sibling_module(__file__, __package__ or "", "agent_arena", "pet_strength")
 _STRENGTH = load_sibling_module(__file__, __package__ or "", "agent_arena", "pet_strength_adapter")
 _RDATA = load_sibling_module(__file__, __package__ or "", "agent_arena", "campaign_replay_data")
+
+EVENTS_SCAN_MAX_BYTES = 32 * 1024 * 1024  # 单次复盘事件日志扫描字节上限
+EVENTS_SCAN_MAX_LINES = 200000             # 单次复盘事件日志扫描行数上限
+
+
+def read_campaign_events(store: Any, agent_id: str, uid: str) -> tuple[list[dict[str, Any]], bool]:
+    """流式逐行扫描事件日志，仅保留 mode=replay_campaign 且 sim_uid 命中的事件；超出上限则截断并返回 True。"""
+    path = store.events_path(agent_id)
+    out: list[dict[str, Any]] = []
+    truncated = False
+    if not path.is_file():
+        return out, False
+    budget = int(EVENTS_SCAN_MAX_BYTES)
+    max_lines = int(EVENTS_SCAN_MAX_LINES)
+    scanned = 0
+    try:
+        with open(path, "rb") as f:
+            for raw in f:
+                scanned += 1
+                budget -= len(raw)
+                if scanned > max_lines or budget < 0:
+                    truncated = True
+                    break
+                line = raw.strip()
+                if not line:
+                    continue
+                with contextlib.suppress(ValueError, UnicodeDecodeError):
+                    obj = json.loads(line.decode("utf-8", errors="replace"))
+                    if isinstance(obj, dict) and str(obj.get("mode") or "") == "replay_campaign" and str(obj.get("sim_uid") or "") == uid:
+                        out.append(obj)
+    except OSError:
+        return out, truncated
+    return out, truncated
 
 
 def build_campaign_detail(
@@ -51,9 +86,8 @@ def build_campaign_detail(
     execs = _STORE.read_jsonl_safe(u_dir / "executions.jsonl")
     decs = _STORE.read_jsonl_safe(u_dir / "decisions.jsonl")
 
-    # 全量读取该席位事件后按 replay_uid 精确过滤（彻底解决早期 300 条窗口截断）
-    all_evs = store.read_events(aid, limit=0)
-    camp_evs = [e for e in all_evs if str(e.get("mode") or "") == "replay_campaign" and str(e.get("sim_uid") or "") == uid]
+    # 流式按 sim_uid 过滤该席位战役事件（带扫描上限，不再全量载入 events.jsonl）
+    camp_evs, events_truncated = read_campaign_events(store, aid, uid)
 
     init_cash = _RDATA.sf(st.get("initial_cash")) or _RDATA.sf(rec.get("initial_cash")) or 500000.0
     final_eq = _RDATA.sf(fs.get("final_equity"))
@@ -150,16 +184,20 @@ def build_campaign_detail(
 
     has_exec, has_evs, has_eq = bool(fifo["fill_count"] > 0), bool(len(camp_evs) > 0), bool(len(eq_pts) >= 2)
     missing_parts: list[str] = []
+    if not has_exec:
+        missing_parts.append("逐笔成交明细")
     if not has_evs:
         missing_parts.append("事件与想法气泡日志")
     if not has_eq:
         missing_parts.append("盘中净值曲线")
     if not timeline:
         level, notice = "summary_only", "该局为早期历史记录，未落盘完整逐笔与事件轨迹，当前展示已有战报摘要。"
-    elif not has_evs or not has_eq:
+    elif missing_parts:
         level, notice = "partial", f"该局部分历史明细缺失（缺：{'、'.join(missing_parts)}），已自动基于现有记录展示可用图表与账本。"
     else:
         level, notice = "full", ""
+    if events_truncated:
+        notice = f"{notice} 事件日志超出扫描上限，仅统计已扫描部分。".strip()
 
     return {
         "ok": True,
@@ -201,6 +239,7 @@ def build_campaign_detail(
             "has_executions": has_exec, "has_events": has_evs, "has_equity_curve": has_eq,
             "has_thoughts": any(bool(r.get("thought")) for r in timeline),
             "event_count": len(camp_evs), "timeline_count": len(timeline),
+            "events_truncated": events_truncated,
         },
     }
 

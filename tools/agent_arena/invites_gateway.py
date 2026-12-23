@@ -161,6 +161,7 @@ def promote_invite_to_seat(
     norm_ob: dict[str, Any],
     bound_sess: dict[str, Any] | None,
     wake_transport: str | None,
+    raw_token: str | None = None,
 ) -> dict[str, Any]:
     """首次 checkin 握手成功时在单锁内原子消票转正，正式增加席位并保持新手关卡资格完整。"""
     now_ts = time.time()
@@ -175,6 +176,10 @@ def promote_invite_to_seat(
         exp_ts = float(inv.get("expires_ts") or 0.0)
         if st not in ACTIVE_INVITE_STATUSES or (exp_ts > 0 and now_ts >= exp_ts):
             raise ArenaAuthError("邀请票据已过期或取消，请在面板重新签发")
+        # 锁内复核 token_hash：与面板 refresh 并发时，旧 token 不得借用轮换后的新 hash 完成转正
+        cur_hash = str(inv.get("token_hash") or "")
+        if raw_token is not None and not (cur_hash and verify_token_hash(raw_token, cur_hash)):
+            raise ArenaAuthError("邀请票据密钥已更新（已换新码），请使用最新邀请码重新报到")
         aid = str(inv.get("agent_id") or "")
         if aid in reg["agents"]:
             raise ArenaValidationError(

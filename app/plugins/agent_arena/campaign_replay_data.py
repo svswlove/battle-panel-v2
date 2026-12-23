@@ -288,6 +288,7 @@ def build_timeline_and_trades(
     order_meta = {str(d["order_id"]): {"ts_code": str(d.get("ts_code") or "").upper(), "side": str(d.get("action") or "").upper()} for d in decs if isinstance(d, dict) and d.get("order_id")}
     raw_items: list[dict[str, Any]] = []
     exec_sigs: set[tuple[str, str, str, int]] = set()
+    cancel_seen: set[str] = set()
     counters = {"cancel_count": 0, "cond_stop_added": 0, "cond_stop_triggered": 0, "cond_stop_cancelled": 0, "breach_count": 0}
 
     for ex in fifo["execs"]:
@@ -330,8 +331,13 @@ def build_timeline_and_trades(
                 raw_items.append({"trade_date": td, "sim_time": tm, "sort_key": sk, "prio": 3, "category": "stop_loss", "is_trade": False, "is_ledger": True, "tone": "warn", "kind": "撤保护条件单", "ts_code": cc, "stock_name": name_of(cc, stock_names), "price": sf(pl.get("trigger_price")), "detail": _tr(f"撤销条件单 {pl.get('cond_type') or ''}（{'有替代保护' if pl.get('replaced_by_active_protection') else '无替代保护'}）"), "thought": thought, "thesis": ""})
                 continue
             if kind == "order_cancel":
-                counters["cancel_count"] += 1
                 oid = str(pl.get("order_id") or "")
+                # 同一 order_id 重复上报撤单只计一次（无 order_id 时保留原行为）
+                if oid:
+                    if oid in cancel_seen:
+                        continue
+                    cancel_seen.add(oid)
+                counters["cancel_count"] += 1
                 om = order_meta.get(oid) or {}
                 cc = str(pl.get("ts_code") or om.get("ts_code") or "").upper()
                 raw_items.append({"trade_date": td, "sim_time": tm, "sort_key": sk, "prio": 3, "category": "cancel", "is_trade": False, "is_ledger": True, "tone": "dim", "kind": "撤回挂单", "ts_code": cc, "stock_name": name_of(cc, stock_names), "side": str(pl.get("side") or om.get("side") or "").upper(), "price": sf(pl.get("price")), "qty": int(pl.get("qty") or 0), "order_id": oid, "detail": _tr(pl.get("reason") or f"撤回挂单 {oid}")[:180], "thought": thought, "thesis": ""})

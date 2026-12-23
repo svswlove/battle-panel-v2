@@ -10,9 +10,10 @@ from typing import Any
 import pytest
 from starlette.testclient import TestClient
 
-from app.plugins.agent_arena.invites import cancel_pending_invite, create_pending_invite, get_pending_invite
+from app.plugins.agent_arena.invites import cancel_pending_invite, create_pending_invite, get_pending_invite, refresh_pending_invite
 from app.plugins.agent_arena.store import ArenaPluginStore
-from tools.agent_arena.auth import ArenaAuthError, ArenaValidationError, AuthManager
+from tools.agent_arena.auth import ArenaAuthError, ArenaValidationError, AuthManager, verify_token_hash
+from tools.agent_arena.invites_gateway import promote_invite_to_seat
 from tools.agent_arena.mcp_server import build_http_gateway_app
 from tools.agent_arena.service import ArenaService
 from tools.agent_arena.storage import ArenaStorage
@@ -119,3 +120,38 @@ def test_expired_and_cancelled_invite_rejected_cleanly(tmp_path: Path) -> None:
     with pytest.raises(ArenaAuthError):
         svc.arena_checkin(c2["token"])
     assert gw_storage.list_seats() == []
+
+
+def test_promote_revalidates_token_hash_inside_lock(tmp_path: Path) -> None:
+    arena_dir = tmp_path / "arena"
+    panel_store = ArenaPluginStore(base_dir=arena_dir)
+    gw_storage = ArenaStorage(base_dir=arena_dir)
+    auth = AuthManager(gw_storage)
+    svc = ArenaService(gw_storage, auth, _StubPanel())  # type: ignore[arg-type]
+
+    created = create_pending_invite(panel_store, "race_cat", "并发猫")
+    iid = created["invite"]["invite_id"]
+    old_tok = created["token"]
+
+    # 旧 token 已通过鉴权（拿到 _is_pending_invite 快照），紧接着面板侧并发 refresh 轮换 token
+    synthetic = auth.authenticate(old_tok, allow_pending=True)
+    assert synthetic["_is_pending_invite"] is True
+    refreshed = refresh_pending_invite(panel_store, iid)
+    new_tok = refreshed["token"]
+    assert new_tok != old_tok
+
+    promote_kwargs = dict(
+        actual_uid="arena_race_cat", client_type="skill-cli", chosen_color="cyan",
+        norm_av={}, norm_skin="", norm_caps={}, norm_ob={}, bound_sess=None, wake_transport=None,
+    )
+    # 锁内复核 token_hash：旧 token 不能借轮换后的新 hash 完成转正
+    with pytest.raises(ArenaAuthError):
+        promote_invite_to_seat(gw_storage, iid, raw_token=old_tok, **promote_kwargs)
+    assert gw_storage.list_seats() == []
+    assert get_pending_invite(panel_store, iid)["invite"]["stage"] == "waiting"
+
+    # 持最新 token 的调用方可在锁内校验通过并原子转正，席位 token_hash 为新 hash
+    seat = promote_invite_to_seat(gw_storage, iid, raw_token=new_tok, **promote_kwargs)
+    assert seat["agent_id"] == "race_cat" and len(gw_storage.list_seats()) == 1
+    assert seat["token_hash"] != "" and verify_token_hash(new_tok, seat["token_hash"])
+    assert svc.get_account_state(new_tok)["ok"] is True

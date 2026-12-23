@@ -11,8 +11,9 @@ from typing import Any
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
+from app.plugins.agent_arena import campaign_detail as _campaign_detail
 from app.plugins.agent_arena.backend import register
-from app.plugins.agent_arena.store import ArenaPluginStore
+from app.plugins.agent_arena.store import ArenaPluginStore, verify_token_hash
 
 
 class _FakeCtx:
@@ -194,3 +195,103 @@ def test_campaign_detail_full_replay_and_legacy_degrade(tmp_path: Path) -> None:
     assert do["data_completeness"]["level"] == "summary_only"
     assert "早期" in do["data_completeness"]["notice"]
     assert do["summary"]["return_pct"] == -0.4
+
+
+def _reg_of(arena_dir: Path) -> dict[str, Any]:
+    return json.loads((arena_dir / "registry.json").read_text(encoding="utf-8"))
+
+
+def test_invite_get_progress_is_readonly_and_bootstrapped_skin_keeps_token(tmp_path: Path) -> None:
+    client, arena_dir, _ = _make_client(tmp_path)
+    r = client.post("/api/p/agent_arena/invites", json={"agent_id": "ro_fox", "name": "只读狐", "ttl_seconds": 900})
+    iid = r.json()["invite"]["invite_id"]
+    tok1 = r.json()["token"]
+    hash0 = _reg_of(arena_dir)["pending_invites"][iid]["token_hash"]
+
+    # GET 进度只读：反复查询不轮换 token、不改状态（前端「查看连接进度」走的就是 GET）
+    for _ in range(3):
+        g = client.get(f"/api/p/agent_arena/invites/{iid}")
+        assert g.status_code == 200 and g.json()["invite"]["stage"] == "waiting"
+    rec = _reg_of(arena_dir)["pending_invites"][iid]
+    assert rec["token_hash"] == hash0 and rec["status"] == "WAITING"
+    assert verify_token_hash(tok1, rec["token_hash"])
+
+    # WAITING 阶段改皮肤仍按原行为重签新码并重置为 WAITING
+    r_wait = client.post(f"/api/p/agent_arena/invites/{iid}/skin", json={"chibi_skin": "gemini"})
+    assert r_wait.status_code == 200 and r_wait.json()["token_rotated"] is True
+    tok2 = r_wait.json()["token"]
+    assert tok2 != tok1
+
+    # 推进到 BOOTSTRAPPED（模拟 Agent 已拉取 Skill 并拿到本地凭证）
+    reg = _reg_of(arena_dir)
+    reg["pending_invites"][iid]["status"] = "BOOTSTRAPPED"
+    reg["pending_invites"][iid]["bootstrapped_at"] = "2026-12-23 10:00:00"
+    (arena_dir / "registry.json").write_text(json.dumps(reg, ensure_ascii=False), encoding="utf-8")
+
+    # BOOTSTRAPPED 阶段改皮肤：保留原 token 与原状态，不作废旧 .arena_secret.json
+    hash_boot = _reg_of(arena_dir)["pending_invites"][iid]["token_hash"]
+    r_boot = client.post(f"/api/p/agent_arena/invites/{iid}/skin", json={"chibi_skin": ""})
+    assert r_boot.status_code == 200
+    body = r_boot.json()
+    assert body["token_rotated"] is False and body["token"] == "" and body["invite_prompt"] == ""
+    assert body["invite"]["stage"] == "bootstrapped"
+    rec2 = _reg_of(arena_dir)["pending_invites"][iid]
+    assert rec2["status"] == "BOOTSTRAPPED"
+    assert rec2["token_hash"] == hash_boot and rec2["token_hash"] != hash0
+    assert verify_token_hash(tok2, rec2["token_hash"])
+    assert rec2["bootstrapped_at"] == "2026-12-23 10:00:00"
+
+
+def test_campaign_detail_cancel_dedupe_missing_exec_and_event_scan_cap(tmp_path: Path, monkeypatch: Any) -> None:
+    client, arena_dir, sim_dir = _make_client(tmp_path)
+    store = ArenaPluginStore(base_dir=arena_dir)
+    seat, _, _ = store.create_seat("cat_audit", "审计猫", sim_base_dir=sim_dir)
+    uid = "tm_20261201_audit1"
+
+    store.append_event(seat, "TOOL_SCAN", {"tool": "replay_start", "thought": "开局观察"}, mode="replay_campaign", sim_uid=uid, trade_date="20261201", sim_time="09:30:00")
+    # 同一 order_id 重复上报撤单
+    for _ in range(2):
+        store.append_event(seat, "ORDER_SUBMIT", {"kind": "order_cancel", "order_id": "ord_dup_1", "ts_code": "000938.SZ", "side": "BUY", "qty": 100, "price": 21.9, "reason": "盘口转弱撤单"}, mode="replay_campaign", sim_uid=uid, trade_date="20261201", sim_time="10:00:00")
+    # 无 order_id 时保留原行为
+    for _ in range(2):
+        store.append_event(seat, "ORDER_SUBMIT", {"kind": "order_cancel", "ts_code": "000938.SZ", "reason": "无单号撤单"}, mode="replay_campaign", sim_uid=uid, trade_date="20261201", sim_time="10:05:00")
+
+    camp_doc = {
+        "schema_version": 1, "agent_id": "cat_audit",
+        "campaigns": {uid: {
+            "replay_uid": uid, "name": "无成交审计局", "start_date": "20261201",
+            "campaign_days": 2, "initial_cash": 500000.0, "blind_mode": False,
+            "status": "FINISHED", "ended_at": "2026-12-23 10:00:00",
+            "final_summary": {"final_equity": 500100.0, "return_pct": 0.02, "days_completed": 2, "end_date": "20261202"},
+        }},
+    }
+    store.replay_campaigns_path("cat_audit").write_text(json.dumps(camp_doc, ensure_ascii=False), encoding="utf-8")
+    udir = sim_dir / "universes" / uid
+    udir.mkdir(parents=True)
+    (udir / "state.json").write_text(json.dumps({
+        "uid": uid, "initial_cash": 500000.0, "cash": 500100.0, "trade_date": "20261202", "positions": {},
+        "equity_curve": [
+            {"date": "20261201", "time": "09:30:00", "equity": 500000.0, "cash": 500000.0, "market_value": 0.0},
+            {"date": "20261202", "time": "15:00:00", "equity": 500100.0, "cash": 500100.0, "market_value": 0.0},
+        ],
+    }, ensure_ascii=False), encoding="utf-8")
+    # 不写 executions.jsonl：模拟缺失逐笔成交的旧局
+
+    r = client.get(f"/api/p/agent_arena/seats/cat_audit/campaigns/{uid}/detail")
+    assert r.status_code == 200
+    d = r.json()
+    assert d["summary"]["cancel_count"] == 3  # 1 次去重后的有单号撤单 + 2 次无单号撤单
+    cancel_rows = [row for row in d["timeline"] if row.get("category") == "cancel" and row.get("order_id") == "ord_dup_1"]
+    assert len(cancel_rows) == 1
+    dc = d["data_completeness"]
+    assert dc["has_executions"] is False
+    assert dc["level"] == "partial" and dc["level"] != "full"
+    assert "逐笔成交明细" in dc["missing_parts"]
+    assert "逐笔成交明细" in dc["notice"]
+    assert dc["events_truncated"] is False
+
+    # 事件日志超出扫描上限：返回标注截断
+    monkeypatch.setattr(_campaign_detail, "EVENTS_SCAN_MAX_LINES", 2)
+    d2 = client.get(f"/api/p/agent_arena/seats/cat_audit/campaigns/{uid}/detail").json()
+    assert d2["data_completeness"]["events_truncated"] is True
+    assert "超出扫描上限" in d2["data_completeness"]["notice"]

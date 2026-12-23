@@ -273,8 +273,17 @@ export async function handleModalSkinPickClick(host, ev, emitToast) {
     const sid = invBtn.getAttribute('data-aa-pick-invite-skin') || '';
     const iid = host._modal.invite.invite_id;
     const res = await host._ctx.api.post(`/invites/${encodeURIComponent(iid)}/skin`, { chibi_skin: sid });
-    host._modal.invite = res.invite || host._modal.invite;
+    const inv = res.invite || host._modal.invite || {};
+    host._modal.invite = inv;
     host._modal.inviteSkin = sid;
+    // BOOTSTRAPPED 阶段后端保留原 token 与握手阶段：不重置提示词与复制状态，避免作废已装机凭证
+    const keptStage = res.token_rotated === false && inv.stage === 'bootstrapped';
+    if (keptStage) {
+      host._modal.stage = 'bootstrapped';
+      emitToast(sid && CHIBI_SKINS[sid] ? `💌 已切换形象并保留当前邀请码与已装机状态：${CHIBI_SKINS[sid].label}` : '✨ 已设为自动认领并保留当前邀请码与已装机状态');
+      host._render?.();
+      return true;
+    }
     host._modal.text = res.invite_prompt || host._modal.text;
     host._modal.copied = false;
     host._render?.();

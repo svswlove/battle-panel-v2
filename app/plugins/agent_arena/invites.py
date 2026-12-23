@@ -340,13 +340,17 @@ def update_pending_invite_skin(store: Any, invite_id: str, chibi_skin: str) -> d
     raw_token = _STORE.generate_token()
     now_ts = time.time()
     ts_str = _STORE.now_str()
+    keep_token = False
     with store._tlock, exclusive_lock(store.registry_path):
         reg = store._load_registry_unlocked()
         inv = _ensure_invites_map(reg).get(iid)
         if not isinstance(inv, dict):
             raise KeyError(f"邀请票据不存在: {iid}")
-        if str(inv.get("status") or "").upper() not in ACTIVE_INVITE_STATUSES:
+        cur_status = str(inv.get("status") or "").upper()
+        if cur_status not in ACTIVE_INVITE_STATUSES:
             raise ValueError("邀请票据已失效，请换新码后再调整形象")
+        # BOOTSTRAPPED 阶段：只换形象、保留原 token 与握手状态，不作废已装机 Agent 的本地凭证
+        keep_token = cur_status == "BOOTSTRAPPED"
         existing = sorted([v for v in reg["agents"].values() if isinstance(v, dict)], key=lambda x: str(x.get("created_at") or ""))
         extra_skins = _SKINS.list_skin_packs(store).get("skins") or []
         _, _, norm_skin = _AV.resolve_new_seat_visuals(
@@ -355,20 +359,23 @@ def update_pending_invite_skin(store: Any, invite_id: str, chibi_skin: str) -> d
             chibi_skin=chibi_skin, extra_skins=extra_skins,
         )
         inv["chibi_skin"] = norm_skin
-        inv["token_hash"] = _STORE.hash_token(raw_token)
-        inv["status"] = "WAITING"
-        inv["bootstrapped_at"] = None
+        if not keep_token:
+            inv["token_hash"] = _STORE.hash_token(raw_token)
+            inv["status"] = "WAITING"
+            inv["bootstrapped_at"] = None
         inv["updated_at"] = ts_str
         inv["updated_ts"] = now_ts
         reg["updated_at"] = ts_str
         atomic_write_json_file(store.registry_path, reg, indent=2)
         inv_copy = copy.deepcopy(inv)
+    if keep_token:
+        return {"ok": True, "invite": _public_invite(inv_copy, now_ts=now_ts), "token": "", "token_rotated": False, "invite_prompt": ""}
     all_seats = store.list_seats()
     prompt = _STORE.render_invite_prompt(
         inv_copy, raw_token, mcp_port=store.mcp_port, existing_seats=all_seats,
         onboarding_mode=str(inv_copy.get("onboarding_mode") or "standard"), extra_skins=extra_skins,
     )
-    return {"ok": True, "invite": _public_invite(inv_copy, now_ts=now_ts), "token": raw_token, "invite_prompt": prompt}
+    return {"ok": True, "invite": _public_invite(inv_copy, now_ts=now_ts), "token": raw_token, "token_rotated": True, "invite_prompt": prompt}
 
 
 def register_invite_routes(router: APIRouter, store: Any, *, sim_base_dir: Path | None = None) -> None:
