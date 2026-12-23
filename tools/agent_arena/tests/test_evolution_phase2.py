@@ -100,6 +100,15 @@ def test_playbook_slots_dual_track_promotion_hard_lock_and_emergency_reset(tmp_p
     assert brief["active_n"] == 1
     assert estimate_tokens(brief) <= 120
 
+    # 5) 已淘汰招式不可再被 promote 回 ACTIVE / INCUBATING
+    manage_playbooks_op(storage, auth, seat, action="retire", session_epoch=1, playbook_id="P3_chop", reason="样本证伪淘汰")
+    with pytest.raises(ArenaValidationError) as exc_ret:
+        manage_playbooks_op(storage, auth, seat, action="promote", session_epoch=1, playbook_id="P3_chop", target_status="ACTIVE")
+    assert exc_ret.value.error_code == "playbook_retired"
+    with pytest.raises(ArenaValidationError) as exc_ret2:
+        manage_playbooks_op(storage, auth, seat, action="promote", session_epoch=1, playbook_id="P3_chop", target_status="INCUBATING")
+    assert exc_ret2.value.error_code == "playbook_retired"
+
 
 def test_1r_floor_min_lot_rounding_novice_unification_niche_and_semi_blind(tmp_path: Path) -> None:
     # 1R 分母防刷：10 元股价至少 0.15 元间距，0.5*ATR20=0.40 时至少 0.40 元间距
@@ -116,10 +125,20 @@ def test_1r_floor_min_lot_rounding_novice_unification_niche_and_semi_blind(tmp_p
     rounded = evaluate_min_lot_rounding(qty=100, ref_price=500.0, stop_loss_1r=460.0, equity=500000.0, is_incubating=True)
     assert rounded["blocked"] is False and rounded["min_lot_rounded"] is True
 
+    # 200/300 股整手同样受超尺度拦截（不得因 q != 100 绕过），非整手边界维持不拦
+    out_200 = evaluate_min_lot_rounding(qty=200, ref_price=1600.0, stop_loss_1r=1500.0, equity=500000.0, is_incubating=True)
+    assert out_200["blocked"] is True and out_200["error_code"] == "OUT_OF_ACCOUNT_SCALE"
+    out_300 = evaluate_min_lot_rounding(qty=300, ref_price=1600.0, stop_loss_1r=1500.0, equity=500000.0, is_incubating=True)
+    assert out_300["blocked"] is True and out_300["error_code"] == "OUT_OF_ACCOUNT_SCALE"
+    assert evaluate_min_lot_rounding(qty=150, ref_price=1000.0, stop_loss_1r=950.0, equity=500000.0, is_incubating=True)["blocked"] is False
+
     # 新手毕业统一门禁：有 8 笔成交 + risk_contract 但 0 条 ACTIVE 招式 -> 仍处于新手保护期！
     nov_seat = {"onboarding_mode": "novice"}
     assert is_novice_survival_active(nov_seat, self_contract={"max_single_position_pct": 40.0}, fill_count=8, active_playbook_count=0) is True
     assert is_novice_survival_active(nov_seat, self_contract={"max_single_position_pct": 40.0}, fill_count=8, active_playbook_count=1) is False
+    # 有 ACTIVE 招式但成交仅 5~7 笔 -> 不得提前毕业
+    assert is_novice_survival_active(nov_seat, self_contract={"max_single_position_pct": 40.0}, fill_count=5, active_playbook_count=1) is True
+    assert is_novice_survival_active(nov_seat, self_contract={"max_single_position_pct": 40.0}, fill_count=7, active_playbook_count=1) is True
 
     # 多宠感官透镜差异化：3 只宠物自动分到 3 种不同透镜
     seats_acc: list[dict[str, Any]] = []
@@ -134,10 +153,14 @@ def test_1r_floor_min_lot_rounding_novice_unification_niche_and_semi_blind(tmp_p
     spec = create_blind_spec("tm_semi", "20261223", semi_blind=True)
     masked = mask_payload(spec, {
         "mainline_top": [{"code": "881153.TI", "name": "航运", "rank": 1, "grade": "A", "mainline_score": 88.0, "height": 3}],
-        "quote": {"ts_code": "600256.SH", "name": "广汇能源", "prev_close": 8.0, "open": 8.0, "high": 8.4, "low": 7.8, "close": 8.2, "last": 8.2},
+        "quote": {"ts_code": "600256.SH", "name": "广汇能源", "prev_close": 8.0, "open": 8.0, "high": 8.4, "low": 7.8, "close": 8.2, "last": 8.2, "last_price": 8.2, "avg_cost": 8.1, "stop_loss_1r": 7.8},
     })
     assert masked["mainline_top"][0]["echelon_tag"] == "[主线题材SEC-A·热度#1·3连板]"
     assert "航运" not in json.dumps(masked, ensure_ascii=False)
     assert masked["quote"]["prev_close"] == 100.0
     assert masked["quote"]["close"] == 102.5
     assert masked["quote"]["high"] == 105.0
+    # 快照持仓价格字段同步归一化，避免泄漏真实价格
+    assert masked["quote"]["last_price"] == 102.5
+    assert masked["quote"]["avg_cost"] == 101.25
+    assert masked["quote"]["stop_loss_1r"] == 97.5

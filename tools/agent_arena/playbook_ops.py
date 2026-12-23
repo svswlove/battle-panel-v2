@@ -306,6 +306,8 @@ def manage_playbooks_op(
 
         if act == "promote":
             cur_st = str(cur.get("status") or "DRAFT").upper()
+            if cur_st == "RETIRED":
+                raise ArenaValidationError(f"已淘汰招式 {pid} 不可晋升（如需复用请新建版本或新招式）", error_code="playbook_retired")
             dst = str(target_status or ("INCUBATING" if cur_st == "DRAFT" else "ACTIVE")).upper()
             if cur_st == "DRAFT" and dst == "INCUBATING":
                 camp_eps = [e for e in _load_scope_episodes(storage, seat, "campaign") if str(e.get("playbook_id") or "") == pid]

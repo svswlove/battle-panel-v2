@@ -247,9 +247,11 @@ def is_novice_survival_active(
     """Spec v1.1 新手毕业统一门禁：必须名下拥有 ≥1 条实盘 ACTIVE 招式并绑定 risk_contract（堵死用 EXPLORE 刷 8 笔迷你单混毕业）。"""
     if not is_novice_candidate(seat):
         return False
-    if active_playbook_count is not None:
-        return not (int(active_playbook_count) >= 1 and bool(self_contract))
-    return not (int(fill_count) >= NOVICE_GRADUATION_FILLS and bool(self_contract))
+    if active_playbook_count is not None and int(active_playbook_count) < 1:
+        return True
+    if int(fill_count) < NOVICE_GRADUATION_FILLS:
+        return True
+    return not bool(self_contract)
 
 
 def validate_stop_loss_1r_floor(
@@ -291,7 +293,7 @@ def evaluate_min_lot_rounding(
     px = float(ref_price or 0.0)
     sl = float(stop_loss_1r or 0.0)
     eq = float(equity or 0.0)
-    if q != 100 or px <= 0 or eq <= 0:
+    if q <= 0 or q % 100 != 0 or px <= 0 or eq <= 0:
         return {"blocked": False, "min_lot_rounded": False}
     mv_pct = round(100.0 * px / eq * 100.0, 2)
     risk_pct = round(100.0 * max(0.0, px - sl) / eq * 100.0, 2) if (0 < sl < px) else 0.0
@@ -304,7 +306,7 @@ def evaluate_min_lot_rounding(
             "lot_mv_pct": mv_pct,
             "message": f"OUT_OF_ACCOUNT_SCALE：买入最小 1 手（100 股）单笔 1R 风险 {risk_pct:.2f}%（上限 {OUT_OF_SCALE_RISK_PCT}%）或市值占比 {mv_pct:.1f}%（上限 {OUT_OF_SCALE_MV_PCT:.0f}%）超出账户尺度，请换选单价更低标的。",
         }
-    rounded = bool(is_incubating and risk_pct > 0.5 and risk_pct <= MIN_LOT_ROUND_RISK_PCT + 1e-6 and mv_pct <= MIN_LOT_ROUND_MV_PCT + 1e-6)
+    rounded = bool(q == 100 and is_incubating and risk_pct > 0.5 and risk_pct <= MIN_LOT_ROUND_RISK_PCT + 1e-6 and mv_pct <= MIN_LOT_ROUND_MV_PCT + 1e-6)
     return {"blocked": False, "min_lot_rounded": rounded, "lot_risk_pct": risk_pct, "lot_mv_pct": mv_pct}
 
 

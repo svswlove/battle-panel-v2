@@ -461,7 +461,7 @@ def _mask_dict(spec: dict[str, Any], obj: dict[str, Any], *, cur_day: int | None
     if spec.get("semi_blind") and raw_code and not is_sector_item and normalize_ts_code(str(raw_code)):
         real_c = normalize_ts_code(str(raw_code))
         bp_seed = obj.get("prev_close") or obj.get("open") or obj.get("close") or obj.get("last")
-        for pk in ("open", "high", "low", "close", "last", "prev_close", "limit_up", "limit_down"):
+        for pk in ("open", "high", "low", "close", "last", "prev_close", "limit_up", "limit_down", "last_price", "avg_cost", "stop_loss_1r"):
             if pk in out and isinstance(out[pk], (int, float)) and not isinstance(out[pk], bool):
                 out[pk] = normalize_semi_blind_price(spec, real_c, out[pk], base_price=float(bp_seed) if bp_seed else None)
     return out
