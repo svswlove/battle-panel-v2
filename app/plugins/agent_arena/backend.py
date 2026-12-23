@@ -23,6 +23,7 @@ _KMARKS = load_sibling_module(__file__, __package__ or "", "agent_arena", "kline
 _LIFE = load_sibling_module(__file__, __package__ or "", "agent_arena", "seat_lifecycle")
 _COMP = load_sibling_module(__file__, __package__ or "", "agent_arena", "companion")
 _SKINS = load_sibling_module(__file__, __package__ or "", "agent_arena", "skin_packs")
+_STRENGTH = load_sibling_module(__file__, __package__ or "", "agent_arena", "pet_strength_adapter")
 
 
 class CreateSeatBody(BaseModel):
@@ -167,6 +168,7 @@ def register(ctx: Any, *, sim_base_dir: Optional[Path] = None) -> APIRouter:
                 "avatar_presets": _AV.list_avatar_preset_availability([], exclude_agent_id=""),
                 "chibi_skins": _AV.list_chibi_skin_availability([], exclude_agent_id="", extra_skins=_SKINS.list_skin_packs(store).get("skins")),
                 "skin_packs": _SKINS.public_skin_packs_summary(store),
+                "pet_profile": None,
             }
 
         names = _ALPHA.load_stock_names(ctx)
@@ -187,6 +189,8 @@ def register(ctx: Any, *, sim_base_dir: Optional[Path] = None) -> APIRouter:
             if isinstance(act_c, dict) else None
         )
 
+        disc_sum = _DISC.build_discipline_audit(ctx, store, seat, sim_base_dir=sim_base_dir, stock_names=names, events=events)["summary"]
+        pet_profile = _STRENGTH.build_pet_strength_profile(ctx, store, seat, all_seats=seats, account=account, hw_summary=hw["summary"], camp_overview=camp_ov, discipline_summary=disc_sum, sim_base_dir=sim_base_dir)
         return {
             "ok": True,
             "arena_enabled": _COMP.is_arena_enabled(store),
@@ -207,12 +211,13 @@ def register(ctx: Any, *, sim_base_dir: Optional[Path] = None) -> APIRouter:
             "campaign_stats": camp_ov.get("stats"),
             "style_meta": _STYLE.get_style_meta(seat.get("style_profile")),
             "sentinel": _STYLE.build_sentinel_status(store, seat, events=events, wake_inbox=wake_inbox),
-            "discipline_summary": _DISC.build_discipline_audit(ctx, store, seat, sim_base_dir=sim_base_dir, stock_names=names, events=events)["summary"],
+            "discipline_summary": disc_sum,
             "derby_brief": _DERBY.build_derby_brief(ctx, store, seats, sim_base_dir=sim_base_dir, stock_names=names),
             "theme_colors": _AV.list_theme_color_availability(seats, exclude_agent_id=active_id),
             "avatar_presets": _AV.list_avatar_preset_availability(seats, exclude_agent_id=active_id),
             "chibi_skins": _AV.list_chibi_skin_availability(seats, exclude_agent_id=active_id, extra_skins=_SKINS.list_skin_packs(store).get("skins")),
             "skin_packs": _SKINS.public_skin_packs_summary(store),
+            "pet_profile": pet_profile,
         }
 
     @router.post("/seats")
@@ -238,13 +243,7 @@ def register(ctx: Any, *, sim_base_dir: Optional[Path] = None) -> APIRouter:
     @router.post("/seats/{agent_id}/profile")
     def update_seat_profile(agent_id: str, body: UpdateSeatProfileBody) -> dict[str, Any]:
         try:
-            seat = store.update_seat_profile(
-                agent_id,
-                theme_color=body.theme_color,
-                chibi_skin=body.chibi_skin,
-                avatar=body.avatar,
-                name=body.name,
-            )
+            seat = store.update_seat_profile(agent_id, theme_color=body.theme_color, chibi_skin=body.chibi_skin, avatar=body.avatar, name=body.name)
             return {"ok": True, "seat": seat}
         except Exception as exc:  # noqa: BLE001
             _handle_err(exc)

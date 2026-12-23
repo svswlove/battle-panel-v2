@@ -9,6 +9,7 @@ from typing import Any
 
 from app.core import paths as _paths
 from app.plugins.agent_arena import campaigns as _camp, discipline as _disc, pick_alpha as _alpha, sentinel_style as _ss, store as _store
+from app.shared.plugin_kit import load_sibling_module
 
 BENCHMARK_CODES: tuple[tuple[str, str, str], ...] = (
     ("sh", "000001.SH", "上证指数"),
@@ -293,6 +294,7 @@ def build_performance_dashboard(
             "discipline": _disc.build_discipline_audit(ctx, store, None, sim_base_dir=sim_base_dir, stock_names=names),
             "style_meta": _ss.get_style_meta("balanced"),
             "sentinel": _ss.build_sentinel_status(store, None),
+            "pet_profile": None,
         }
 
     aid = str(seat["agent_id"])
@@ -362,6 +364,11 @@ def build_performance_dashboard(
         "avg_return_pct": round(sum(dojo_rets) / len(dojo_rets), 2) if dojo_rets else None,
     }
 
+    strength_adapter = load_sibling_module(__file__, __package__ or "", "agent_arena", "pet_strength_adapter")
+    pet_profile = strength_adapter.build_pet_strength_profile(
+        ctx, store, seat, account=acct, hw_summary=hw_sum, camp_overview=camp_ov,
+        discipline_summary=disc_sum, live_curve=curve, sim_base_dir=sim_dir,
+    )
     return {
         "curve": curve,
         "archive": {
@@ -379,4 +386,5 @@ def build_performance_dashboard(
         "discipline": disc_audit,
         "style_meta": _ss.get_style_meta(seat.get("style_profile")),
         "sentinel": _ss.build_sentinel_status(store, seat, events=all_events, wake_inbox=inbox),
+        "pet_profile": pet_profile,
     }

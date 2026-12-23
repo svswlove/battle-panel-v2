@@ -5,6 +5,7 @@ import { renderSpectateHandshakeModal } from './spectate_handshake.js?v=0.9.2';
 import { THEME_COLOR_META, THEME_COLOR_ORDER, labelOfThemeColor, renderChibiSkinGallery, renderProfileModal, themeColorClass } from './pixel_avatar.js?v=0.9.2';
 import { CHIBI_SKINS, renderPetAvatarImg, resolveChibiSkinId } from './companion_sprites.js?v=0.9.2';
 import { renderSkinPacksModal } from './skin_pack_modal.js?v=0.9.2';
+import { renderPetStrengthSection } from './pet_strength_view.js?v=0.9.2';
 
 function resolveSeatStatusBadge(seat) {
   if (!seat) return { text: '⚪ 暂无席位', cls: '', lost: false };
@@ -169,6 +170,7 @@ export function renderPetSoulCard(state) {
           <div class="aa-ap-bar"><div class="aa-ap-fill" style="width:${apPct}%"></div></div>
         </div>
       </div>
+      ${renderPetStrengthSection(state?.pet_profile, seat)}
       <div class="aa-list">${posHtml}</div>
     </section>
   `;
