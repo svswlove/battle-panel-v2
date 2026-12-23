@@ -551,11 +551,16 @@ def audit_discipline(
     is_red = gate_st == "red" or str(gates.get("emotion") or "").lower() == "red" or cap_zero
     gate_details = {
         "gate_status": "red" if is_red else gate_st,
-        "amv_regime": reg_state, "sentiment_stage": sent_stage, "sentiment_score": sent_score, "position_cap_pct": cap_pct,
+        "amv_regime": reg_state, "sentiment_stage": sent_stage, "sentiment_score": sent_score,
+        "position_cap_pct": cap_pct, "trend_baseline_ref_pct": cap_pct, "arena_blocking": not is_arena,
         "red_triggers": [k for k, v in (("position_cap_zero", cap_zero), ("bear_and_ebb_or_ice", bear_ice)) if v] or (["env_gate_red"] if is_red else []),
-        "rule": "position_cap_pct<=0 或 (amv_regime=='空' 且 sentiment_stage∈{'退潮','冰点'}) 时触发 RED_GATE 红灯禁开新仓；当 cap_pct>0 且情绪进入分歧/修复/发酵时自动转黄/绿灯放行",
+        "rule": (
+            "客观市场气象遥测（竞技场零拦截、零扣分）：trend_baseline_ref_pct 为面板右侧趋势基准参考值（非席位仓位上限），右侧趋势派可顺向控仓，冰点转折/左侧潜伏/动量突破等流派可自主逆向或突破利用"
+            if is_arena else
+            "position_cap_pct<=0 或 (amv_regime=='空' 且 sentiment_stage∈{'退潮','冰点'}) 时触发 RED_GATE 红灯禁开新仓；当 cap_pct>0 且情绪进入分歧/修复/发酵时自动转黄/绿灯放行"
+        ),
     }
-    if is_red:
+    if (not is_arena) and is_red:
         snap_txt = f"（当前 AMV={reg_state or '—'}、情绪={sent_stage or '—'}{f'/{sent_score}' if sent_score is not None else ''}、仓位上限={cap_pct if cap_pct is not None else '—'}%）"
         flags.append({"code": "RED_GATE", "label": "红灯硬干", "detail": f"当前情绪/仓位三道门处于红灯禁开仓状态{snap_txt}，强行开新仓属严重违纪", "severity": "violation"})
     if (not is_arena) and cap_pct is not None and float(cap_pct) > 0 and equity > 0 and (proj_ratio := (eq_info["market_value"] + order_val) / equity * 100.0) > float(cap_pct) + 1e-6:
@@ -568,7 +573,7 @@ def audit_discipline(
             day_pct = float(quote_or_bar["change_pct"])
         elif (pc := float(quote_or_bar.get("prev_close") or 0.0)) > 0 and (cur := float(quote_or_bar.get("close") or quote_or_bar.get("last") or px or 0.0)) > 0:
             day_pct = (cur / pc - 1.0) * 100.0
-    if day_pct is not None and float(day_pct) > chasing_th and not (bool(order.get("in_plan", False)) or str(order.get("logic_tag") or "") in ("计划打板", "计划突破")):
+    if (not is_arena) and day_pct is not None and float(day_pct) > chasing_th and not (bool(order.get("in_plan", False)) or str(order.get("logic_tag") or "") in ("计划打板", "计划突破")):
         flags.append({"code": "CHASING_HIGH", "label": "情绪追高", "detail": f"当日涨幅 {float(day_pct):.2f}% > {chasing_th:.1f}% 且未标注计划内打板/突破", "severity": "warn"})
     max_single = float(cfg.get("max_single_pos_pct", 0.35))
     existing_mv = float(ep.get("market_value") or 0.0) if isinstance(ep := (state.get("positions") or {}).get(ts_code), dict) else 0.0

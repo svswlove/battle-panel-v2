@@ -44,10 +44,10 @@ ReplayWatchlistBody = create_model("ReplayWatchlistBody", __base__=ReplaySession
 
 _OrderBase = create_model("_OrderBase", side=(str, "BUY"), qty=(_OptI, None), position_pct=(_OptF, None), price=(_OptF, None), stop_loss_1r=(_OptF, None), logic_tag=(str, ""), mood_tag=(str, ""), note=(str, ""), in_plan=(bool, False), force_override=(bool, False), override_reason=(str, ""))
 OrderBody = create_model("OrderBody", __base__=_OrderBase, ts_code=(str, ""), code=(str, ""), name=(str, ""), limit_price=(_OptF, None), order_type=(str, "limit"), quote=(_OptD, None), allow_duplicate=(bool, False))
-DojoOrderBody = create_model("DojoOrderBody", __base__=_OrderBase, order_type=(str, "market"), candidate_id=(_OptS, None), weight=(_OptF, None))
+DojoOrderBody = create_model("DojoOrderBody", __base__=_OrderBase, order_type=(str, "market"), candidate_id=(_OptS, None), weight=(_OptF, None), arena_agent_id=(_OptS, None))
 DojoCondOrderBody = create_model("DojoCondOrderBody", type=(str, "stop_loss"), side=(_OptS, None), qty=(int, 0), trigger_price=(_OptF, None), trail_pct=(_OptF, None), pct=(_OptF, None), note=(str, ""))
 CondOrderBody = create_model("CondOrderBody", __base__=DojoCondOrderBody, ts_code=(str, ""), code=(str, ""), name=(str, ""), order_type=(str, "market"), limit_price=(_OptF, None), valid_until=(_OptS, None))
-DojoStartBody = create_model("DojoStartBody", scenario=(str, "random_blind"), blind=(Optional[bool], None), mode=(_OptS, None), train_view=(_OptS, None), ts_code=(_OptS, None), code=(_OptS, None), start_date=(_OptS, None), start_time=(_OptS, None), filter_flat=(bool, False), base_pos_pct=(float, 0.0), initial_cash=(float, DEFAULT_INITIAL_CASH), mistake_id=(_OptS, None), seed=(_OptI, None), target_days=(_OptI, None))
+DojoStartBody = create_model("DojoStartBody", scenario=(str, "random_blind"), blind=(Optional[bool], None), mode=(_OptS, None), train_view=(_OptS, None), ts_code=(_OptS, None), code=(_OptS, None), start_date=(_OptS, None), start_time=(_OptS, None), filter_flat=(bool, False), base_pos_pct=(float, 0.0), initial_cash=(float, DEFAULT_INITIAL_CASH), mistake_id=(_OptS, None), seed=(_OptI, None), target_days=(_OptI, None), meta=(_OptD, None))
 MistakeCreateBody = create_model("MistakeCreateBody", source_uid=(str, ""), source_mode=(str, ""), ts_code=(str, ...), name=(str, ""), entry_date=(str, ""), exit_date=(str, ""), pnl_pct=(float, 0.0), r_multiple=(_OptF, None), mistake_tags=(list[str], Field(default_factory=list)), note=(str, ""))
 
 # ------------------------------------------------------------ 行情解析与通用辅助
@@ -368,6 +368,9 @@ def register(ctx: Any) -> APIRouter:
     def dojo_start(body: Optional[DojoStartBody] = None) -> dict[str, Any]:
         b = body or DojoStartBody()
         session = _call(_dojo.start_session, store, md, scenario=b.scenario, blind=b.blind, mode=b.mode, train_view=b.train_view, ts_code=b.ts_code or b.code, start_date=b.start_date, start_time=b.start_time, filter_flat=b.filter_flat, base_pos_pct=b.base_pos_pct, initial_cash=b.initial_cash, mistake_id=b.mistake_id, seed=b.seed, target_days=b.target_days)
+        if isinstance(b.meta, dict) and b.meta and (st := store.get_universe(session["uid"])) is not None:
+            st.setdefault("meta", {}).update({k: v for k, v in b.meta.items() if k != "dojo"})
+            store.save_universe(st)
         return {"ok": True, "uid": session["uid"], "session": session}
 
     @router.get("/dojo/{uid}")
@@ -399,7 +402,11 @@ def register(ctx: Any) -> APIRouter:
         return {"ok": True, "uid": uid, **_call(_dojo.step_session, uid, store, md, step=b.step, minutes=b.minutes, target_time=b.target_time, pass_action=b.pass_action, allocations=b.allocations)}
 
     @router.post("/dojo/{uid}/order")
-    def dojo_order(uid: str, body: DojoOrderBody) -> dict[str, Any]: return {"uid": uid, **_call(_dojo.place_dojo_order, uid, store, md, body.model_dump())}
+    def dojo_order(uid: str, body: DojoOrderBody) -> dict[str, Any]:
+        if body.arena_agent_id and (st := store.get_universe(uid)) is not None and not (st.get("meta") or {}).get("arena_agent_id"):
+            st.setdefault("meta", {})["arena_agent_id"] = body.arena_agent_id
+            store.save_universe(st)
+        return {"uid": uid, **_call(_dojo.place_dojo_order, uid, store, md, body.model_dump())}
 
     @router.post("/dojo/{uid}/reveal")
     def dojo_reveal(uid: str, body: Optional[DojoRevealBody] = None) -> dict[str, Any]: return {"ok": True, "uid": uid, **_call(_dojo.reveal_session, uid, store, md, allocations=(body or DojoRevealBody()).allocations)}  # type: ignore[valid-type]

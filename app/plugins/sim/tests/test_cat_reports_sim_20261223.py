@@ -76,8 +76,9 @@ def test_live_quote_phase_distinguishes_0925_open_auction() -> None:
 
 
 def test_audit_discipline_red_gate_includes_gate_details_and_auto_clears_on_warmth() -> None:
-    state = {"initial_cash": 500000.0, "cash": 500000.0, "positions": {}, "meta": {"arena_agent_id": "xiaoqiao"}}
-    order = {"ts_code": "600256.SH", "side": "BUY", "qty": 9100, "price": 8.24}
+    human_state = {"initial_cash": 500000.0, "cash": 500000.0, "positions": {}, "meta": {}}
+    arena_state = {"initial_cash": 500000.0, "cash": 500000.0, "positions": {}, "meta": {"arena_agent_id": "xiaoqiao"}}
+    order = {"ts_code": "600256.SH", "side": "BUY", "qty": 9100, "price": 8.24, "change_pct": 8.5}
 
     env_ice = {
         "regime": {"state": "空"},
@@ -85,16 +86,25 @@ def test_audit_discipline_red_gate_includes_gate_details_and_auto_clears_on_warm
         "position_cap_pct": 15,
         "gate_status": _derive_gate_status("空", "冰点", 15),
     }
-    res_ice = audit_discipline(order, state, env_ice)
-    assert "RED_GATE" in res_ice["flag_codes"]
+    # 人类模拟盘：维持 RED_GATE / CHASING_HIGH 纪律提醒与冷静期确认
+    res_human = audit_discipline(order, human_state, env_ice)
+    assert "RED_GATE" in res_human["flag_codes"]
+    assert "CHASING_HIGH" in res_human["flag_codes"]
+    assert res_human["requires_cooldown"] is True
+    assert "39.09" in res_human["flags"][0]["detail"]
+
+    # Agent Arena 席位：去单一流派择时钢印，冰点弱转强或 >7% 突破均零拦截、零违纪标签，仅保留客观遥测
+    res_ice = audit_discipline(order, arena_state, env_ice)
+    assert res_ice["flag_codes"] == []
+    assert res_ice["requires_cooldown"] is False
+    assert res_ice["is_compliant"] is True
     gd = res_ice["gate_details"]
-    assert gd["gate_status"] == "red"
+    assert gd["arena_blocking"] is False
     assert gd["amv_regime"] == "空"
     assert gd["sentiment_stage"] == "冰点"
     assert gd["sentiment_score"] == 39.09
-    assert gd["position_cap_pct"] == 15
+    assert gd["trend_baseline_ref_pct"] == 15
     assert "bear_and_ebb_or_ice" in gd["red_triggers"]
-    assert "39.09" in res_ice["flags"][0]["detail"]
 
     env_warm = {
         "regime": {"state": "空"},
@@ -102,7 +112,7 @@ def test_audit_discipline_red_gate_includes_gate_details_and_auto_clears_on_warm
         "position_cap_pct": 15,
         "gate_status": _derive_gate_status("空", "分歧", 15),
     }
-    res_warm = audit_discipline(order, state, env_warm)
+    res_warm = audit_discipline(order, human_state, env_warm)
     assert "RED_GATE" not in res_warm["flag_codes"]
     assert res_warm["gate_details"]["gate_status"] == "yellow"
     assert res_warm["is_compliant"] is True
@@ -113,6 +123,9 @@ def test_audit_discipline_red_gate_includes_gate_details_and_auto_clears_on_warm
         "position_cap_pct": 0,
         "gate_status": _derive_gate_status("空", "分歧", 0),
     }
-    res_cap0 = audit_discipline(order, state, env_cap0)
-    assert "RED_GATE" in res_cap0["flag_codes"]
-    assert "position_cap_zero" in res_cap0["gate_details"]["red_triggers"]
+    res_cap0_human = audit_discipline(order, human_state, env_cap0)
+    assert "RED_GATE" in res_cap0_human["flag_codes"]
+    assert "position_cap_zero" in res_cap0_human["gate_details"]["red_triggers"]
+    res_cap0_arena = audit_discipline(order, arena_state, env_cap0)
+    assert res_cap0_arena["flag_codes"] == []
+    assert res_cap0_arena["requires_cooldown"] is False
