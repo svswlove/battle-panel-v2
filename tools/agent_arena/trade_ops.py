@@ -10,7 +10,7 @@ from tools.agent_arena import blind_mask as _bm, replay_ops as _replay_ops, spec
 from tools.agent_arena.auth import ArenaError, ArenaValidationError, AuthManager
 from tools.agent_arena.panel_client import PanelClient, normalize_ts_code
 from tools.agent_arena.storage import ArenaStorage, atomic_write_json, exclusive_lock, now_str, read_json_safe
-from tools.agent_arena.style_profiles import count_novice_qualified_fills, is_novice_candidate, normalize_risk_contract, validate_style_order_limits, validate_style_wake_rules
+from tools.agent_arena.style_profiles import normalize_risk_contract, resolve_novice_qualified_fills, validate_style_order_limits, validate_style_wake_rules
 from tools.agent_arena.validators import (
     ToolTraceRecorder,
     check_evidence_fingerprint,
@@ -147,7 +147,8 @@ def place_order_op(
             acct_detail = None
     soul_cap = storage.load_soul_capsule(seat["agent_id"])
     self_contract = soul_cap.get("risk_contract") if isinstance(soul_cap.get("risk_contract"), dict) else None
-    novice_fills = count_novice_qualified_fills(storage.read_events(seat["agent_id"], event_type="ORDER_FILL", limit=0)) if is_novice_candidate(seat) else 0
+    extra_ex = {target_uid: acct_detail["executions"]} if (isinstance(acct_detail, dict) and isinstance(acct_detail.get("executions"), list) and mode != "dojo") else None
+    novice_fills = resolve_novice_qualified_fills(storage, seat, panel=panel, extra_executions=extra_ex)
     style_check = validate_style_order_limits(
         seat.get("style_profile"),
         ts_code=validated["ts_code"], side=validated["side"], qty=validated["qty"], position_pct=validated["position_pct"],

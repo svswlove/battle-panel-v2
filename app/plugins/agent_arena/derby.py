@@ -382,7 +382,7 @@ def build_derby_dashboard(
         aid, aname = str(s["agent_id"]), str(s.get("name") or s["agent_id"])
         soul = store.load_soul_capsule(aid)
         rc = _extract_risk_contract(s, soul)
-        all_evs = store.read_events(aid, limit=360)
+        all_evs = store.read_events(aid, limit=0)
         disc_sum = _DISC.build_discipline_audit(ctx, store, s, sim_base_dir=sim_dir, stock_names=names, events=all_evs)["summary"]
         mood = _ALPHA.derive_pet_mood(s, soul, None, None)
         act_rep = active_replay_by_seat.get(aid)
@@ -401,7 +401,7 @@ def build_derby_dashboard(
             track_inputs.append({"agent_id": aid, "name": aname, "theme_color": s.get("theme_color"), "theme_color_var": s.get("theme_color_var"), "chibi_skin": s.get("chibi_skin"), "avatar": s.get("avatar"), "initial_cash": (acct or {}).get("initial_cash") or 500000.0, "points": pts})
             cf_bundles.append({
                 "agent_id": aid, "name": aname,
-                "events": [e for e in all_evs if str(e.get("mode") or "live_paper") == "live_paper"],
+                "events": [e for e in all_evs[-360:] if str(e.get("mode") or "live_paper") == "live_paper"],
                 "positions": (acct or {}).get("positions") or [],
                 "wake_rules": store.load_wake_rules(aid), "blind_spec": None,
             })

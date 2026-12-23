@@ -18,6 +18,7 @@ _ALPHA = load_sibling_module(__file__, __package__ or "", "agent_arena", "pick_a
 _PS = load_sibling_module(__file__, __package__ or "", "agent_arena", "pet_strength")
 _STRENGTH = load_sibling_module(__file__, __package__ or "", "agent_arena", "pet_strength_adapter")
 _RDATA = load_sibling_module(__file__, __package__ or "", "agent_arena", "campaign_replay_data")
+_DISC = load_sibling_module(__file__, __package__ or "", "agent_arena", "discipline")
 
 EVENTS_SCAN_MAX_BYTES = 32 * 1024 * 1024  # 单次复盘事件日志扫描字节上限
 EVENTS_SCAN_MAX_LINES = 200000             # 单次复盘事件日志扫描行数上限
@@ -157,7 +158,8 @@ def build_campaign_detail(
         0 if status_raw == "ACTIVE" else int(round(_PS.XP_DUNGEON_COMPLETION * (_PS.SQUAD_BONUS_MULTIPLIER if is_squad else 1.0)))
     )
     pass_cnt = int(fs.get("pass_count") if fs.get("pass_count") is not None else sum(1 for d in decs if str(d.get("action") or "").upper() == "PASS"))
-    viol_cnt = int(fs.get("violation_count") if fs.get("violation_count") is not None else sum(1 for d in decs if d.get("discipline_flags")))
+    dec_viols = sum(1 for d in decs if any(f in _DISC._VIOLATION_FLAGS for f in (d.get("discipline_flags") or [])))
+    viol_cnt = max(int(fs.get("violation_count") or 0), dec_viols, int(fifo.get("violation_buy_count") or 0), int(counters.get("force_override_events") or 0))
     days_done = max(1, int(fs.get("days_completed") or rm.get("day_index") or rec.get("day_index") or 1))
     camp_strength = _PS.compute_pet_strength({
         "return_pct": ret_pct, "recent_return_pct": ret_pct, "best_win_pct": fifo["best_win_pct"],

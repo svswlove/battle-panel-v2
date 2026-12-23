@@ -349,16 +349,14 @@ def collect_pet_strength_inputs(
     # 组队同台次数（仅读本宠自身战役元数据，杜绝删他宠掉级）
     squad_appearances = _count_squad_appearances(campaigns_map)
 
-    # 统一事件口径窗口（500 条），避免 /state(120) 与 /performance(500) 雷达分叉
-    eff_hw_summary = hw_summary
-    eff_disc_summary = discipline_summary
-    if len(all_events) > 120 or eff_hw_summary is None or eff_disc_summary is None:
-        canonical_events = all_events[-500:]
+    # 统一全量事件口径，杜绝 /state、/performance 与 /discipline 因事件窗口截断产生雷达分叉
+    eff_hw_summary, eff_disc_summary = hw_summary, discipline_summary
+    if eff_hw_summary is None or eff_disc_summary is None:
         stock_names = _ALPHA.load_stock_names(ctx) if ctx is not None else {}
-        eff_hw_summary = _ALPHA.build_pick_alpha_homework(ctx, canonical_events, stock_names)["summary"]
-        eff_disc_summary = _DISC.build_discipline_audit(
-            ctx, store, seat, sim_base_dir=sim_dir, stock_names=stock_names, events=canonical_events,
-        )["summary"]
+        if eff_hw_summary is None:
+            eff_hw_summary = _ALPHA.build_pick_alpha_homework(ctx, all_events, stock_names)["summary"]
+        if eff_disc_summary is None:
+            eff_disc_summary = _DISC.build_discipline_audit(ctx, store, seat, sim_base_dir=sim_dir, stock_names=stock_names, events=all_events)["summary"]
 
     # 汇总实盘与全部副本宇宙的 FIFO 平仓指标
     sim_uid = str(seat.get("sim_uid") or f"arena_{aid}")

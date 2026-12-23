@@ -348,10 +348,9 @@ class SimPaperServiceAdapter:
             in_sess, sess_msg = (True, "allow_off_hours") if allow_off_hours else self._session_status(st)
             nm, order_id, ts_str = str(name or self.md.get_stock_name(ts) or ts), f"sim_{d8}_{uuid.uuid4().hex[:8]}", f"{date8_to_iso(d8)} {hms}"
             order_req: dict[str, Any] = {
-                "order_id": order_id, "ts_code": ts, "name": nm, "side": side_u, "qty": qty_i,
-                "order_type": otype, "price": price, "trade_date": d8, "ts": ts_str,
-                "tag": str(m_dict.get("logic_tag") or ""), "logic_tag": str(m_dict.get("logic_tag") or ""),
-                "mood_tag": str(m_dict.get("mood_tag") or ""), "stop_loss_1r": m_dict.get("stop_loss_1r"),
+                "order_id": order_id, "ts_code": ts, "name": nm, "side": side_u, "qty": qty_i, "order_type": otype, "price": price, "trade_date": d8, "ts": ts_str,
+                "tag": str(m_dict.get("logic_tag") or ""), "logic_tag": str(m_dict.get("logic_tag") or ""), "mood_tag": str(m_dict.get("mood_tag") or ""),
+                "stop_loss_1r": m_dict.get("stop_loss_1r"), "source": str(source or "manual"), "cond_id": m_dict.get("cond_id"),
             }
             q5 = bar_in = prev_close = None
             if self.is_replay_mode:
@@ -379,7 +378,8 @@ class SimPaperServiceAdapter:
                 self.store.append_decision(self.uid, {"order_id": order_id, "trade_date": d8, "ts": ts_str, "action": side_u, "ts_code": ts, "logic_tag": order_req["logic_tag"], "mood_tag": order_req["mood_tag"], "stop_loss_1r": order_req["stop_loss_1r"], "note": str(note or "")})
                 order_out = {**_exec_to_paper_trade(execution), "order_type": otype, **({"limit_price": round_price(float(price), ts)} if (otype == "limit" and price is not None) else {})}
                 if status == "PARTIAL" and otype == "limit" and (rem_qty := int(match_res.get("remaining_qty") or 0)) > 0:
-                    st.setdefault("pending_orders", []).append(_make_pending_rec(order_id, ts, nm, side_u, qty_i, float(price or execution["price"]), otype, d8, ts_str, status="PARTIAL", filled_qty=int(execution["qty"]), filled_price=float(execution["price"]), source=source, note=note))
+                    po_p = {**_make_pending_rec(order_id, ts, nm, side_u, qty_i, float(price or execution["price"]), otype, d8, ts_str, status="PARTIAL", filled_qty=int(execution["qty"]), filled_price=float(execution["price"]), source=source, note=note), "logic_tag": order_req["logic_tag"], **({"cond_id": order_req["cond_id"]} if order_req.get("cond_id") else {})}
+                    st.setdefault("pending_orders", []).append(po_p)
                     self._sync_frozen_fields(st)
                     order_out.update({"status": "PARTIAL", "qty": qty_i, "filled_qty": int(execution["qty"])})
                     warnings.append(f"部分成交 {execution['qty']}/{qty_i} 股，剩余 {rem_qty} 股已挂单排队")
@@ -387,7 +387,7 @@ class SimPaperServiceAdapter:
                     warnings.append(f"部分成交 {execution['qty']} 股（单 Bar 流动性占比上限）")
             else:
                 fb_px = float((q5 or {}).get("last") or (bar_in or {}).get("close") or prev_close or 0.0)
-                po = _make_pending_rec(order_id, ts, nm, side_u, qty_i, float(price if price is not None else fb_px), otype, d8, ts_str, source=source, note=note)
+                po = {**_make_pending_rec(order_id, ts, nm, side_u, qty_i, float(price if price is not None else fb_px), otype, d8, ts_str, source=source, note=note), "logic_tag": order_req["logic_tag"], **({"cond_id": order_req["cond_id"]} if order_req.get("cond_id") else {})}
                 st.setdefault("pending_orders", []).append(po)
                 self._sync_frozen_fields(st)
                 order_out = _pending_to_paper_order(po)
@@ -502,10 +502,12 @@ class SimPaperServiceAdapter:
                 c_lp = item.get("limit_price")
                 c_lp = item.get("trigger_price") if (c_otype == "limit" and (c_lp is None or float(c_lp) <= 0)) else c_lp
                 try:
-                    res = self.place(code, item["side"], int(item.get("qty") or 0), price=float(c_lp) if (c_otype == "limit" and c_lp is not None) else None, order_type=c_otype, quote=q, source="conditional", note=item.get("detail") or "", allow_off_hours=force)
+                    eff_qty = int(item.get("qty") or 0) or (compute_available_qty((st.get("positions") or {}).get(code), d8, code, state=st) if item["side"] == "SELL" else 0)
+                    if eff_qty <= 0: continue
+                    res = self.place(code, item["side"], eff_qty, price=float(c_lp) if (c_otype == "limit" and c_lp is not None) else None, order_type=c_otype, quote=q, source="conditional", note=item.get("detail") or "", meta={"logic_tag": f"条件单:{item.get('type') or 'stop_loss'}", "cond_id": item.get("cond_id")}, allow_off_hours=force)
                     st2 = self._state()
                     if (co := _find_cond(st2, item["cond_id"])) is not None:
-                        co["status"], co["closed_at"] = "TRIGGERED", f"{date8_to_iso(d8)} {hms}"
+                        co["status"], co["closed_at"], co["triggered_at"], co["triggered_threshold"] = "TRIGGERED", f"{date8_to_iso(d8)} {hms}", f"{date8_to_iso(d8)} {hms}", (item["trigger_line"] if item.get("trigger_line") is not None else co.get("triggered_threshold"))
                     self._commit_state(st2, mirror=False)
                     done_list.append({"cond_id": item["cond_id"], "code": code, "order": res.get("order")})
                 except Exception:  # noqa: BLE001
@@ -686,11 +688,8 @@ def load_legacy_paper_executions(md: SimMarketData, *, legacy_dir: Path | str | 
         return {"available": False, "source_file": str(trades_path), "executions": [], "decisions": [], "initial_cash": DEFAULT_INITIAL_CASH, "cash": DEFAULT_INITIAL_CASH, "realized_pnl": 0.0}
     acct_doc: dict[str, Any] = {}
     if (acct_path := base / "paper_account.json").is_file():
-        try:
-            if isinstance(parsed := json.loads(acct_path.read_text(encoding="utf-8")), dict):
-                acct_doc = parsed
-        except (OSError, ValueError):
-            pass
+        with contextlib.suppress(OSError, ValueError):
+            if isinstance(parsed := json.loads(acct_path.read_text(encoding="utf-8")), dict): acct_doc = parsed
     execs, decs = [], []
     for idx, tr in enumerate(filled_rows):
         if (row := _parse_legacy_row(tr, md)) is None:

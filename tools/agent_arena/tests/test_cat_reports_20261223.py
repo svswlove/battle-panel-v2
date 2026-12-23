@@ -420,8 +420,18 @@ def test_three_layer_evolution_novice_guard_graduation_and_derby_contract(tmp_pa
     st.append_event(agent_id="nov_cat", sim_uid="arena_nov_cat", mode="live_paper", session_epoch=1, event_type="ORDER_FILL", payload={"side": "SELL", "order_id": "s_1"})
     st.append_event(agent_id="nov_cat", sim_uid="arena_nov_cat", mode="live_paper", session_epoch=1, event_type="ORDER_FILL", payload={"side": "BUY", "execution": {"order_id": "ord_nov", "side": "BUY"}})
     assert svc.get_account_state(tok_nov)["style_rules"]["position_sizing_mode"] == "novice_survival_guard"
-    for i in range(7):
+    for i in range(5):
         st.append_event(agent_id="nov_cat", sim_uid="arena_nov_cat", mode="replay_campaign", session_epoch=1, event_type="ORDER_FILL", payload={"side": "BUY", "execution": {"order_id": f"ord_rep_{i}", "side": "BUY"}})
+    # 其余 2 笔为限价挂单延迟成交（仅落在 sim/universes/arena_nov_cat/executions.jsonl，无 ORDER_FILL 事件）+ 1 笔重复 order_id 验证去重
+    sim_u = tmp_path / "sim" / "universes" / "arena_nov_cat"
+    sim_u.mkdir(parents=True, exist_ok=True)
+    (sim_u / "executions.jsonl").write_text(
+        json.dumps({"order_id": "ord_nov", "side": "BUY", "qty": 9100, "price": 8.24}) + "\n"
+        + json.dumps({"order_id": "ord_pend_delay_1", "side": "BUY", "qty": 1000, "price": 8.10}) + "\n"
+        + json.dumps({"order_id": "ord_pend_delay_2", "side": "BUY", "qty": 1000, "price": 8.05}) + "\n"
+        + json.dumps({"order_id": "ord_sell_ignore", "side": "SELL", "qty": 1000, "price": 8.50}) + "\n",
+        encoding="utf-8",
+    )
     svc.set_wake_rules(
         tok_nov, session_epoch=1,
         rules=[{"rule_id": "w1", "type": "price_above", "ts_code": "600256.SH", "threshold": 8.50}],

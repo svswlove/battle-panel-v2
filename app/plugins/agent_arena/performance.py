@@ -299,7 +299,7 @@ def build_performance_dashboard(
 
     aid = str(seat["agent_id"])
     sim_dir = Path(sim_base_dir).resolve() if sim_base_dir is not None else _paths.plugin_out_dir("sim").resolve()
-    all_events = list(events) if events is not None else store.read_events(aid, limit=500)
+    all_events = list(events) if events is not None else store.read_events(aid, limit=0)
     inbox = list(wake_inbox) if wake_inbox is not None else store.read_wake_inbox(aid, limit=30)
     acct = account if account is not None else _alpha.read_sim_account(seat["sim_uid"], sim_base_dir=sim_dir)
     hw_sum = hw_summary if hw_summary is not None else _alpha.build_pick_alpha_homework(ctx, all_events, names)["summary"]

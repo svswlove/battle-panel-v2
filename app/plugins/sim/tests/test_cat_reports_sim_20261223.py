@@ -7,6 +7,8 @@ from pathlib import Path
 from app.plugins.sim._helpers import live_quote_phase
 from app.plugins.sim.market_data import SimMarketData, _derive_gate_status
 from app.plugins.sim.matching import audit_discipline
+from app.plugins.sim.paper_bridge import SimPaperServiceAdapter
+from app.plugins.sim.store import SimStore
 
 
 class _ReviewDirCtx:
@@ -129,3 +131,51 @@ def test_audit_discipline_red_gate_includes_gate_details_and_auto_clears_on_warm
     res_cap0_arena = audit_discipline(order, arena_state, env_cap0)
     assert res_cap0_arena["flag_codes"] == []
     assert res_cap0_arena["requires_cooldown"] is False
+
+
+def test_paper_bridge_evaluate_resolves_zero_qty_sell_cond_and_records_cond_metadata(tmp_path: Path, monkeypatch) -> None:
+    import datetime as _dt
+    from app.plugins.sim import matching as _m
+
+    store = SimStore(tmp_path / "sim")
+    store.create_universe(name="Arena Cond Test", mode="live_paper", initial_cash=100000.0, uid="arena_cond_test")
+    md = SimMarketData(ctx=None)
+    adapter = SimPaperServiceAdapter(store, md, ctx=None, uid="arena_cond_test", is_replay_mode=False)
+
+    monkeypatch.setattr(_m, "now_beijing", lambda: _dt.datetime(2026, 12, 15, 14, 45, 0))
+    buy_quote = {"last": 10.00, "pre_close": 9.90, "open": 9.95, "fresh": True, "bid1_p": 9.99, "bid1_v": 50000, "ask1_p": 10.00, "ask1_v": 50000}
+    adapter.place("600256.SH", "BUY", 1000, price=10.00, order_type="limit", quote=buy_quote, meta={"stop_loss_1r": 9.50}, allow_off_hours=True)
+
+    st = store.get_universe("arena_cond_test")
+    assert st is not None
+    st["cond_orders"] = [{
+        "cond_id": "cond_gap_01", "id": "cond_gap_01", "ts_code": "600256.SH", "code": "600256.SH",
+        "name": "广汇能源", "type": "stop_loss", "side": "SELL", "qty": 0,
+        "trigger_price": 9.50, "order_type": "market", "status": "ACTIVE", "created_at": "2026-12-15 14:50:00",
+    }]
+    store.save_universe(st)
+
+    monkeypatch.setattr(_m, "now_beijing", lambda: _dt.datetime(2026, 12, 16, 9, 30, 5))
+    gap_quote = {
+        "last": 8.92, "pre_close": 9.80, "open": 8.92, "fresh": True,
+        "bid1_p": 8.92, "bid1_v": 50000, "ask1_p": 8.93, "ask1_v": 50000,
+    }
+    res = adapter.evaluate({"600256.SH": gap_quote}, force=True)
+    assert len(res["triggered"]) == 1
+    assert res["triggered"][0]["cond_id"] == "cond_gap_01"
+
+    execs = store.load_executions("arena_cond_test")
+    assert len(execs) == 2
+    ex = execs[1]
+    assert ex["side"] == "SELL"
+    assert ex["qty"] == 1000
+    assert ex["source"] == "conditional"
+    assert ex["cond_id"] == "cond_gap_01"
+    assert ex["logic_tag"] == "条件单:stop_loss"
+
+    st_after = store.get_universe("arena_cond_test")
+    assert st_after is not None
+    assert st_after["positions"] == {}
+    co_after = st_after["cond_orders"][0]
+    assert co_after["status"] == "TRIGGERED"
+    assert co_after["triggered_at"] == "2026-12-16 09:30:05"

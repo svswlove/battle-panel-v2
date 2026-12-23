@@ -175,13 +175,14 @@ def register(ctx: Any, *, sim_base_dir: Optional[Path] = None) -> APIRouter:
             }
 
         names = _ALPHA.load_stock_names(ctx)
-        events = store.read_events(active_id, limit=120)
+        all_events = store.read_events(active_id, limit=0)
+        events = all_events[-120:]
         wake_rules = [{**r, "name": _ALPHA.stock_name_of(str(r.get("ts_code") or ""), names)} if (isinstance(r, dict) and r.get("ts_code") and not r.get("name")) else r for r in store.load_wake_rules(active_id)]
         wake_inbox_all = store.read_wake_inbox(active_id, limit=30)
         wake_inbox = [w for w in wake_inbox_all if str(w.get("mode") or "live_paper") != "replay_campaign"][-20:]
         soul = store.load_soul_capsule(active_id)
         account = _ALPHA.read_sim_account(seat["sim_uid"], sim_base_dir=sim_base_dir)
-        hw = _ALPHA.build_pick_alpha_homework(ctx, events, names)
+        hw = _ALPHA.build_pick_alpha_homework(ctx, all_events, names)
         funnel = _ALPHA.build_scout_funnel(events, wake_inbox, names)
         mood = _ALPHA.derive_pet_mood(seat, soul, account, hw["summary"])
         unread_cnt = sum(1 for w in wake_inbox if not w.get("read"))
@@ -192,7 +193,7 @@ def register(ctx: Any, *, sim_base_dir: Optional[Path] = None) -> APIRouter:
             if isinstance(act_c, dict) else None
         )
 
-        disc_sum = _DISC.build_discipline_audit(ctx, store, seat, sim_base_dir=sim_base_dir, stock_names=names, events=events)["summary"]
+        disc_sum = _DISC.build_discipline_audit(ctx, store, seat, sim_base_dir=sim_base_dir, stock_names=names, events=all_events)["summary"]
         pet_profile = _STRENGTH.build_pet_strength_profile(ctx, store, seat, all_seats=seats, account=account, hw_summary=hw["summary"], camp_overview=camp_ov, discipline_summary=disc_sum, sim_base_dir=sim_base_dir)
         return {
             "ok": True,

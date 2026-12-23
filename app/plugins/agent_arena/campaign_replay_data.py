@@ -13,6 +13,7 @@ _CAMP = load_sibling_module(__file__, __package__ or "", "agent_arena", "campaig
 _PERF = load_sibling_module(__file__, __package__ or "", "agent_arena", "performance")
 _SPEC = load_sibling_module(__file__, __package__ or "", "agent_arena", "spectate")
 _PS = load_sibling_module(__file__, __package__ or "", "agent_arena", "pet_strength")
+_DISC = load_sibling_module(__file__, __package__ or "", "agent_arena", "discipline")
 
 
 def sf(v: Any) -> float | None:
@@ -118,9 +119,12 @@ def analyze_campaign_fifo(execs: list[dict[str, Any]], decs: list[dict[str, Any]
             continue
         code, side = str(pl.get("ts_code") or "").upper(), str(pl.get("side") or "").upper()
         if code and side in ("BUY", "SELL"):
+            sb_codes = [str(b["code"]) for b in (pl.get("style_breaches") or []) if isinstance(b, dict) and b.get("code")]
+            disc_codes = list(((pl.get("discipline") or {}).get("flag_codes")) or []) if isinstance(pl.get("discipline"), dict) else []
             submit_by_key[(d8(ev.get("trade_date")), f"{code}:{side}")].append({
                 "thesis": str(pl.get("thesis") or ""), "thought": str(pl.get("thought") or ""),
                 "stop_loss_1r": sf(pl.get("stop_loss_1r")), "horizon": str(pl.get("horizon") or ""),
+                "flags": sb_codes + disc_codes,
             })
 
     ordered = sorted(
@@ -128,7 +132,7 @@ def analyze_campaign_fifo(execs: list[dict[str, Any]], decs: list[dict[str, Any]
         key=lambda x: (d8(x.get("trade_date") or x.get("ts")), hms(x.get("ts") or x.get("sim_time"))),
     )
     lots: dict[str, deque[list[Any]]] = defaultdict(deque)
-    buy_cnt = sell_cnt = with_1r_cnt = clean_buy_cnt = 0
+    buy_cnt = sell_cnt = with_1r_cnt = clean_buy_cnt = viol_buy_cnt = 0
     closed_pnls: list[float] = []
     closed_rets: list[float] = []
     r_multiples: list[float] = []
@@ -143,12 +147,15 @@ def analyze_campaign_fifo(execs: list[dict[str, Any]], decs: list[dict[str, Any]
         sub_q = submit_by_key.get((td, f"{code}:{side}"))
         sub = sub_q.popleft() if sub_q else {}
         sl = sf(ex.get("stop_loss_1r")) or sf(dec.get("stop_loss_1r")) or sf(sub.get("stop_loss_1r"))
-        flags = list(ex.get("discipline_flags") or dec.get("discipline_flags") or [])
+        raw_flags = list(dict.fromkeys([*(ex.get("discipline_flags") or []), *(dec.get("discipline_flags") or []), *(sub.get("flags") or [])]))
+        flags = [f for f in raw_flags if f in _DISC._VIOLATION_FLAGS]
         rpnl, rpnl_pct = sf(ex.get("realized_pnl")), sf(ex.get("realized_pnl_pct"))
 
         if code and qty > 0 and px > 0:
             if side == "BUY":
                 buy_cnt += 1
+                if flags:
+                    viol_buy_cnt += 1
                 if sl is not None and sl > 0:
                     with_1r_cnt += 1
                     if not flags:
@@ -220,7 +227,7 @@ def analyze_campaign_fifo(execs: list[dict[str, Any]], decs: list[dict[str, Any]
         "best_win_pct": round(max((r for r in closed_rets if r > 0), default=0.0), 2) if any(r > 0 for r in closed_rets) else None,
         "worst_loss_pct": round(min((r for r in closed_rets if r < 0), default=0.0), 2) if any(r < 0 for r in closed_rets) else None,
         "expectancy_r": round(sum(r_multiples) / len(r_multiples), 3) if r_multiples else None,
-        "with_1r_count": with_1r_cnt, "clean_buy_count": clean_buy_cnt,
+        "with_1r_count": with_1r_cnt, "clean_buy_count": clean_buy_cnt, "violation_buy_count": viol_buy_cnt,
         "coverage_1r_pct": round(with_1r_cnt / buy_cnt * 100.0, 1) if buy_cnt > 0 else None,
         "discipline_1r_rate_pct": round(clean_buy_cnt / buy_cnt * 100.0, 1) if buy_cnt > 0 else None,
     }
@@ -289,7 +296,8 @@ def build_timeline_and_trades(
     raw_items: list[dict[str, Any]] = []
     exec_sigs: set[tuple[str, str, str, int]] = set()
     cancel_seen: set[str] = set()
-    counters = {"cancel_count": 0, "cond_stop_added": 0, "cond_stop_triggered": 0, "cond_stop_cancelled": 0, "breach_count": 0}
+    cond_cancel_seen: set[str] = set()
+    counters = {"cancel_count": 0, "cond_stop_added": 0, "cond_stop_triggered": 0, "cond_stop_cancelled": 0, "breach_count": 0, "force_override_events": 0}
 
     for ex in fifo["execs"]:
         code, side = ex["ts_code"], ex["side"]
@@ -326,7 +334,10 @@ def build_timeline_and_trades(
                 raw_items.append({"trade_date": td, "sim_time": tm, "sort_key": sk, "prio": 3, "category": "stop_loss", "is_trade": False, "is_ledger": True, "tone": "warn", "kind": "挂保护条件单", "ts_code": cc, "stock_name": name_of(cc, stock_names), "side": str(co.get("side") or "SELL").upper(), "price": sf(co.get("trigger_price")), "qty": int(co.get("qty") or 0), "stop_loss_1r": sf(co.get("trigger_price")), "detail": _tr(f"挂出 {co.get('type') or 'stop_loss'} 条件单，触发价 {co.get('trigger_price') or '自动'}"), "thought": thought, "thesis": ""})
                 continue
             if kind == "cond_order_cancel":
-                counters["cond_stop_cancelled"] += 1
+                cc_key = str(pl.get("cond_id") or f"{td}:{tm}:{code}")
+                if not pl.get("replaced_by_active_protection") and str(pl.get("cond_type") or "stop_loss") in _DISC._PROTECTIVE_COND_TYPES and cc_key not in cond_cancel_seen:
+                    cond_cancel_seen.add(cc_key)
+                    counters["cond_stop_cancelled"] += 1
                 cc = str(pl.get("ts_code") or code).upper()
                 raw_items.append({"trade_date": td, "sim_time": tm, "sort_key": sk, "prio": 3, "category": "stop_loss", "is_trade": False, "is_ledger": True, "tone": "warn", "kind": "撤保护条件单", "ts_code": cc, "stock_name": name_of(cc, stock_names), "price": sf(pl.get("trigger_price")), "detail": _tr(f"撤销条件单 {pl.get('cond_type') or ''}（{'有替代保护' if pl.get('replaced_by_active_protection') else '无替代保护'}）"), "thought": thought, "thesis": ""})
                 continue
@@ -353,7 +364,20 @@ def build_timeline_and_trades(
             raw_items.append({"trade_date": td, "sim_time": tm, "sort_key": sk, "prio": 2, "category": "stop_loss", "is_trade": False, "is_ledger": True, "tone": "warn", "kind": "条件单触发", "ts_code": code, "stock_name": name_of(code, stock_names), "price": sf(pl.get("price")), "qty": int(pl.get("qty") or 0), "detail": _tr(pl.get("detail") or "条件止损/止盈单触发")[:180], "thought": thought, "thesis": ""})
             continue
         if et == "PLAN_BREACH":
-            counters["breach_count"] += 1
+            btype = str(pl.get("breach_type") or "").strip().lower()
+            if btype == "cond_stop_cancelled":
+                cc_key = str(pl.get("cond_id") or f"{td}:{tm}:{code}")
+                if cc_key not in cond_cancel_seen:
+                    cond_cancel_seen.add(cc_key)
+                    counters["cond_stop_cancelled"] += 1
+            elif btype == "force_override":
+                fcodes = [f for f in (pl.get("flag_codes") or []) if f in _DISC._VIOLATION_FLAGS]
+                if fcodes or not pl.get("flag_codes"):
+                    counters["force_override_events"] += 1
+                else:
+                    continue
+            else:
+                counters["breach_count"] += 1
             raw_items.append({"trade_date": td, "sim_time": tm, "sort_key": sk, "prio": 2, "category": "stop_loss", "is_trade": False, "is_ledger": True, "tone": "warn", "kind": "纪律越线", "ts_code": code, "stock_name": name_of(code, stock_names), "detail": _tr(pl.get("override_reason") or pl.get("breach_type") or "越过1R/风控红线")[:180], "thought": thought, "thesis": ""})
             continue
         if et in ("ORDER_PASS", "CANDIDATE_REJECT"):

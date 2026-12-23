@@ -450,6 +450,7 @@ def apply_fill_to_state(state: dict[str, Any], order: dict[str, Any], match_resu
         "tag": str(order.get("tag") or order.get("logic_tag") or ""), "logic_tag": str(order.get("logic_tag") or order.get("tag") or ""),
         "mood_tag": str(order.get("mood_tag") or ""), "stop_loss_1r": float(stop_loss) if stop_loss is not None else None,
         "discipline_flags": list(order.get("discipline_flags") or []), "reason": str(match_result.get("reason") or ""),
+        **({"source": str(order["source"])} if order.get("source") else {}), **({"cond_id": str(order["cond_id"])} if order.get("cond_id") else {}),
     }
 
 def execute_order(state: dict[str, Any], order: dict[str, Any], **kwargs: Any) -> tuple[dict[str, Any] | None, dict[str, Any]]:
@@ -488,41 +489,44 @@ def evaluate_cond_orders(
             continue
         hi_px, lo_px = float(snap.get("high") or last_px), float(snap.get("low") or last_px)
         ctype, trig_px = str(cond.get("type") or "").lower(), float(cond.get("trigger_price") or 0.0)
-        fired, fire_price, detail, side = False, last_px, "", str(cond.get("side") or "").upper()
+        fired, fire_price, trig_line, detail, side = False, last_px, None, "", str(cond.get("side") or "").upper()
         if ctype == "stop_loss":
             side = "SELL"
             if trig_px > 0 and lo_px <= trig_px + 1e-9:
-                fired, fire_price, detail = True, min(last_px, trig_px), f"触发止损 {lo_px:.3f} <= {trig_px:.3f}"
+                fired, fire_price, trig_line, detail = True, min(last_px, trig_px), trig_px, f"触发止损 {lo_px:.3f} <= {trig_px:.3f}"
         elif ctype in ("take_profit", "breakout_buy"):
             side = "SELL" if ctype == "take_profit" else "BUY"
             if trig_px > 0 and hi_px >= trig_px - 1e-9:
-                fired, fire_price, detail = True, max(last_px, trig_px), f"{'触发止盈' if ctype == 'take_profit' else '突破买入触发'} {hi_px:.3f} >= {trig_px:.3f}"
+                fired, fire_price, trig_line, detail = True, max(last_px, trig_px), trig_px, f"{'触发止盈' if ctype == 'take_profit' else '突破买入触发'} {hi_px:.3f} >= {trig_px:.3f}"
         elif ctype == "trailing_sell":
             side = "SELL"
             trail_pct, prev_peak = float(cond.get("trail_pct") or 0.0), float(cond.get("peak_price") or 0.0)
             if trail_pct > 0 and prev_peak > 0 and lo_px <= (prev_stop := prev_peak * (1.0 - trail_pct / 100.0)) + 1e-9:
-                fired, fire_price, detail = True, min(last_px, prev_stop), f"移动止盈回撤触发：前峰值 {prev_peak:.3f}，止盈线 {prev_stop:.3f}"
+                fired, fire_price, trig_line, detail = True, min(last_px, prev_stop), prev_stop, f"移动止盈回撤触发：前峰值 {prev_peak:.3f}，止盈线 {prev_stop:.3f}"
             peak = max(prev_peak, hi_px)
             cond["peak_price"] = round(peak, 4)
             if trail_pct > 0 and peak > 0:
                 stop_line = peak * (1.0 - trail_pct / 100.0)
                 cond["stop_line"] = round(stop_line, 4)
                 if not fired and last_px <= stop_line + 1e-9:
-                    fired, fire_price, detail = True, min(last_px, stop_line), f"移动止盈回撤触发：峰值 {peak:.3f}，止盈线 {stop_line:.3f}"
+                    fired, fire_price, trig_line, detail = True, min(last_px, stop_line), stop_line, f"移动止盈回撤触发：峰值 {peak:.3f}，止盈线 {stop_line:.3f}"
         elif ctype == "ma5_break":
             side = "SELL"
             ma5 = snap.get("ma5") if snap.get("ma5") is not None else cond.get("ma5")
             if ma5 is not None and float(ma5) > 0 and last_px < float(ma5) - 1e-9:
-                fired, fire_price, detail = True, last_px, f"跌破 MA5 触发 {last_px:.3f} < {float(ma5):.3f}"
+                fired, fire_price, trig_line, detail = True, last_px, float(ma5), f"跌破 MA5 触发 {last_px:.3f} < {float(ma5):.3f}"
         if not fired:
             continue
+        if trig_line is not None:
+            cond["triggered_threshold"] = round(float(trig_line), 4)
         t1_blocked = side == "SELL" and isinstance(state, dict) and compute_available_qty((state.get("positions") or {}).get(code), trade_date, code, t_plus_zero=t0, state=state) <= 0
         c_otype, c_lp_raw = str(cond.get("order_type") or "market").strip().lower(), cond.get("limit_price")
         triggered.append({
             "cond_id": str(cond.get("cond_id") or cond.get("id") or ""), "ts_code": code, "type": ctype, "side": side,
             "qty": int(cond.get("qty") or 0), "order_type": c_otype if c_otype in ("limit", "market") else "market",
             "limit_price": round_price(float(c_lp_raw), code) if (c_lp_raw is not None and float(c_lp_raw) > 0) else None,
-            "trigger_price": round_price(fire_price, code), "detail": detail, "t1_blocked": t1_blocked, "cond": copy.deepcopy(cond),
+            "trigger_price": round_price(fire_price, code), "trigger_line": round(float(trig_line), 4) if trig_line is not None else None,
+            "detail": detail, "t1_blocked": t1_blocked, "cond": copy.deepcopy(cond),
         })
     return triggered
 

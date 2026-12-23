@@ -547,8 +547,13 @@ def replay_stop(
     g_prof = sum(float(e.get("realized_pnl") or 0.0) for e in execs if isinstance(e, dict) and float(e.get("realized_pnl") or 0.0) > 0)
     g_loss = sum(abs(float(e.get("realized_pnl") or 0.0)) for e in execs if isinstance(e, dict) and float(e.get("realized_pnl") or 0.0) < 0)
     pf_val = round(min(3.0, g_prof / g_loss), 2) if g_loss > 1e-9 else (3.0 if g_prof > 0 else None)
+    camp_evs = [e for e in storage.read_events(seat["agent_id"], limit=0) if str(e.get("sim_uid") or "") == uid]
+    sc_flags = {"SELF_CONTRACT_SINGLE_CAP", "SELF_CONTRACT_TOTAL_CAP", "SELF_CONTRACT_SL_WIDE", "SELF_CONTRACT_1R_EQUITY"}
+    ev_viol_cnt = sum(1 for e in camp_evs if str(e.get("event_type") or "") == "ORDER_SUBMIT" and not (e.get("payload") or {}).get("kind") and any(isinstance(b, dict) and b.get("code") in sc_flags for b in ((e.get("payload") or {}).get("style_breaches") or [])))
+    dec_viol_cnt = sum(1 for d in decs if isinstance(d, dict) and any(f in sc_flags for f in (d.get("discipline_flags") or [])))
+    viol_total = max(ev_viol_cnt, dec_viol_cnt)
     buy_decs = [d for d in decs if isinstance(d, dict) and str(d.get("action") or "").upper() == "BUY"]
-    c_1r = round(sum(1 for d in buy_decs if float(d.get("stop_loss_1r") or 0) > 0 and not d.get("discipline_flags")) / len(buy_decs) * 100.0, 1) if buy_decs else None
+    c_1r = round(max(0, sum(1 for d in buy_decs if float(d.get("stop_loss_1r") or 0) > 0) - viol_total) / len(buy_decs) * 100.0, 1) if buy_decs else None
     is_sq = str(camp.get("cohort_id") or "").lower().startswith("coh_") or int(camp.get("peer_count") or 0) >= 2
     final_summary = {
         "final_equity": summary.get("equity") if summary.get("equity") is not None else camp.get("equity"),
@@ -559,7 +564,7 @@ def replay_stop(
         "traded_codes": sorted({str(e.get("ts_code") or "").upper() for e in execs if isinstance(e, dict) and e.get("ts_code")}),
         "trade_count": rt_cnt, "roundtrip_count": rt_cnt, "fill_count": fill_cnt,
         "pass_count": sum(1 for d in decs if isinstance(d, dict) and str(d.get("action") or "").upper() == "PASS"),
-        "violation_count": sum(1 for d in decs if isinstance(d, dict) and d.get("discipline_flags")),
+        "violation_count": viol_total,
         "days_completed": int(camp.get("day_index") or 1),
         "end_date": str(uni.get("trade_date") or camp.get("trade_date") or ""),
     }

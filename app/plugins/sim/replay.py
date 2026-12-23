@@ -2,13 +2,7 @@
 """app/plugins/sim/replay.py · 模式三：全盘时光机战役引擎 + Core 0.4.0 可插拔钩子提供者。"""
 from __future__ import annotations
 
-import bisect
-import contextlib
-import datetime as _dt
-import functools
-import json
-import threading
-import types
+import bisect, contextlib, datetime as _dt, functools, json, threading, types
 from pathlib import Path
 from typing import Any
 
@@ -57,22 +51,15 @@ def _clone_state(st: dict[str, Any]) -> dict[str, Any]:
     return out
 
 def _state_disk_mtime_ns(store: SimStore, uid: str) -> int:
-    try:
-        return int((store.universe_dir(uid) / "state.json").stat().st_mtime_ns)
-    except OSError:
-        return -1
+    with contextlib.suppress(OSError): return int((store.universe_dir(uid) / "state.json").stat().st_mtime_ns)
+    return -1
 
 def _pop_fast(uid: str | None = None) -> None:
-    if uid is None:
-        _FAST_STATE_CACHE.clear()
-        _FAST_DIRTY_STEPS.clear()
-    else:
-        _FAST_STATE_CACHE.pop(str(uid), None)
-        _FAST_DIRTY_STEPS.pop(str(uid), None)
+    if uid is None: _FAST_STATE_CACHE.clear(); _FAST_DIRTY_STEPS.clear()
+    else: _FAST_STATE_CACHE.pop(str(uid), None); _FAST_DIRTY_STEPS.pop(str(uid), None)
 
 def invalidate_fast_state(uid: str | None = None) -> None:
-    with _FAST_LOCK:
-        _pop_fast(uid)
+    with _FAST_LOCK: _pop_fast(uid)
 
 _invalidate_fast_state = invalidate_fast_state
 
@@ -95,34 +82,26 @@ def _call_replay_amv(fn_name: str, *args: Any, **kwargs: Any) -> Any:
     return None
 
 def _resolve_replay_uid(store: SimStore, session_id: str | None = None) -> str | None:
-    if session_id and session_id != "active":
-        return str(session_id)
-    uid = store.get_index().get("active_replay_id")
-    return str(uid) if uid else None
+    if session_id and session_id != "active": return str(session_id)
+    return str(uid) if (uid := store.get_index().get("active_replay_id")) else None
 
 def _locked_replay_uid(fn: Any) -> Any:
     @functools.wraps(fn)
     def _wrapped(*args: Any, **kwargs: Any) -> Any:
         store_arg, sid = (args[0] if args else kwargs.get("store")), kwargs.get("session_id")
-        uid = _resolve_replay_uid(store_arg, session_id=sid) if store_arg is not None else (str(sid) if sid else None)
-        if uid:
-            with universe_lock(uid):
-                return fn(*args, **kwargs)
+        if uid := (_resolve_replay_uid(store_arg, session_id=sid) if store_arg is not None else (str(sid) if sid else None)):
+            with universe_lock(uid): return fn(*args, **kwargs)
         return fn(*args, **kwargs)
     return _wrapped
 
 def _to_stream_ts(date8: str, time_hms: str) -> int:
     d8, hms = norm_date8(date8), _norm_time_hms(time_hms, "15:00:00")
-    if len(d8) != 8:
-        return 0
-    try:
-        return int(_dt.datetime.strptime(f"{d8} {hms}", "%Y%m%d %H:%M:%S").replace(tzinfo=_TZ_SH).timestamp())
-    except ValueError:
-        return 0
+    if len(d8) == 8:
+        with contextlib.suppress(ValueError): return int(_dt.datetime.strptime(f"{d8} {hms}", "%Y%m%d %H:%M:%S").replace(tzinfo=_TZ_SH).timestamp())
+    return 0
 
 def _phase_of(time_hms: str, revealed: bool) -> tuple[str, str]:
-    if revealed:
-        return "revealed", "已揭晓"
+    if revealed: return "revealed", "已揭晓"
     t = _norm_time_hms(time_hms, "08:30:00")
     return ("premarket", "盘前晨读") if t < "09:25:00" else (("open_auction", "集合竞价") if t < "09:30:00" else (("intraday", "盘中推演") if t < "15:00:00" else ("closed", "已收盘")))
 
@@ -273,20 +252,14 @@ def build_replay_session_payload(state: dict[str, Any], store: SimStore, md: Sim
     pend_list = [{"order_id": str(o.get("order_id") or ""), "ts_code": str(o.get("ts_code") or ""), "side": str(o.get("side") or "BUY").upper(), "qty": int(o.get("qty") or 0), "price": o.get("price"), "status": str(o.get("status") or "PENDING")} for o in (state.get("pending_orders") or []) if isinstance(o, dict) and str(o.get("status") or "PENDING").upper() in ("PENDING", "PARTIAL", "OPEN", "SUBMITTED")]
     acct = {"initial_cash": round(init_cash, 2), "equity": eq["equity"], "nav": eq["equity"], "cash": eq["cash"], "market_value": eq["market_value"], "day_pnl_pct": day_pnl_pct, "pnl_pct": ret_pct, "return_pct": ret_pct, "position_count": len(positions_list), "realized_pnl": round(float(state.get("realized_pnl") or 0.0), 2)}
     return {
-        "session_id": uid, "uid": uid, "name": str(state.get("name") or uid), "mode": "tm_campaign",
-        "as_of_date": d8, "as_of_date_iso": date8_to_iso(d8), "as_of_time": hms, "trade_date": d8, "sim_time": hms,
-        "phase": phase, "phase_label": phase_label, "reveal": revealed, "revealed": revealed,
-        "can_next_day": revealed and has_next and day_index < campaign_days, "has_next_trading_day": has_next,
-        "data_tier": tier, "window_tier": tier, "tier_label": tier_label, "window_label": tier_label,
-        "locked_plugins": [p for p in (rm.get("locked_plugins") or DEFAULT_LOCKED_PLUGINS) if p not in ("alert", "selection", "event")],
-        "news_available": bool(rm.get("news_available", False)), "review_available": bool(rm.get("review_available", False)),
-        "start_date": str(rm.get("start_date") or d8), "day_index": day_index, "campaign_days": campaign_days,
-        "equity": eq["equity"], "nav": eq["equity"], "cash": eq["cash"], "market_value": eq["market_value"],
-        "pnl_pct": ret_pct, "return_pct": ret_pct, "day_pnl_pct": day_pnl_pct,
+        "session_id": uid, "uid": uid, "name": str(state.get("name") or uid), "mode": "tm_campaign", "as_of_date": d8, "as_of_date_iso": date8_to_iso(d8), "as_of_time": hms, "trade_date": d8, "sim_time": hms,
+        "phase": phase, "phase_label": phase_label, "reveal": revealed, "revealed": revealed, "can_next_day": revealed and has_next and day_index < campaign_days, "has_next_trading_day": has_next,
+        "data_tier": tier, "window_tier": tier, "tier_label": tier_label, "window_label": tier_label, "locked_plugins": [p for p in (rm.get("locked_plugins") or DEFAULT_LOCKED_PLUGINS) if p not in ("alert", "selection", "event")],
+        "news_available": bool(rm.get("news_available", False)), "review_available": bool(rm.get("review_available", False)), "start_date": str(rm.get("start_date") or d8), "day_index": day_index, "campaign_days": campaign_days,
+        "equity": eq["equity"], "nav": eq["equity"], "cash": eq["cash"], "market_value": eq["market_value"], "pnl_pct": ret_pct, "return_pct": ret_pct, "day_pnl_pct": day_pnl_pct,
         "pos_count": len(positions_list), "position_count": len(positions_list), "positions": positions_list, "cond_orders": cond_list, "pending_orders": pend_list, "account": acct,
         "watchlist": wl_rows, "watchlist_codes": wl_codes, "premarket_note": pm_notes.get(d8) if isinstance(pm_notes, dict) else None,
-        "breakpoints": list(rm.get("breakpoints") or []), "day_history": list(rm.get("day_history") or []),
-        "reveal_data": rm.get("reveal_data") if revealed else None, "preload": _preload.get_preload_status(uid),
+        "breakpoints": list(rm.get("breakpoints") or []), "day_history": list(rm.get("day_history") or []), "reveal_data": rm.get("reveal_data") if revealed else None, "preload": _preload.get_preload_status(uid),
     }
 
 def _resolve_replay_state(store: SimStore, session_id: str | None = None) -> dict[str, Any] | None:
@@ -523,9 +496,9 @@ def _scan_breakpoints(state: dict[str, Any], md: SimMarketData, d8: str, prev_hm
 def _bar_num(b: dict[str, Any] | None, field: str, default: float = 0.0) -> float:
     return default if not isinstance(b, dict) else float(b[f"raw_{field}"] if b.get(f"raw_{field}") is not None else (b.get(field) or default))
 
-def _mark_cond_trig(state: dict[str, Any], cid: str, ts_str: str) -> None:
+def _mark_cond_trig(state: dict[str, Any], cid: str, ts_str: str, trig_line: float | None = None) -> None:
     if (co := find_cond(state, cid)) is not None:
-        co["status"], co["triggered_at"] = "TRIGGERED", ts_str
+        co["status"], co["triggered_at"], co["triggered_threshold"] = "TRIGGERED", ts_str, (trig_line if trig_line is not None else co.get("triggered_threshold"))
 
 def _process_pending_and_conds(state: dict[str, Any], store: SimStore, md: SimMarketData, d8: str, hms: str, *, prev_hms: str | None = None) -> list[dict[str, Any]]:
     uid, iso = str(state["uid"]), date8_to_iso(d8)
@@ -638,17 +611,17 @@ def _process_pending_and_conds(state: dict[str, Any], store: SimStore, md: SimMa
                 c_otype = o if (o := str(trig.get("order_type") or "market").strip().lower()) in ("limit", "market") else "market"
                 c_lp = trig.get("limit_price")
                 c_lp = trig.get("trigger_price") if (c_otype == "limit" and (c_lp is None or float(c_lp) <= 0)) else c_lp
-                cond_req = {"ts": ts_str, "ts_code": code, "name": md.get_stock_name(code) or code, "side": trig["side"], "qty": qty, "order_type": c_otype, "trade_date": d8, "logic_tag": f"条件单:{trig['type']}", **({"price": float(c_lp)} if (c_otype == "limit" and c_lp is not None) else {})}
+                cond_req = {"ts": ts_str, "ts_code": code, "name": md.get_stock_name(code) or code, "side": trig["side"], "qty": qty, "order_type": c_otype, "trade_date": d8, "logic_tag": f"条件单:{trig['type']}", "source": "conditional", "cond_id": cid, **({"price": float(c_lp)} if (c_otype == "limit" and c_lp is not None) else {})}
                 ex, res_c = execute_order(state, cond_req, bar=snap, prev_close=pc)
                 if ex is not None:
                     store.append_execution(uid, ex)
-                    _mark_cond_trig(state, cid, ts_str)
+                    _mark_cond_trig(state, cid, ts_str, trig.get("trigger_line"))
                     filled_events.append({"kind": "cond_executed", "ts_code": code, "cond_id": cid, "detail": f"条件单成交 {code} {ex['side']} {ex['qty']}股 @ {ex['price']}"})
                 elif str(res_c.get("status") or "") == "PENDING" and c_otype == "limit" and c_lp is not None:
                     px_lim = round_price(float(c_lp), code)
-                    state.setdefault("pending_orders", []).append(make_pending_rec(f"cond_{d8}_{cid[-6:]}", code, cond_req["name"], trig["side"], qty, px_lim, "limit", d8, ts_str, source="conditional", note=trig.get("detail") or ""))
+                    state.setdefault("pending_orders", []).append({**make_pending_rec(f"cond_{d8}_{cid[-6:]}", code, cond_req["name"], trig["side"], qty, px_lim, "limit", d8, ts_str, source="conditional", note=trig.get("detail") or ""), "logic_tag": cond_req["logic_tag"], "cond_id": cid})
                     sync_frozen_fields(state)
-                    _mark_cond_trig(state, cid, ts_str)
+                    _mark_cond_trig(state, cid, ts_str, trig.get("trigger_line"))
                     filled_events.append({"kind": "cond_pending", "ts_code": code, "cond_id": cid, "detail": f"条件单触发挂限价单 {code} {trig['side']} {qty}股 @ {px_lim}"})
     sync_frozen_fields(state)
     return filled_events
@@ -1017,16 +990,9 @@ def register_sim_hooks(ctx: Any, store: SimStore, md: SimMarketData) -> dict[str
     _stock_aux_cache: dict[tuple[str, str, str, str], dict[str, Any]] = {}
 
     def _replay_elapsed_minutes(hms_str: str) -> int:
-        hm = parse_hhmm(hms_str)
-        if hm < 930:
-            return 0
-        hh, mm = hm // 100, hm % 100
-        m = hh * 60 + mm
-        if m <= 11 * 60 + 30:
-            return max(1, m - (9 * 60 + 30))
-        if m < 13 * 60:
-            return 120
-        return min(240, 120 + (m - 13 * 60))
+        if (hm := parse_hhmm(hms_str)) < 930: return 0
+        m = (hm // 100) * 60 + (hm % 100)
+        return max(1, m - 570) if m <= 690 else (120 if m < 780 else min(240, 120 + (m - 780)))
 
     def sim_quotes(method: str, sim_ctx: SimContext, *args: Any, **kwargs: Any) -> Any:
         if (parts := _sim_ctx_parts(md, sim_ctx)) is None:
@@ -1190,35 +1156,27 @@ def register_sim_hooks(ctx: Any, store: SimStore, md: SimMarketData) -> dict[str
         return None
 
     def sim_state_json(name: str, sim_ctx: SimContext) -> dict[str, Any] | None:
-        if name != "ui_notes":
-            return None
-        if (st := _resolve_replay_state(store, session_id=sim_ctx.session_id)) is None:
-            return {"notes": []}
+        if name != "ui_notes": return None
+        if (st := _resolve_replay_state(store, session_id=sim_ctx.session_id)) is None: return {"notes": []}
         return doc if isinstance(doc := _read_json_ro(_sandbox_path(store, st["uid"], "ui_notes")), dict) else {"notes": []}
 
     def sim_write_sandbox(kind: str, name: str, payload: Any, sim_ctx: SimContext) -> Any:
-        if (st := _resolve_replay_state(store, session_id=sim_ctx.session_id)) is None:
-            return None
+        if (st := _resolve_replay_state(store, session_id=sim_ctx.session_id)) is None: return None
         uid, d8 = str(st["uid"]), norm_date8(sim_ctx.as_of_date) or norm_date8(st.get("trade_date"))
         hms = _norm_time_hms(sim_ctx.as_of_time, _norm_time_hms(st.get("sim_time"), "09:30:00"))
         if name in ("watchlist", "alert_plan", "selection_pool", "selection_filter") and kind in ("panel_write", "panel_lock"):
             target = _sandbox_path(store, uid, name)
-            if kind == "panel_lock":
-                return target
-            if not isinstance(payload, dict):
-                return None
+            if kind == "panel_lock": return target
+            if not isinstance(payload, dict): return None
             atomic_write_json_file(target, _normalize_sim_alerts_doc(payload, d8, hms) if name == "alert_plan" else payload, indent=2)
             if name == "watchlist":
                 st["watchlist"] = [c for it in (payload.get("items") or []) if isinstance(it, dict) and it.get("kind", "stock") == "stock" and it.get("code") and (c := normalize_ts_code(str(it["code"])))]
-                store.save_universe(st)
-                _invalidate_fast_state(uid)
+                store.save_universe(st); _invalidate_fast_state(uid)
             return target
         if name == "alert_flow" and kind == "jsonl_append" and isinstance(payload, dict):
-            append_jsonl_line(target := _sandbox_path(store, uid, "alert_flow"), json.dumps(payload, ensure_ascii=False))
-            return target
+            append_jsonl_line(target := _sandbox_path(store, uid, "alert_flow"), json.dumps(payload, ensure_ascii=False)); return target
         if name == "ui_notes" and kind == "state_write" and isinstance(payload, dict):
-            atomic_write_json_file(target := _sandbox_path(store, uid, "ui_notes"), payload, indent=2)
-            return target
+            atomic_write_json_file(target := _sandbox_path(store, uid, "ui_notes"), payload, indent=2); return target
         return None
 
     def sim_alert_flow_read(sim_ctx_or_n: Any = None, n: int = 200, trade_date: str | None = None) -> list[dict[str, Any]]:
@@ -1233,11 +1191,9 @@ def register_sim_hooks(ctx: Any, store: SimStore, md: SimMarketData) -> dict[str
         return pack
 
     def sim_amv_live(sim_ctx: SimContext) -> dict[str, Any] | None:
-        if isinstance(snap := _call_replay_amv("build_amv_stocks_snapshot", md, sim_ctx), dict) and snap.get("stocks") is not None:
-            return snap
-        return _build_amv_live_replay(store, md, sim_ctx)
+        return snap if (isinstance(snap := _call_replay_amv("build_amv_stocks_snapshot", md, sim_ctx), dict) and snap.get("stocks") is not None) else _build_amv_live_replay(store, md, sim_ctx)
+
     hooks = {"sim.clock_resolve": clock_resolve, "sim.quotes": sim_quotes, "sim.panel_json": sim_panel_json, "sim.state_json": sim_state_json, "sim.write_sandbox": sim_write_sandbox, "sim.alert_flow_read": sim_alert_flow_read, "sim.kline_intraday_bar": sim_kline_intraday_bar, "sim.amv_live": sim_amv_live, "sim.panic_live": lambda store_doc, stage_info, legacy, sim_ctx: _build_panic_live_replay(md, store_doc, stage_info, legacy, sim_ctx)}
     if callable(reg := getattr(ctx, "register_hook", None)):
-        for hname, hfn in hooks.items():
-            reg(hname, hfn)
+        for hname, hfn in hooks.items(): reg(hname, hfn)
     return hooks

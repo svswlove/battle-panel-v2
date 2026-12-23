@@ -148,13 +148,14 @@ def is_novice_candidate(seat: dict[str, Any] | None) -> bool:
     return mode == "novice" or exp == "none"
 
 
-def count_novice_qualified_fills(events: list[dict[str, Any]] | None) -> int:
-    """统计新手毕业有效建仓笔数：仅计 live_paper / replay_campaign 下的 BUY 成交单（按 order_id 去重防部分成交虚增，不含道场）。"""
-    if not events:
-        return 0
+def count_novice_qualified_fills(
+    events: list[dict[str, Any]] | None,
+    *,
+    executions_by_uid: dict[str, list[dict[str, Any]]] | None = None,
+) -> int:
+    """统计新手毕业有效建仓笔数：仅计 live_paper / replay_campaign 下的 BUY 成交单（合并即时 ORDER_FILL 与挂单延迟成交 executions，按 order_id 去重，不含道场）。"""
     seen_orders: set[str] = set()
-    count = 0
-    for idx, ev in enumerate(events):
+    for idx, ev in enumerate(events or ()):
         if not isinstance(ev, dict) or str(ev.get("event_type") or "").upper() != "ORDER_FILL":
             continue
         mode = str(ev.get("mode") or "live_paper").strip().lower()
@@ -162,15 +163,54 @@ def count_novice_qualified_fills(events: list[dict[str, Any]] | None) -> int:
             continue
         pl = ev.get("payload") if isinstance(ev.get("payload"), dict) else {}
         ex = pl.get("execution") if isinstance(pl.get("execution"), dict) else {}
-        side = str(pl.get("side") or ex.get("side") or "").strip().upper()
-        if side != "BUY":
+        if str(pl.get("side") or ex.get("side") or "").strip().upper() != "BUY":
             continue
         oid = str(ex.get("order_id") or pl.get("order_id") or "").strip()
-        dedupe_key = f"{ev.get('sim_uid') or ''}:{oid}" if oid else f"ev_{idx}"
-        if dedupe_key not in seen_orders:
-            seen_orders.add(dedupe_key)
-            count += 1
-    return count
+        seen_orders.add(f"{ev.get('sim_uid') or ''}:{oid}" if oid else f"ev_{idx}")
+    for uid, ex_list in (executions_by_uid or {}).items():
+        if not uid or str(uid).startswith("dojo_"):
+            continue
+        for idx, ex in enumerate(ex_list or ()):
+            if not isinstance(ex, dict) or str(ex.get("side") or "").strip().upper() != "BUY":
+                continue
+            oid = str(ex.get("order_id") or ex.get("exec_id") or "").strip()
+            seen_orders.add(f"{uid}:{oid}" if oid else f"{uid}:ex_{idx}")
+    return len(seen_orders)
+
+
+def resolve_novice_qualified_fills(
+    storage: Any,
+    seat: dict[str, Any] | None,
+    *,
+    panel: Any = None,
+    extra_executions: dict[str, list[dict[str, Any]]] | None = None,
+) -> int:
+    """结合事件流与实盘/战役宇宙 executions 台账统计新手有效 BUY 建仓笔数（补齐限价挂单延迟成交）。"""
+    if not is_novice_candidate(seat) or not isinstance(seat, dict) or storage is None:
+        return 0
+    import contextlib
+    from tools.agent_arena.storage import read_jsonl_safe
+
+    aid = str(seat.get("agent_id") or "")
+    events = storage.read_events(aid, event_type="ORDER_FILL", limit=0)
+    camp_doc = storage.load_replay_campaigns(aid) if hasattr(storage, "load_replay_campaigns") else {}
+    camp_keys = list((camp_doc.get("campaigns") or {}).keys()) if isinstance(camp_doc, dict) else []
+    uids = [str(u) for u in dict.fromkeys([seat.get("sim_uid"), seat.get("active_replay_uid"), *(seat.get("replay_uids") or []), *camp_keys]) if u and not str(u).startswith("dojo_")]
+    ex_by_uid: dict[str, list[dict[str, Any]]] = dict(extra_executions or {})
+    sim_root = getattr(storage, "base_dir", None)
+    sim_uni_root = (sim_root.parent / "sim" / "universes") if sim_root is not None else None
+    for uid in uids:
+        if uid in ex_by_uid:
+            continue
+        ex_file = (sim_uni_root / uid / "executions.jsonl") if sim_uni_root is not None else None
+        if ex_file is not None and ex_file.is_file():
+            ex_by_uid[uid] = read_jsonl_safe(ex_file)
+        elif panel is not None and hasattr(panel, "get_universe_detail"):
+            with contextlib.suppress(Exception):
+                det = panel.get_universe_detail(uid)
+                if isinstance(det, dict) and isinstance(det.get("executions"), list):
+                    ex_by_uid[uid] = det["executions"]
+    return count_novice_qualified_fills(events, executions_by_uid=ex_by_uid)
 
 
 def is_novice_survival_active(

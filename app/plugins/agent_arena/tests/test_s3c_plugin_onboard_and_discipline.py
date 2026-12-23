@@ -180,3 +180,152 @@ def test_s3d_plugin_pure_skill_prompt_pause_resume_and_delete_seat(tmp_path: Pat
     assert "ARENA-BIND:alpha_pet:" in rp_txt
     assert "--bind-tag alpha_pet:" in rp_txt
     assert client.post("/api/p/agent_arena/seats/alpha_pet/wake_config", json={}).status_code in (404, 405)
+
+
+def test_auto_cond_gap_down_exempt_t1_day1_lock_and_fake_cond_guard(tmp_path: Path) -> None:
+    arena_dir = tmp_path / "agent_arena"
+    sim_dir = tmp_path / "sim"
+    db_path = tmp_path / "track_pool.db"
+    conn = sqlite3.connect(str(db_path))
+    conn.execute("CREATE TABLE kline (ts_code TEXT, trade_date TEXT, low REAL, close REAL)")
+    conn.executemany("INSERT INTO kline (ts_code, trade_date, low, close) VALUES (?, ?, ?, ?)", [
+        # 600256.SH: 1215 @10.00 买入 (1R=9.50, 1.5R=9.25)，挂 9.50 条件单；1216 大幅低开 @8.90 自动触发成交，午后跌至 8.60 -> 零违纪，计入条件单免责！
+        ("600256.SH", "20261215", 9.85, 10.00),
+        ("600256.SH", "20261216", 8.60, 8.70),
+        # 600036.SH: 1215 @10.00 买入 (1R=9.50)，1216 早盘回放模式 logic_tag='条件单:stop_loss' @9.15 自动止损，午后跌至 8.80 -> 平仓后当日崩盘不追责！
+        ("600036.SH", "20261215", 9.90, 10.00),
+        ("600036.SH", "20261216", 8.80, 8.85),
+        # 000333.SZ: 1216 当日新开仓 @20.00 (1R=19.00)，当日盘中跌至 18.40 受 A 股 T+1 锁仓物理不可卖 -> 首日免罚！
+        ("000333.SZ", "20261216", 18.30, 18.40),
+        # 000001.SZ: 1215 @10.00 买入 (1R=9.50, 1.5R=9.25)，挂假性极远条件单 trigger_price=6.00 (<9.25) 在 1216 @5.95 触发 -> 拦截假条件单刷分，仍判 stop_breach！
+        ("000001.SZ", "20261215", 9.90, 10.00),
+        ("000001.SZ", "20261216", 5.90, 5.95),
+        # 000002.SZ: 1215 @10.00 买入 1000 股 (1R=9.50)，1216 手工割 400 股 @9.20 (-120) 且余仓 600 股现价 9.00 (-300) -> 合并精准计损 -420.0！
+        ("000002.SZ", "20261215", 9.90, 10.00),
+        ("000002.SZ", "20261216", 8.95, 9.00),
+    ])
+    conn.commit()
+    conn.close()
+
+    app = FastAPI()
+    app.include_router(register(_FakeCtx(arena_dir, db_path), sim_base_dir=sim_dir), prefix="/api/p/agent_arena")
+    client = TestClient(app)
+    r_c = client.post("/api/p/agent_arena/seats", json={"agent_id": "cond_pet", "name": "条件单测试猫", "onboarding_mode": "autonomous"})
+    assert r_c.status_code == 200
+    uid = r_c.json()["seat"]["sim_uid"]
+
+    u_dir = sim_dir / "universes" / uid
+    u_dir.mkdir(parents=True, exist_ok=True)
+    (u_dir / "state.json").write_text(json.dumps({
+        "uid": uid, "initial_cash": 100000.0, "cash": 50000.0, "trade_date": "20261216",
+        "positions": {
+            "000333.SZ": {"ts_code": "000333.SZ", "name": "美的集团", "qty": 1000, "available_qty": 0, "avg_cost": 20.0, "last_price": 18.4, "stop_loss_1r": 19.0},
+            "000002.SZ": {"ts_code": "000002.SZ", "name": "万科A", "qty": 600, "available_qty": 600, "avg_cost": 10.0, "last_price": 9.0, "stop_loss_1r": 9.5},
+        },
+        "cond_orders": [
+            {"cond_id": "co_gap", "ts_code": "600256.SH", "type": "stop_loss", "qty": 0, "trigger_price": 9.50, "status": "TRIGGERED", "triggered_at": "2026-12-16 09:30:02"},
+            {"cond_id": "co_rep", "ts_code": "600036.SH", "type": "stop_loss", "qty": 1000, "trigger_price": 9.45, "status": "TRIGGERED", "triggered_at": "2026-12-16 09:35:00"},
+            {"cond_id": "co_fake", "ts_code": "000001.SZ", "type": "stop_loss", "qty": 1000, "trigger_price": 6.00, "status": "TRIGGERED", "triggered_at": "2026-12-16 10:15:00"},
+        ],
+    }, ensure_ascii=False), encoding="utf-8")
+
+    exec_rows = [
+        {"exec_id": "b1", "order_id": "ob1", "ts": "2026-12-15 09:35:00", "trade_date": "20261215", "ts_code": "600256.SH", "name": "广汇能源", "side": "BUY", "qty": 1000, "price": 10.0, "fee": 0.0, "stop_loss_1r": 9.5},
+        {"exec_id": "s1", "order_id": "os1", "ts": "2026-12-16 09:30:02", "trade_date": "20261216", "ts_code": "600256.SH", "name": "广汇能源", "side": "SELL", "qty": 1000, "price": 8.90, "fee": 0.0, "source": "conditional", "cond_id": "co_gap", "logic_tag": "条件单:stop_loss"},
+        {"exec_id": "b2", "order_id": "ob2", "ts": "2026-12-15 09:40:00", "trade_date": "20261215", "ts_code": "600036.SH", "name": "招商银行", "side": "BUY", "qty": 1000, "price": 10.0, "fee": 0.0, "stop_loss_1r": 9.5},
+        {"exec_id": "s2", "order_id": "os2", "ts": "2026-12-16 09:35:00", "trade_date": "20261216", "ts_code": "600036.SH", "name": "招商银行", "side": "SELL", "qty": 1000, "price": 9.15, "fee": 0.0, "logic_tag": "条件单:stop_loss"},
+        {"exec_id": "b3", "order_id": "ob3", "ts": "2026-12-16 10:00:00", "trade_date": "20261216", "ts_code": "000333.SZ", "name": "美的集团", "side": "BUY", "qty": 1000, "price": 20.0, "fee": 0.0, "stop_loss_1r": 19.0},
+        {"exec_id": "b4", "order_id": "ob4", "ts": "2026-12-15 10:05:00", "trade_date": "20261215", "ts_code": "000001.SZ", "name": "平安银行", "side": "BUY", "qty": 1000, "price": 10.0, "fee": 0.0, "stop_loss_1r": 9.5},
+        {"exec_id": "s4", "order_id": "os4", "ts": "2026-12-16 10:15:00", "trade_date": "20261216", "ts_code": "000001.SZ", "name": "平安银行", "side": "SELL", "qty": 1000, "price": 5.95, "fee": 0.0, "source": "conditional", "cond_id": "co_fake", "logic_tag": "条件单:stop_loss"},
+        {"exec_id": "b5", "order_id": "ob5", "ts": "2026-12-15 10:20:00", "trade_date": "20261215", "ts_code": "000002.SZ", "name": "万科A", "side": "BUY", "qty": 1000, "price": 10.0, "fee": 0.0, "stop_loss_1r": 9.5},
+        {"exec_id": "s5", "order_id": "os5", "ts": "2026-12-16 11:00:00", "trade_date": "20261216", "ts_code": "000002.SZ", "name": "万科A", "side": "SELL", "qty": 400, "price": 9.20, "fee": 0.0, "source": "manual"},
+    ]
+    (u_dir / "executions.jsonl").write_text("".join(json.dumps(r, ensure_ascii=False) + "\n" for r in exec_rows), encoding="utf-8")
+    dec_rows = [
+        # 系统收盘自动失效挂单：不得被误判为“主动撤销委托挂单”
+        {"order_id": "o_exp", "ts": "2026-12-16 15:00:00", "trade_date": "20261216", "action": "CANCEL", "logic_tag": "收盘失效", "ts_code": "600256.SH", "note": "日内挂单收盘未成交自动失效解冻"},
+        # 真实盘中手工撤单：正常记 1 次 order_cancel
+        {"order_id": "o_man", "ts": "2026-12-16 10:40:00", "trade_date": "20261216", "action": "CANCEL", "logic_tag": "", "ts_code": "000002.SZ", "note": "盘中手工撤单"},
+    ]
+    (u_dir / "decisions.jsonl").write_text("".join(json.dumps(r, ensure_ascii=False) + "\n" for r in dec_rows), encoding="utf-8")
+
+    r_disc = client.get("/api/p/agent_arena/seats/cond_pet/discipline")
+    assert r_disc.status_code == 200
+    body = r_disc.json()
+    dsum = body["summary"]
+    breach_codes = {it["ts_code"]: it for it in body["items"] if it["category"] == "stop_breach"}
+    assert "600256.SH" not in breach_codes
+    assert "600036.SH" not in breach_codes
+    assert "000333.SZ" not in breach_codes
+    assert set(breach_codes.keys()) == {"000001.SZ", "000002.SZ"}
+    assert breach_codes["000002.SZ"]["equity_diff"] == -420.0
+    assert dsum["auto_cond_gap_exempt_count"] == 2
+    assert dsum["stop_breach_count"] == 2
+    assert dsum["order_cancel_count"] == 1
+    assert dsum["total_planned_trades"] == 5
+    assert dsum["compliant_trades"] == 3
+    assert dsum["discipline_1r_rate_pct"] == 60.0
+
+
+def test_trailing_sell_anti_gaming_and_campaign_replay_dedupe(tmp_path: Path) -> None:
+    from app.plugins.agent_arena import campaign_replay_data as _rdata
+
+    arena_dir = tmp_path / "agent_arena"
+    sim_dir = tmp_path / "sim"
+    db_path = tmp_path / "track_pool.db"
+    conn = sqlite3.connect(str(db_path))
+    conn.execute("CREATE TABLE kline (ts_code TEXT, trade_date TEXT, low REAL, close REAL)")
+    conn.executemany("INSERT INTO kline (ts_code, trade_date, low, close) VALUES (?, ?, ?, ?)", [
+        ("600519.SH", "20261215", 9.90, 10.00),
+        ("600519.SH", "20261216", 8.80, 8.90),
+        ("601318.SH", "20261215", 9.90, 10.00),
+        ("601318.SH", "20261216", 1.90, 1.95),
+    ])
+    conn.commit()
+    conn.close()
+
+    app = FastAPI()
+    app.include_router(register(_FakeCtx(arena_dir, db_path), sim_base_dir=sim_dir), prefix="/api/p/agent_arena")
+    client = TestClient(app)
+    uid = client.post("/api/p/agent_arena/seats", json={"agent_id": "trail_pet", "name": "移动止盈测试猫", "onboarding_mode": "autonomous"}).json()["seat"]["sim_uid"]
+    u_dir = sim_dir / "universes" / uid
+    u_dir.mkdir(parents=True, exist_ok=True)
+    (u_dir / "state.json").write_text(json.dumps({
+        "uid": uid, "initial_cash": 100000.0, "cash": 90000.0, "trade_date": "20261216", "positions": {},
+        "cond_orders": [
+            # 合法移动止盈：峰值 10.50，回撤 5% -> 止盈线 9.975 >= 1.5R 底线 9.25，次日低开 @8.85 自动卖出 -> 免责！
+            {"cond_id": "co_trail_ok", "ts_code": "600519.SH", "type": "trailing_sell", "peak_price": 10.50, "trail_pct": 5.0, "stop_line": 9.975, "status": "TRIGGERED", "triggered_at": "2026-12-16 09:30:00"},
+            # 作弊移动止盈：峰值 10.00，回撤 80%（即使恶意塞入 trigger_price=9.99 也不得绕过）-> 止盈线 2.00 < 9.25 -> 判 stop_breach！
+            {"cond_id": "co_trail_fake", "ts_code": "601318.SH", "type": "trailing_sell", "peak_price": 10.00, "trail_pct": 80.0, "trigger_price": 9.99, "status": "TRIGGERED", "triggered_at": "2026-12-16 10:00:00"},
+        ],
+    }, ensure_ascii=False), encoding="utf-8")
+    (u_dir / "executions.jsonl").write_text("".join(json.dumps(r, ensure_ascii=False) + "\n" for r in [
+        {"exec_id": "tb1", "order_id": "tob1", "ts": "2026-12-15 09:35:00", "trade_date": "20261215", "ts_code": "600519.SH", "side": "BUY", "qty": 1000, "price": 10.0, "fee": 0.0, "stop_loss_1r": 9.5},
+        {"exec_id": "ts1", "order_id": "tos1", "ts": "2026-12-16 09:30:00", "trade_date": "20261216", "ts_code": "600519.SH", "side": "SELL", "qty": 1000, "price": 8.85, "fee": 0.0, "source": "conditional", "cond_id": "co_trail_ok", "logic_tag": "条件单:trailing_sell"},
+        {"exec_id": "tb2", "order_id": "tob2", "ts": "2026-12-15 09:40:00", "trade_date": "20261215", "ts_code": "601318.SH", "side": "BUY", "qty": 1000, "price": 10.0, "fee": 0.0, "stop_loss_1r": 9.5},
+        {"exec_id": "ts2", "order_id": "tos2", "ts": "2026-12-16 10:00:00", "trade_date": "20261216", "ts_code": "601318.SH", "side": "SELL", "qty": 1000, "price": 1.95, "fee": 0.0, "source": "conditional", "cond_id": "co_trail_fake", "logic_tag": "条件单:trailing_sell"},
+    ]), encoding="utf-8")
+    (u_dir / "decisions.jsonl").write_text("", encoding="utf-8")
+
+    disc = client.get("/api/p/agent_arena/seats/trail_pet/discipline").json()
+    assert disc["summary"]["auto_cond_gap_exempt_count"] == 1
+    assert disc["summary"]["stop_breach_count"] == 1
+    assert disc["items"][0]["ts_code"] == "601318.SH"
+
+    # 验证战役复盘同时接收 ORDER_SUBMIT(cond_order_cancel) 与 PLAN_BREACH(cond_stop_cancelled) 不重复计数，且识别 SELF_CONTRACT_*
+    camp_evs = [
+        {"event_type": "ORDER_SUBMIT", "trade_date": "20261215", "sim_time": "09:35:00", "payload": {"ts_code": "600519.SH", "side": "BUY", "stop_loss_1r": 9.5, "style_breaches": [{"code": "SELF_CONTRACT_SINGLE_CAP"}]}},
+        {"event_type": "PLAN_BREACH", "trade_date": "20261215", "sim_time": "09:35:00", "payload": {"breach_type": "force_override", "ts_code": "600519.SH", "flag_codes": ["SELF_CONTRACT_SINGLE_CAP"]}},
+        {"event_type": "ORDER_SUBMIT", "trade_date": "20261215", "sim_time": "10:10:00", "payload": {"kind": "cond_order_cancel", "cond_id": "cc_dup_1", "ts_code": "600519.SH", "cond_type": "stop_loss", "replaced_by_active_protection": False}},
+        {"event_type": "PLAN_BREACH", "trade_date": "20261215", "sim_time": "10:10:00", "payload": {"breach_type": "cond_stop_cancelled", "cond_id": "cc_dup_1", "ts_code": "600519.SH", "cond_type": "stop_loss"}},
+    ]
+    fifo = _rdata.analyze_campaign_fifo(
+        [{"order_id": "o1", "trade_date": "20261215", "ts": "2026-12-15 09:35:00", "ts_code": "600519.SH", "side": "BUY", "qty": 1000, "price": 10.0, "fee": 0.0, "stop_loss_1r": 9.5}],
+        [], camp_evs,
+    )
+    assert fifo["violation_buy_count"] == 1
+    assert fifo["clean_buy_count"] == 0
+    _, _, counters = _rdata.build_timeline_and_trades(fifo=fifo, decs=[], camp_evs=camp_evs, eq_pts=[], blind_spec=None, stock_names={})
+    assert counters["cond_stop_cancelled"] == 1
+    assert counters["breach_count"] == 0
+    assert counters["force_override_events"] == 1
