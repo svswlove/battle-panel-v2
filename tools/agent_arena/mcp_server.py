@@ -6,6 +6,7 @@ import inspect
 import os
 import sys
 from typing import TYPE_CHECKING, Any
+from urllib.parse import urlsplit
 
 from starlette.applications import Starlette
 from starlette.requests import Request
@@ -23,8 +24,9 @@ from tools.agent_arena.mcp_replay_tools import REPLAY_TOOL_NAMES, register_repla
 from tools.agent_arena.panel_client import DEFAULT_PANEL_URL, PanelClient
 from tools.agent_arena.sdk_templates import build_bootstrap_bundle
 from tools.agent_arena.service import ArenaService
+from tools.agent_arena.skill_sync import get_token_skill_hash
 from tools.agent_arena.skin_packs_api import register_skin_pack_mcp_routes, skin_pack_starlette_routes
-from tools.agent_arena.storage import ArenaStorage, redact_tokens
+from tools.agent_arena.storage import ArenaStorage, now_str, redact_tokens
 
 DEFAULT_MCP_HOST = "127.0.0.1"
 DEFAULT_MCP_PORT = 8819
@@ -68,6 +70,38 @@ def assert_loopback_host(host: str) -> str:
     if clean not in LOOPBACK_HOSTS:
         raise ValueError(f"安全红线：Agent Arena MCP 网关仅允许绑定本机回环地址 {sorted(LOOPBACK_HOSTS)}，拒绝 {host!r}")
     return clean
+
+
+def _sanitize_http_base(raw: Any, fallback: str) -> str:
+    """校验 bootstrap 传入的 http_base：仅接受合法 http/https URL，非法则回退默认。"""
+    val = str(raw or "").strip().rstrip("/")
+    if not val:
+        return fallback
+    if len(val) > 200 or any(ch.isspace() or ch in "\\\"'<>" for ch in val):
+        return fallback
+    try:
+        parts = urlsplit(val)
+    except ValueError:
+        return fallback
+    if parts.scheme not in ("http", "https") or not parts.netloc or parts.username or parts.password or parts.query or parts.fragment:
+        return fallback
+    return val
+
+
+def _validate_skill_dir(raw: Any) -> tuple[str, bool]:
+    """校验 bootstrap 传入的 skill_dir：拒绝 `..` 与明显越界路径。"""
+    val = str(raw or "").strip()
+    if not val:
+        return "", True
+    if len(val) > 260 or "\x00" in val or any(ord(ch) < 32 for ch in val):
+        return "", False
+    norm = val.replace("\\", "/")
+    parts = [p for p in norm.split("/") if p not in ("", ".")]
+    if not parts or any(p == ".." for p in parts):
+        return "", False
+    if norm in ("/", "~") or (len(norm) == 3 and norm[1:] == ":/"):
+        return "", False
+    return val, True
 
 
 def _extract_bearer(headers: dict[str, str]) -> str:
@@ -471,7 +505,7 @@ def build_mcp_server(service: ArenaService, *, default_token: str | None = None)
 
 def _make_http_handlers(service: ArenaService):
     async def arena_health(_request: Request) -> JSONResponse:
-        return JSONResponse({"ok": True, "service": "agent_arena_gateway", "tools": list(ALL_TOOL_NAMES), "tool_count": len(ALL_TOOL_NAMES)})
+        return JSONResponse({"ok": True, "service": "agent_arena_gateway", "tools": list(ALL_TOOL_NAMES), "tool_count": len(ALL_TOOL_NAMES), "skill_sync_supported": True})
 
     async def arena_bootstrap(request: Request) -> JSONResponse:
         body: dict[str, Any] = {}
@@ -489,7 +523,9 @@ def _make_http_handlers(service: ArenaService):
             return JSONResponse(err.to_dict(), status_code=err.status_code)
         try:
             seat = service.auth.authenticate(tok, allow_pending=True)
-            req_skill_dir = str(body.get("skill_dir") or "").strip()[:260]
+            req_skill_dir, skill_dir_ok = _validate_skill_dir(body.get("skill_dir"))
+            if not skill_dir_ok:
+                return JSONResponse({"ok": False, "error": "invalid_skill_dir", "message": "skill_dir 非法：拒绝包含 .. 或越界的路径"}, status_code=400)
             req_bind_tag = str(body.get("bind_tag") or "").strip()[:96]
             req_cwd = str(body.get("cwd") or "").strip()[:260]
             other_sids = {str((o.get("bound_session") or {}).get("session_id") or "").strip() for o in (service.storage.list_seats() or []) if isinstance(o, dict) and str(o.get("agent_id") or "").lower() != seat["agent_id"] and str(o.get("status") or "") != "PAUSED" and str((o.get("bound_session") or {}).get("state") or "BOUND").upper() != "LOST"} - {""}
@@ -508,9 +544,15 @@ def _make_http_handlers(service: ArenaService):
                 seat = service.storage.mutate_seat(seat["agent_id"], _upd)
             host_hdr = str(request.headers.get("host") or f"{DEFAULT_MCP_HOST}:{DEFAULT_MCP_PORT}").strip()
             scheme = str(request.url.scheme or "http")
-            http_base = str(body.get("http_base") or f"{scheme}://{host_hdr}").rstrip("/")
+            http_base = _sanitize_http_base(body.get("http_base"), f"{scheme}://{host_hdr}".rstrip("/"))
             bundle = build_bootstrap_bundle(seat, http_base=http_base, raw_token=tok)
-            return JSONResponse(bundle, status_code=200)
+            shash = str(bundle.get("skill_bundle_hash") or "")
+            if shash and not seat.get("_is_pending_invite") and seat.get("agent_id"):
+                service.storage.mutate_seat(
+                    seat["agent_id"],
+                    lambda s, h=shash, ts=now_str(): (s.__setitem__("skill_bundle_hash", h), s.__setitem__("skill_synced_at", ts)),
+                )
+            return JSONResponse(bundle, status_code=200, headers={"X-Arena-Skill-Hash": shash} if shash else None)
         except ArenaError as exc:
             return JSONResponse(exc.to_dict(), status_code=exc.status_code)
         except Exception as exc:  # noqa: BLE001
@@ -531,7 +573,10 @@ def _make_http_handlers(service: ArenaService):
             return JSONResponse(err.to_dict(), status_code=err.status_code)
         try:
             res = dispatch_tool_call(service, tool_name, tok, body)
-            return JSONResponse(res, status_code=200)
+            host_hdr = str(request.headers.get("host") or f"{DEFAULT_MCP_HOST}:{DEFAULT_MCP_PORT}").strip()
+            http_base = f"{request.url.scheme or 'http'}://{host_hdr}".rstrip("/")
+            shash = get_token_skill_hash(service, tok, http_base=http_base)
+            return JSONResponse(res, status_code=200, headers={"X-Arena-Skill-Hash": shash} if shash else None)
         except ArenaError as exc:
             return JSONResponse(exc.to_dict(), status_code=exc.status_code)
         except Exception as exc:  # noqa: BLE001

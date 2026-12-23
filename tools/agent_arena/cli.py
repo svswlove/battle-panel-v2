@@ -94,6 +94,11 @@ def _build_parser() -> argparse.ArgumentParser:
 
     sub.add_parser("list-seats", help="列出全部席位（脱敏，不含明文 Token）")
 
+    sy = sub.add_parser("sync-skills", help="热同步本机席位技能包（SKILL.md / references / arena_client.py）")
+    sy.add_argument("--agent-id", default="", help="仅同步指定席位（留空同步全部）")
+    sy.add_argument("--port", type=int, default=DEFAULT_MCP_PORT)
+    sy.add_argument("--force", action="store_true", help="强制重写系统托管文件（仍保留 seat_profile.md / .arena_secret.json）")
+
     cl = sub.add_parser("call", help="非原生 MCP 客户端本机 CLI 工具调用回退")
     cl.add_argument("tool_name")
     cl.add_argument("--token", required=True)
@@ -137,7 +142,7 @@ def main(argv: list[str] | None = None) -> int:
             if not args.no_wake_loop:
                 from tools.agent_arena.wake_daemon import EmbeddedWakeDaemon  # noqa: PLC0415
 
-                wake_daemon = EmbeddedWakeDaemon(service.storage, args.panel_url, interval_s=float(args.wake_interval))
+                wake_daemon = EmbeddedWakeDaemon(service.storage, args.panel_url, interval_s=float(args.wake_interval), mcp_port=int(args.port))
                 wake_daemon.start()
             try:
                 if args.transport == "http" and importlib.util.find_spec("fastmcp") is not None:
@@ -227,6 +232,12 @@ def main(argv: list[str] | None = None) -> int:
         if args.cmd == "list-seats":
             seats = [{k: v for k, v in s.items() if k != "token_hash"} for s in storage.list_seats()]
             _print_json({"ok": True, "count": len(seats), "seats": seats})
+            return 0
+
+        if args.cmd == "sync-skills":
+            from tools.agent_arena.skill_sync import sync_all_seats_skills  # noqa: PLC0415
+
+            _print_json(sync_all_seats_skills(storage, http_base=f"http://127.0.0.1:{int(args.port)}", agent_id=args.agent_id, force=bool(args.force)))
             return 0
 
         if args.cmd == "call":

@@ -20,6 +20,7 @@ from tools.agent_arena.auth import ArenaError, TokenRedactingFilter
 from tools.agent_arena.hana_wake import deliver_bound_session_wake
 from tools.agent_arena.nightly_review import is_evening_pulse_window, run_evening_reviews, update_wake_state_atomic
 from tools.agent_arena.panel_client import DEFAULT_PANEL_URL, PanelClient, normalize_ts_code
+from tools.agent_arena.skill_sync import prepare_seat_skill_before_wake
 from tools.agent_arena.storage import (
     ArenaStorage, TZ_SH, atomic_write_json, exclusive_lock, now_sh, read_json_safe, read_jsonl_safe, redact_tokens,
 )
@@ -468,7 +469,8 @@ def run_once(
 
         bs_sid = str((seat.get("bound_session") or {}).get("session_id") or "").strip() if isinstance(seat.get("bound_session"), dict) else ""
         r_tag = "EVENING_DEBRIEF" if "pulse_2115" in m_rids else "LIVE_ARENA"
-        route_loaded = bool(bs_sid and r_tag in (wstate.get("loaded_routes_for_session") or {}).get(bs_sid, []))
+        skill_note, skill_reloaded = prepare_seat_skill_before_wake(storage, seat, trade_date=trade_date)
+        route_loaded = False if skill_reloaded else bool(bs_sid and r_tag in (wstate.get("loaded_routes_for_session") or {}).get(bs_sid, []))
         rollover = inspect_session_rollover(seat) if "pulse_0900" in m_rids else None
         preview_seat = copy.deepcopy(seat)
         if tick_costs_ap:
@@ -481,7 +483,7 @@ def run_once(
             stock_briefs=stock_briefs_map, focus_quotes=focus_quotes, attach_quotes=list(dict.fromkeys(attach_quotes)),
             attach_extras=attach_extras, prev_market_snap=wstate.get("last_market_snap") or {},
             route_already_loaded=route_loaded, rollover_info=rollover, is_tier_a=any_fixed,
-            max_tokens=WAKE_TOKEN_BUDGET,
+            max_tokens=WAKE_TOKEN_BUDGET, skill_sync_note=skill_note,
         )
         packet["ap_exempt"] = not tick_costs_ap
         delivery = deliver_wake(seat, packet, allow_cli_transport=allow_cli_transport, http_post=http_post, bound_deliver_fn=bound_deliver_fn)
@@ -510,15 +512,18 @@ def run_once(
         in_push = dict(packet.get("inline_pushed") or {})
         ml_now = (mkt_ov or {}).get("latest") if isinstance(mkt_ov, dict) else {}
         mkt_snap = {"emotion_score": ml_now.get("emotion_score"), "breadth": ml_now.get("breadth") or {}}
-        def _upd_ws(st: dict[str, Any], fp=fired_now, ip=in_push, sid=bs_sid, rt=r_tag, ms=mkt_snap) -> None:
+        delivered_ok = bool(delivery.get("delivered"))
+        def _upd_ws(st: dict[str, Any], fp=fired_now, ip=in_push, sid=bs_sid, rt=r_tag, ms=mkt_snap, ok=delivered_ok) -> None:
             st["fired"].update(fp)
             cur_ip = st.setdefault("inline_pushed", {})
             for kc, secs in ip.items():
                 cur_ip[kc] = sorted(set(cur_ip.get(kc, []) + list(secs)))
-            if sid:
-                cur_lr = st.setdefault("loaded_routes_for_session", {})
-                cur_lr[sid] = sorted(set(cur_lr.get(sid, []) + [rt]))
             st["last_market_snap"] = ms
+            if ok:
+                if sid:
+                    cur_lr = st.setdefault("loaded_routes_for_session", {})
+                    cur_lr[sid] = sorted(set(cur_lr.get(sid, []) + [rt]))
+                st["skill_synced_notice"] = ""
         update_wake_state_atomic(storage, aid, trade_date, _upd_ws)
         one_shot_ids = {str(r.get("rule_id") or "") for r in m_rules if r.get("one_shot") and str(r.get("rule_id") or "") not in FIXED_PULSE_ID_SET}
         if one_shot_ids:

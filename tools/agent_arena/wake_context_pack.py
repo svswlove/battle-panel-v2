@@ -131,7 +131,7 @@ def inspect_session_rollover(seat: dict[str, Any] | None, *, threshold_bytes: in
 
 def normalize_wake_state(doc: Any, trade_date: str) -> dict[str, Any]:
     if not isinstance(doc, dict):
-        return {"trade_date": trade_date, "fired": {}, "inline_pushed": {}, "loaded_routes_for_session": {}, "last_market_snap": {}, "last_nightly_date8": "", "last_weekly_date8": ""}
+        return {"trade_date": trade_date, "fired": {}, "inline_pushed": {}, "loaded_routes_for_session": {}, "last_market_snap": {}, "last_nightly_date8": "", "last_weekly_date8": "", "skill_synced_notice": ""}
     sd = str(doc.get("trade_date") or "") == trade_date
     ri = doc.get("inline_pushed") if (sd and isinstance(doc.get("inline_pushed"), dict)) else {}
     rl = doc.get("loaded_routes_for_session") if (sd and isinstance(doc.get("loaded_routes_for_session"), dict)) else {}
@@ -141,6 +141,7 @@ def normalize_wake_state(doc: Any, trade_date: str) -> dict[str, Any]:
         "loaded_routes_for_session": {str(k): list(v) for k, v in rl.items() if isinstance(v, list)},
         "last_market_snap": dict(doc.get("last_market_snap") or {}) if (sd and isinstance(doc.get("last_market_snap"), dict)) else {},
         "last_nightly_date8": str(doc.get("last_nightly_date8") or ""), "last_weekly_date8": str(doc.get("last_weekly_date8") or ""),
+        "skill_synced_notice": str(doc.get("skill_synced_notice") or "") if sd else "",
     }
 
 
@@ -229,6 +230,7 @@ def build_tiered_wake_packet(
     attach_quotes: list[str] | None = None, attach_extras: dict[str, dict[str, str]] | None = None,
     prev_market_snap: dict[str, Any] | None = None, route_already_loaded: bool = False,
     rollover_info: dict[str, Any] | None = None, is_tier_a: bool = False, max_tokens: int = WAKE_TOKEN_BUDGET,
+    skill_sync_note: str = "",
 ) -> dict[str, Any]:
     aid, name = str(seat.get("agent_id") or ""), str(seat.get("name") or seat.get("agent_id") or "")
     epoch, ap_b, ap_u = int(seat.get("session_epoch") or 0), int(seat.get("ap_daily_budget") or 8), int(seat.get("ap_used_today") or 0)
@@ -239,6 +241,7 @@ def build_tiered_wake_packet(
     rids = [str(r.get("rule_id") or "") for r in rules]
     r_tag, r_ref = ("EVENING_DEBRIEF", "evening-debrief.md") if "pulse_2115" in rids else ("LIVE_ARENA", "live-arena.md")
     route_line = "- [本会话已加载盘中规约，严禁重读本地 SKILL.md / references 文件]" if route_already_loaded else f"- 渐进式技能路标: 按需读取本地 `{skill_dir}/SKILL.md`、`{skill_dir}/references/{r_ref}` 与 `{skill_dir}/seat_profile.md`（切勿写全局置顶记忆），用同目录 `scripts/arena_client.py` 执行。"
+    if skill_sync_note: route_line = f"{route_line}\n- {skill_sync_note}"
     br = ml.get("breadth") if isinstance(ml.get("breadth"), dict) else {}
     adv, dec, emo_s = br.get("advance", br.get("up")), br.get("decline", br.get("down")), ml.get("emotion_score")
     stale_sfx = f"（⚠ AMV快照滞后于 {ml.get('asof')}）" if ml.get("amv_stale") else ""

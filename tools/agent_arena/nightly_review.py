@@ -289,6 +289,7 @@ def build_evening_review_prompt(
     now_dt: _dt.datetime,
     market_latest: dict[str, Any] | None = None,
     evolution_ctx: dict[str, Any] | None = None,
+    skill_sync_note: str = "",
 ) -> str:
     """生成 21:00 DAILY_DEBRIEF / 周日 WEEKLY_EVOLUTION 提示词：首屏贴入硬判卷与 6 行体检摘要，去 0% 心理锚定。"""
     aid = str(seat.get("agent_id") or "")
@@ -309,7 +310,7 @@ def build_evening_review_prompt(
     graded_lines = evo.get("graded_lines") or ["（昨日无结构化预判待验尸）"]
     sum6_lines = evo.get("summary_6lines") or ["（暂无体检摘要，可按需调 get_my_evolution_report 查看）"]
     roll = inspect_session_rollover(seat)
-    roll_line = [f"- [日切轻装提醒] {roll['hint']}"] if roll.get("needs_rollover") else []
+    roll_line = ([f"- {skill_sync_note}"] if skill_sync_note else []) + ([f"- [日切轻装提醒] {roll['hint']}"] if roll.get("needs_rollover") else [])
 
     if kind == "weekly_review":
         return "\n".join([
@@ -396,9 +397,11 @@ def run_evening_reviews(
             skipped_seats.append({"agent_id": aid, "reason": "already_reviewed_today"})
             continue
 
+        from tools.agent_arena.skill_sync import clear_skill_synced_notice, prepare_seat_skill_before_wake  # noqa: PLC0415
         evo_ctx = _evo_ops.build_evening_injection_blocks(storage, panel, seat, today_date8=trade_date)
+        skill_note, _ = prepare_seat_skill_before_wake(storage, seat, trade_date=trade_date)
         prompt = build_evening_review_prompt(
-            seat, kind=kind, trade_date=trade_date, now_dt=now_dt, market_latest=ml, evolution_ctx=evo_ctx,
+            seat, kind=kind, trade_date=trade_date, now_dt=now_dt, market_latest=ml, evolution_ctx=evo_ctx, skill_sync_note=skill_note,
         )
         delivery = deliver(seat, prompt)
         if delivery.get("busy"):
@@ -429,7 +432,8 @@ def run_evening_reviews(
             "wake_prompt": prompt,
         })
         if delivery.get("delivered"):
-            update_wake_state_atomic(storage, aid, trade_date, lambda st, dk=dedupe_key, td=trade_date: st.__setitem__(dk, td))
+            update_wake_state_atomic(storage, aid, trade_date, lambda st, dk=dedupe_key, td=trade_date: (st.__setitem__(dk, td), st.__setitem__("skill_synced_notice", "")))
+            clear_skill_synced_notice(storage, aid, trade_date)
             storage.append_wake_inbox(aid, packet)
             storage.append_event(
                 agent_id=aid,

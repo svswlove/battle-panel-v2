@@ -26,6 +26,7 @@ from tools.agent_arena.bind_policy import (
     record_wake_result as _record_wake_result,
 )
 from tools.agent_arena.prompt_router import build_companion_wake_prompt, resolve_companion_route
+from tools.agent_arena.skill_sync import clear_skill_synced_notice, prepare_seat_skill_before_wake
 from tools.agent_arena.wake_context_pack import (
     clear_in_flight, flight_key_for_seat, format_companion_stock_snapshot,
     is_session_in_flight, mark_cli_in_flight, mark_hana_in_flight,
@@ -518,9 +519,12 @@ def drain_companion_queue(
                 q_line = _fetch_companion_quote_line(panel, item_code, holdings_line=h_line) if item_code else ""
                 route = resolve_companion_route(str(item.get("prompt_kind") or ""), has_exam_prompt=bool(item.get("exam_prompt")))
                 item["prompt_route"] = route
+                skill_note, _ = prepare_seat_skill_before_wake(storage, seat, trade_date=cur_dt.strftime("%Y%m%d"))
                 prompt = build_companion_wake_prompt(seat, item, quote_line=q_line, holdings_line=h_line, now_dt=cur_dt)
+                if skill_note: prompt = f"{skill_note}\n{prompt}"
                 res = deliver_fn(seat, prompt, hana_home=hana_home, http_request=http_request, ws_sender=ws_sender) if deliver_fn is deliver_bound_session_wake else deliver_fn(seat, prompt)
                 if res.get("delivered"):
+                    if skill_note: clear_skill_synced_notice(storage, aid, cur_dt.strftime("%Y%m%d"))
                     item.update({
                         "status": "DELIVERED", "delivered_at": now_s, "updated_at": now_s,
                         "session_id": str(res.get("session_id") or bs_sid),

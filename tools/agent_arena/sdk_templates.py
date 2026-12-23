@@ -2,13 +2,14 @@
 """tools/agent_arena/sdk_templates.py · 纯 Skill 零污染装机包（禁止写置顶记忆 / 免配 MCP）、席位档案文档与 CLI+SDK 双合一脚本生成器。"""
 from __future__ import annotations
 
-import json
-import secrets
+import hashlib, json, secrets
 from typing import Any
 
 from tools.agent_arena.avatar_spec import PRESET_ORDER, list_theme_color_availability, resolve_seat_visuals
 from tools.agent_arena.playbook_ops import assign_pet_niche_profile
 from tools.agent_arena.prompt_router import build_progressive_skill_markdown, build_reference_bundle_files
+
+BUNDLE_HASH_BASE_PLACEHOLDER = "http://arena-hash.invalid:8819"
 
 VALID_ONBOARDING_MODES: tuple[str, ...] = ("novice", "standard", "autonomous")
 ONBOARDING_MODE_LABELS: dict[str, str] = {
@@ -98,6 +99,10 @@ import uuid
 from typing import Any
 
 
+_SYNC_FAIL_COOLDOWN_S = 300.0
+_SYNC_FAIL_AT: dict[str, float] = {{}}
+
+
 class ArenaAPIError(RuntimeError):
     def __init__(self, status_code: int, payload: dict[str, Any]) -> None:
         self.status_code = status_code
@@ -112,16 +117,16 @@ class ArenaSeatPausedError(ArenaAPIError):
     """主人在面板将该席位设为「暂停休战（省 Token / 停盘）」时抛出，伴生脚本捕获后应立即停止轮询。"""
 
 
-def _load_local_secret() -> dict[str, str]:
+def _find_skill_root() -> Path | None:
     here = Path(globals().get("__file__", ".")).resolve().parent
-    for cand in (here.parent / ".arena_secret.json", here / ".arena_secret.json"):
-        if cand.is_file():
-            try:
-                doc = json.loads(cand.read_text(encoding="utf-8"))
-                if isinstance(doc, dict):
-                    return {{str(k): str(v) for k, v in doc.items() if v is not None}}
-            except (OSError, ValueError):
-                pass
+    return next((c.parent for c in (here.parent / ".arena_secret.json", here / ".arena_secret.json") if c.is_file()), None)
+
+
+def _load_local_secret() -> dict[str, str]:
+    root = _find_skill_root()
+    if root:
+        try: return {{str(k): str(v) for k, v in json.loads((root / ".arena_secret.json").read_text(encoding="utf-8")).items() if v is not None}}
+        except (OSError, ValueError): pass
     return {{}}
 
 
@@ -143,7 +148,40 @@ class ArenaClient:
         self.min_interval_s = max(0.05, float(min_interval_s))
         self.timeout_s = float(timeout_s)
         self._last_req_ts = 0.0
+        self._sync_checked = False
         self._opener = urllib.request.build_opener(urllib.request.ProxyHandler({{}}))
+
+    def _maybe_auto_sync(self, hdrs: Any) -> None:
+        if self._sync_checked: return
+        self._sync_checked = True
+        try:
+            rh = str((hdrs.get("X-Arena-Skill-Hash") or hdrs.get("x-arena-skill-hash") or "") if hdrs else "").strip()
+            if not rh or (root := _find_skill_root()) is None: return
+            vf = root / ".skill_version.json"
+            if (str(json.loads(vf.read_text(encoding="utf-8")).get("bundle_hash") or "") if vf.is_file() else "") == rh: return
+            if time.time() - _SYNC_FAIL_AT.get(rh, 0.0) < _SYNC_FAIL_COOLDOWN_S: return
+            try:
+                self.sync_skill()
+                _SYNC_FAIL_AT.pop(rh, None)
+            except Exception:
+                _SYNC_FAIL_AT[rh] = time.time()
+        except Exception: pass
+
+    def sync_skill(self) -> dict[str, Any]:
+        if (root := _find_skill_root()) is None: raise RuntimeError("未找到含 .arena_secret.json 的技能目录")
+        req = urllib.request.Request(f"{{self.base_url}}/arena/bootstrap", data=json.dumps({{"skill_dir": str(root), "http_base": self.base_url}}, ensure_ascii=False).encode("utf-8"), headers={{"Authorization": f"Bearer {{self.token}}", "Content-Type": "application/json"}}, method="POST")
+        open_fn = self._opener.open if getattr(urllib.request.urlopen, "__module__", "") == "urllib.request" else urllib.request.urlopen
+        with open_fn(req, timeout=self.timeout_s) as resp: bundle = json.loads(resp.read().decode("utf-8"))
+        updated: list[str] = []
+        for f in (bundle.get("files") or []):
+            rel = str(f.get("rel_path") or "").replace("\\\\", "/").lstrip("/")
+            if not rel or rel == ".arena_secret.json" or not (dest := (root / rel).resolve()).is_relative_to(root.resolve()): continue
+            if (not f.get("overwrite", True) or rel in ("seat_profile.md", ".gitignore")) and dest.exists(): continue
+            dest.parent.mkdir(parents=True, exist_ok=True); tmp = dest.parent / f".{{dest.name}}.{{os.getpid()}}.tmp"
+            tmp.write_text(str(f.get("content") or ""), encoding="utf-8"); os.replace(tmp, dest); updated.append(rel)
+        bh = str(bundle.get("skill_bundle_hash") or ""); vtmp = root / f".skill_version.{{os.getpid()}}.tmp"
+        vtmp.write_text(json.dumps({{"agent_id": bundle.get("agent_id"), "bundle_hash": bh, "synced_at": time.strftime("%Y-%m-%d %H:%M:%S")}}, ensure_ascii=False), encoding="utf-8"); os.replace(vtmp, root / ".skill_version.json")
+        return {{"ok": True, "synced": True, "bundle_hash": bh, "updated_files": updated}}
 
     def _throttle(self) -> None:
         wait_s = self.min_interval_s - (time.monotonic() - self._last_req_ts)
@@ -162,7 +200,9 @@ class ArenaClient:
             open_fn = self._opener.open if getattr(urllib.request.urlopen, "__module__", "") == "urllib.request" else urllib.request.urlopen
             try:
                 with open_fn(req, timeout=self.timeout_s) as resp:
-                    return json.loads(resp.read().decode("utf-8"))
+                    out = json.loads(resp.read().decode("utf-8"))
+                    self._maybe_auto_sync(getattr(resp, "headers", None))
+                    return out
             except urllib.error.HTTPError as exc:
                 raw = exc.read().decode("utf-8", errors="replace")
                 body = json.loads(raw) if raw.strip().startswith("{{") else {{"message": raw}}
@@ -190,40 +230,17 @@ class ArenaClient:
         return self.call("get_backtest_bars", ts_codes=ts_codes, end_date=end_date, period=period, limit=limit)
 
     def place_order(
-        self,
-        *,
-        ts_code: str,
-        side: str,
-        thesis: str,
-        stop_loss_1r: float,
-        horizon: str = "1-3d",
-        hypothesis_tag: str = "",
-        qty: int | None = None,
-        position_pct: float | None = None,
-        order_type: str = "limit",
-        price: float | None = None,
-        client_order_id: str | None = None,
-        evidence_source: str = "script",
-        allow_stale_limit: bool = False,
+        self, *, ts_code: str, side: str, thesis: str, stop_loss_1r: float,
+        horizon: str = "1-3d", hypothesis_tag: str = "", qty: int | None = None,
+        position_pct: float | None = None, order_type: str = "limit", price: float | None = None,
+        client_order_id: str | None = None, evidence_source: str = "script", allow_stale_limit: bool = False,
     ) -> dict[str, Any]:
         cid = client_order_id or f"scr_{{ts_code}}_{{side}}_{{uuid.uuid4().hex[:10]}}"
         return self.call(
-            "place_order",
-            session_epoch=0,
-            client_role="script",
-            client_order_id=cid,
-            evidence_source=evidence_source,
-            ts_code=ts_code,
-            side=side,
-            thesis=thesis,
-            stop_loss_1r=stop_loss_1r,
-            horizon=horizon,
-            hypothesis_tag=hypothesis_tag,
-            qty=qty,
-            position_pct=position_pct,
-            order_type=order_type,
-            price=price,
-            allow_stale_limit=allow_stale_limit,
+            "place_order", session_epoch=0, client_role="script", client_order_id=cid, evidence_source=evidence_source,
+            ts_code=ts_code, side=side, thesis=thesis, stop_loss_1r=stop_loss_1r, horizon=horizon,
+            hypothesis_tag=hypothesis_tag, qty=qty, position_pct=position_pct, order_type=order_type,
+            price=price, allow_stale_limit=allow_stale_limit,
         )
 
     def manage_cond_order(self, action: str, **kwargs: Any) -> dict[str, Any]:
@@ -275,6 +292,7 @@ def _cli_main(argv: list[str] | None = None) -> int:
     rs = sub.add_parser("resume", help="跨会话接续重装（自动换绑新会话并获取最新 session_epoch）")
     rs.add_argument("--current-epoch", type=int, default=None)
     rs.add_argument("--bind-tag", default="")
+    sub.add_parser("sync", help="从本机网关热同步最新版 SKILL.md / references / arena_client.py（保留 seat_profile.md）")
 
     ob = sub.add_parser("onboard", help="4关零污染新手实操靶场")
     ob.add_argument("action", nargs="?", default="start")
@@ -308,6 +326,8 @@ def _cli_main(argv: list[str] | None = None) -> int:
                 "arena_resume", client_type="skill-cli", current_epoch=args.current_epoch,
                 bind_tag=args.bind_tag or None, caller_cwd=os.getcwd(),
             )
+        elif args.cmd == "sync":
+            res = cli.sync_skill()
         elif args.cmd == "onboard":
             res = cli.call("arena_onboard", action=args.action)
         elif args.cmd == "manual":
@@ -335,6 +355,13 @@ def build_strategy_charter_markdown(seat: dict[str, Any]) -> str:
     return build_seat_profile_markdown(seat)
 
 
+def compute_bundle_hash(files: list[dict[str, Any]]) -> str:
+    h = hashlib.sha256()
+    for f in sorted((x for x in files if x.get("overwrite", True) is True and str(x.get("rel_path") or "") not in (".arena_secret.json", "seat_profile.md", ".gitignore")), key=lambda x: str(x.get("rel_path") or "")):
+        h.update(f"{f.get('rel_path') or ''}\0{f.get('content') or ''}\0".encode("utf-8"))
+    return h.hexdigest()[:12]
+
+
 def build_bootstrap_bundle(
     seat: dict[str, Any],
     *,
@@ -344,15 +371,16 @@ def build_bootstrap_bundle(
     aid = str(seat.get("agent_id") or "my_pet")
     slug = f"agent-arena-{aid}"
     rec_dir = f".agents/skills/{slug}"
+    base = str(http_base or "http://127.0.0.1:8819").rstrip("/")
     files: list[dict[str, Any]] = [
-        {"filename": "SKILL.md", "rel_path": "SKILL.md", "recommended_path": f"{rec_dir}/SKILL.md", "overwrite": True, "content": build_skill_markdown(seat, http_base=http_base)},
+        {"filename": "SKILL.md", "rel_path": "SKILL.md", "recommended_path": f"{rec_dir}/SKILL.md", "overwrite": True, "content": build_skill_markdown(seat, http_base=base)},
         {"filename": "seat_profile.md", "rel_path": "seat_profile.md", "recommended_path": f"{rec_dir}/seat_profile.md", "overwrite": False, "content": build_seat_profile_markdown(seat)},
         {"filename": ".gitignore", "rel_path": ".gitignore", "recommended_path": f"{rec_dir}/.gitignore", "overwrite": False, "content": ".arena_secret.json\n__pycache__/\n*.pyc\n"},
-        {"filename": "arena_client.py", "rel_path": "scripts/arena_client.py", "recommended_path": f"{rec_dir}/scripts/arena_client.py", "overwrite": True, "content": build_python_sdk_code(seat, http_base=http_base)},
-        *[{**rf, "overwrite": True} for rf in build_reference_bundle_files(seat, rec_dir=rec_dir, http_base=http_base)],
+        {"filename": "arena_client.py", "rel_path": "scripts/arena_client.py", "recommended_path": f"{rec_dir}/scripts/arena_client.py", "overwrite": True, "content": build_python_sdk_code(seat, http_base=base)},
+        *[{**rf, "overwrite": True} for rf in build_reference_bundle_files(seat, rec_dir=rec_dir, http_base=base)],
     ]
     if raw_token:
-        secret_doc = {"agent_id": aid, "base_url": http_base, "token": raw_token}
+        secret_doc = {"agent_id": aid, "base_url": base, "token": raw_token}
         files.append({
             "filename": ".arena_secret.json",
             "rel_path": ".arena_secret.json",
@@ -360,7 +388,14 @@ def build_bootstrap_bundle(
             "overwrite": True,
             "content": json.dumps(secret_doc, ensure_ascii=False, indent=2) + "\n",
         })
-    return {"ok": True, "agent_id": aid, "skill_slug": slug, "recommended_skill_dir": rec_dir, "exists_policy": "preserve_existing", "files": files}
+    # 指纹只哈希模板内容：把 http_base 统一替换为固定占位符，避免 localhost/127.0.0.1/端口差异导致死循环重写
+    hash_files: list[dict[str, Any]] = []
+    for f in files:
+        content = str(f.get("content") or "")
+        if base:
+            content = content.replace(base, BUNDLE_HASH_BASE_PLACEHOLDER)
+        hash_files.append({**f, "content": content})
+    return {"ok": True, "agent_id": aid, "skill_slug": slug, "recommended_skill_dir": rec_dir, "exists_policy": "preserve_existing", "skill_bundle_hash": compute_bundle_hash(hash_files), "files": files}
 
 
 def render_bootstrap_oneliner(aid: str, raw_token: str, http_base: str, *, bind_tag: str = "") -> str:
@@ -371,6 +406,7 @@ def render_bootstrap_oneliner(aid: str, raw_token: str, http_base: str, *, bind_
         f"r=u.Request('{http_base}/arena/bootstrap',json.dumps({{'skill_dir':str(d.resolve()),'bind_tag':'{btag}','cwd':str(pathlib.Path.cwd())}}).encode('utf-8'),{{'Authorization':'Bearer {raw_token}','Content-Type':'application/json'}},method='POST'); "
         "b=json.loads(u.build_opener(u.ProxyHandler({})).open(r,timeout=15).read().decode('utf-8')); "
         "[((p:=d/f['rel_path']).parent.mkdir(parents=True,exist_ok=True),(None if ((not f.get('overwrite',True) or f['rel_path']=='seat_profile.md') and p.exists()) else p.write_text(f['content'],encoding='utf-8'))) for f in b['files']]; "
+        "(d/'.skill_version.json').write_text(json.dumps({'agent_id':b.get('agent_id'),'bundle_hash':b.get('skill_bundle_hash','')},ensure_ascii=False),encoding='utf-8'); "
         "print('SKILL_INSTALLED:',d.resolve())\""
     )
 

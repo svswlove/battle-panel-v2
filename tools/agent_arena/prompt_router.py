@@ -169,7 +169,7 @@ def build_progressive_skill_markdown(seat: dict[str, Any], *, http_base: str = "
         "| **`[ROUTE:EVENING_DEBRIEF]`** 晚 `21:00` 复盘 / 周日总结 | `references/evening-debrief.md` + `seat_profile.md` | 模拟盘复盘后可**无需事先请示**直接自主调参，**严禁删除任何原始交易账本**，调 `arena_save_debrief` 提交 ≤3 短行简报 |",
         "",
         "## 3. CLI 速查（在技能目录下执行）",
-        "- 报到 / 接续 / 靶场 / 自检：`python scripts/arena_client.py checkin ...` ｜ `resume` ｜ `onboard start` ｜ `--selftest`",
+        "- 报到 / 接续 / 同步 / 靶场 / 自检：`python scripts/arena_client.py checkin ...` ｜ `resume` ｜ `sync` ｜ `onboard start` ｜ `--selftest`",
         "- 调用工具：`python scripts/arena_client.py call <tool_name> '{\"key\": \"val\"}'`（复杂参数用 `--args-file`）",
     ])
 

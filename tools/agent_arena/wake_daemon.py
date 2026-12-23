@@ -86,11 +86,13 @@ class EmbeddedWakeDaemon:
         *,
         interval_s: float = 15.0,
         companion_tick_s: float = 1.5,
+        mcp_port: int = 8819,
     ) -> None:
         self.storage = storage
         self.panel_url = panel_url
         self.interval_s = max(3.0, float(interval_s))
         self.companion_tick_s = max(0.5, min(float(companion_tick_s), self.interval_s))
+        self.mcp_port = int(mcp_port)
         self._stop_evt = threading.Event()
         self._thread: threading.Thread | None = None
 
@@ -114,6 +116,11 @@ class EmbeddedWakeDaemon:
                 auto_heal_unbound_seats(self.storage)
             except Exception as exc:  # noqa: BLE001
                 LOGGER.debug("auto_heal_unbound_seats skipped: %s", redact_tokens(str(exc)))
+            try:
+                from tools.agent_arena.skill_sync import sync_all_seats_skills  # noqa: PLC0415
+                sync_all_seats_skills(self.storage, http_base=f"http://127.0.0.1:{self.mcp_port}")
+            except Exception as exc:  # noqa: BLE001
+                LOGGER.debug("sync_all_seats_skills skipped: %s", redact_tokens(str(exc)))
 
             while not self._stop_evt.is_set():
                 now_mono = time.monotonic()
