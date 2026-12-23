@@ -151,7 +151,7 @@ export function renderLedgerPopoverHtml(grouped, opts = {}) {
     + `<div class="sim-ledger-ft"><span class="sim-ledger-sum">${esc(ftSummary)}</span><button type="button" class="sim-ledger-dojo" data-ledger-dojo="1" title="前往模拟道场查看完整账本">去道场 →</button></div>`;
 }
 
-export function createSimLedgerPopover({ win, doc, onOpenKline, onOpenDojo } = {}) {
+export function createSimLedgerPopover({ win, doc, popId, onOpenKline, onOpenDojo } = {}) {
   const gWin = win !== undefined ? win : (typeof window !== 'undefined' ? window : null);
   const gDoc = doc !== undefined ? doc : (typeof document !== 'undefined' ? document : null);
   let popEl = null;
@@ -194,7 +194,7 @@ export function createSimLedgerPopover({ win, doc, onOpenKline, onOpenDojo } = {
 
   function ensureEl() {
     if (popEl || !gDoc?.createElement || !gDoc?.body) return popEl;
-    const pid = String(opts.popId || POP_ID);
+    const pid = String(popId || POP_ID);
     const existing = gDoc.getElementById?.(pid);
     if (existing) existing.remove?.();
     popEl = gDoc.createElement('div');
