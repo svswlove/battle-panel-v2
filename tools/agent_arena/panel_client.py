@@ -9,14 +9,13 @@ from urllib.parse import urlencode
 
 import httpx
 
+from tools.agent_arena import market_overview_ops as _mkt_ops
 from tools.agent_arena.auth import ArenaError, ArenaValidationError
 from tools.agent_arena.style_profiles import (
     DEFAULT_DAILY_BARS,
     MAX_DAILY_BARS,
     MAX_NEWS_LIMIT,
-    MAX_SECTOR_TOP_N,
     MAX_TICKS_LIMIT,
-    get_style_profile,
 )
 
 DEFAULT_PANEL_URL = "http://127.0.0.1:8810"
@@ -203,6 +202,7 @@ class PanelClient:
         allow_404: bool = False,
         sim_session: str | None = None,
         cache_tag: str = "",
+        timeout_s: float | None = None,
     ) -> Any:
         clean_params = {k: v for k, v in (params or {}).items() if v is not None and v != ""}
         sid = str(sim_session or "").strip()
@@ -216,8 +216,11 @@ class PanelClient:
                 if hit is not None and (now_m - hit[0]) < self.cache_ttl_s:
                     return copy.deepcopy(hit[1])
         headers = {"X-Sim-Session": sid} if sid else None
+        req_kw: dict[str, Any] = {"params": clean_params or None, "json": json_body, "headers": headers}
+        if timeout_s is not None:
+            req_kw["timeout"] = float(timeout_s)
         try:
-            resp = self._client.request(method, path, params=clean_params or None, json=json_body, headers=headers)
+            resp = self._client.request(method, path, **req_kw)
         except httpx.HTTPError as exc:
             raise ArenaError(
                 f"无法连接 panel-v2 ({self.base_url}{path}): {type(exc).__name__}: {exc}",
@@ -267,59 +270,10 @@ class PanelClient:
     def get_market_overview(
         self, *, sim_session: str | None = None, compact: bool = False, sections: list[str] | None = None, sim_day: str = "",
     ) -> dict[str, Any]:
-        day_tag = str(sim_day or "").strip()
-        day_kw = {"cache_tag": day_tag} if day_tag else {}
-        valid_secs = {"latest", "amv", "breadth", "emotion", "panic"}
-        raw_secs = [sections] if isinstance(sections, str) else (sections or [])
-        want = {str(x).strip().lower() for x in raw_secs if str(x).strip()}
-        if bad := sorted(want - valid_secs):
-            raise ArenaValidationError(f"非法 sections={bad}（可选: {sorted(valid_secs)}）", error_code="invalid_sections", details={"invalid_sections": bad, "valid_sections": sorted(valid_secs), "fix_hint": "请传 sections=['latest'/'amv'/'breadth'/'emotion'/'panic']，或省略返回全部。"})
-        need_amv = not want or bool(want & {"latest", "amv", "breadth"})
-        need_emo = not want or bool(want & {"latest", "emotion"})
-        need_panic = not want or bool(want & {"latest", "panic"})
-        amv = self._get_optional("/api/p/amv/summary", use_cache=True, sim_session=sim_session, **day_kw) if need_amv else {}
-        emo = self._get_optional("/api/p/emotion/meta", use_cache=True, sim_session=sim_session, **day_kw) if need_emo else {}
-        panic = self._get_optional("/api/panic", use_cache=True, sim_session=sim_session, **day_kw) if need_panic else {}
-        panic_lim = 3 if compact else 15
-        panic_series = normalize_time_series(panic.get("series") if isinstance(panic.get("series"), list) else [], limit=panic_lim)
-        breadth = amv.get("breadth") if isinstance(amv.get("breadth"), dict) else {}
-        b_up = int(breadth.get("up") if breadth.get("up") is not None else (breadth.get("advance") or 0))
-        b_dn = int(breadth.get("down") if breadth.get("down") is not None else (breadth.get("decline") or 0))
-        intraday_mood = ("普涨修复" if (ur := b_up / float(b_up + b_dn)) >= 0.55 else ("分化震荡" if ur >= 0.40 else "普跌承压")) if (b_up + b_dn) > 0 else None
-        amv_d8, emo_d8 = str(amv.get("trade_date") or "").replace("-", "")[:8], str(emo.get("asof") or "").replace("-", "")[:8]
-        latest = {
-            "trade_date": amv.get("trade_date") or emo.get("asof") or panic.get("trade_date"),
-            "asof": amv.get("asof") or panic.get("asof"),
-            "phase": amv.get("phase") or emo.get("live_phase"),
-            "amv_regime": (amv.get("regime") or {}).get("state"),
-            "amv_pct": amv.get("amv_pct"),
-            "position_cap_pct": (amv.get("position_cap") or {}).get("final_pct"),
-            "emotion_score": emo.get("score"),
-            "emotion_stage": emo.get("stage") or emo.get("band"),
-            "emotion_asof": emo.get("asof"),
-            "emotion_is_prev_close": bool(amv_d8 and emo_d8 and emo_d8 < amv_d8 and not emo.get("is_live")),
-            "intraday_breadth_mood": intraday_mood,
-            "panic_value": panic.get("value"),
-            "panic_state": panic.get("state") or panic.get("stage"),
-            "breadth": breadth,
-        }
-        if compact and not want:
-            return {"ok": True, "compact": True, "latest": latest}
-        reg_raw = dict(amv.get("regime") or {})
-        cap_raw = dict(amv.get("position_cap") or {})
-        if compact:
-            reg_raw = {k: reg_raw.get(k) for k in ("state", "date", "asof", "pct", "amv", "ma10") if k in reg_raw}
-            cap_raw = {k: cap_raw.get(k) for k in ("final_pct", "base_pct", "regime", "note") if k in cap_raw}
-        out: dict[str, Any] = {"ok": True, "latest": latest}
-        if compact:
-            out["compact"] = True
-        if not want or "amv" in want:
-            out["amv"] = {"trade_date": amv.get("trade_date"), "asof": amv.get("asof"), "phase": amv.get("phase"), "amv": amv.get("amv"), "amv_pct": amv.get("amv_pct"), "regime": reg_raw, "position_cap": cap_raw, "breadth": breadth}
-        if not want or "emotion" in want:
-            out["emotion"] = {k: emo.get(k) for k in ("asof", "score", "band", "stage", "is_live", "live_phase", "live_time")}
-        if not want or "panic" in want:
-            out["panic"] = {"asof": panic.get("asof"), "value": panic.get("value"), "state": panic.get("state"), "stage": panic.get("stage"), **({} if compact else {"series": panic_series})}
-        return out
+        return _mkt_ops.build_market_overview(
+            self, sim_session=sim_session, compact=compact, sections=sections, sim_day=sim_day,
+            normalize_series_fn=normalize_time_series,
+        )
 
     def get_sector_leaders(
         self,
@@ -329,75 +283,12 @@ class PanelClient:
         sector_code: str | None = None,
         style_profile: str = "balanced",
         sim_session: str | None = None,
+        compact: bool = False,
     ) -> dict[str, Any]:
-        prof = get_style_profile(style_profile)
-        top_n = max(1, min(MAX_SECTOR_TOP_N, int(top_n)))
-        ml = self._get_optional("/api/p/sector/mainline", use_cache=True, sim_session=sim_session)
-        level_u = str(level or "L2").strip().upper()
-        rank = self._get_optional("/api/p/sector/rank", params={"level": level_u, "period": 1}, use_cache=True, sim_session=sim_session)
-        raw_sectors = ml.get("sectors") if isinstance(ml.get("sectors"), list) else []
-        mainline_top = []
-        for s in raw_sectors[:top_n]:
-            if not isinstance(s, dict):
-                continue
-            mainline_top.append({
-                "code": s.get("code"),
-                "name": s.get("name"),
-                "level": s.get("level"),
-                "grade": s.get("grade"),
-                "state": s.get("state"),
-                "lifecycle_cn": s.get("lifecycle_cn"),
-                "mainline_score": s.get("mainline_score"),
-                "pct": s.get("pct"),
-                "crowd_score": s.get("crowd_score"),
-                "echelon_health": s.get("echelon_health"),
-                "leaders": (s.get("leaders") or [])[:5],
-                "core_mids": (s.get("core_mids") or [])[:3],
-            })
-        rank_rows = [r for r in (rank.get("rows") or []) if isinstance(r, dict)]
-        rank_rows.sort(key=lambda r: int(r.get("rank") or 9999))
-        intraday_pct_top = sorted(
-            [r for r in rank_rows if isinstance(r.get("real_pct"), (int, float))],
-            key=lambda r: float(r.get("real_pct") or -999.0),
-            reverse=True,
-        )[:top_n]
-        amv_sum = self._get_optional("/api/p/amv/summary", use_cache=True, sim_session=sim_session)
-        amv_reg = (ml.get("amv_regime") or {}).get("state") or (amv_sum.get("regime") or {}).get("state")
-        ref_d8 = str(amv_sum.get("trade_date") or "").replace("-", "")[:8]
-        sol_asof = ml.get("asof") or rank.get("date")
-        live_date = rank.get("real_pct_date") or ml.get("live_date")
-        eff_asof = live_date or sol_asof
-        eff_d8 = str(eff_asof or "").replace("-", "")[:8]
-        live_active = bool(rank.get("real_pct_live") or ml.get("live_pct_applied"))
-        is_stale = bool(ref_d8 and eff_d8 and eff_d8 < ref_d8 and not live_active)
-        top_ml = mainline_top[0] if mainline_top else ({**(intraday_pct_top[0] if intraday_pct_top else rank_rows[0]), "source": "rank_top_fallback"} if rank_rows else None)
-        out: dict[str, Any] = {
-            "ok": True,
-            "style_profile": prof["id"],
-            "latest": {
-                "asof": eff_asof,
-                "solidified_asof": sol_asof,
-                "live_asof": ml.get("live_asof") or live_date,
-                "stale": is_stale,
-                "stale_reason": f"板块静态日结库停留在 {sol_asof}（早于 {amv_sum.get('trade_date')} 且暂无盘中叠加）" if is_stale else "",
-                "amv_regime": amv_reg,
-                "mkt_state3": ml.get("mkt_state3") or None,
-                "top_mainline": top_ml,
-                "real_pct_live": live_active,
-                "live_phase": rank.get("live_phase") or ml.get("live_phase"),
-            },
-            "mainline_top": mainline_top,
-            "rank_top": rank_rows[:top_n],
-            "intraday_pct_top": intraday_pct_top,
-        }
-        if not rank_rows:
-            out["rank_note"] = f"level={level_u} 暂无排行数据（当前板块排行主库通常提供 level='L2'）。"
-        if not mainline_top and ml.get("sim_sealed"):
-            out["mainline_sealed_note"] = "回放态已封存现态主线池防剧透，latest.top_mainline 已回退至实时/历史活跃市值榜首（详见 rank_top）。"
-        if sector_code:
-            ld = self._get_optional(f"/api/p/sector/leaders/{sector_code}", params={"days": 10, "top_n": top_n}, use_cache=True, sim_session=sim_session)
-            out["sector_leaders"] = normalize_time_series(ld.get("rows") if isinstance(ld.get("rows"), list) else [])
-        return out
+        return _mkt_ops.build_sector_leaders(
+            self, level=level, top_n=top_n, sector_code=sector_code, style_profile=style_profile,
+            sim_session=sim_session, compact=compact, normalize_series_fn=normalize_time_series,
+        )
 
     def get_stock_brief(self, ts_code: str, *, daily_limit: int = DEFAULT_DAILY_BARS, include_news: bool = True, style_profile: str = "balanced", sim_session: str | None = None, compact: bool = False, sections: list[str] | None = None, max_trade_date: str = "", max_source_ts: int = 0, sim_date: str = "") -> dict[str, Any]:
         ts = normalize_ts_code(ts_code)

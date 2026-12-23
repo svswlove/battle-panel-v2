@@ -126,6 +126,36 @@ def update_wake_state_atomic(storage: ArenaStorage, agent_id: str, trade_date: s
         return state
 
 
+def normalize_focus_stocks_full(focus_stocks: Any) -> list[str]:
+    if focus_stocks is None:
+        return []
+    if isinstance(focus_stocks, str):
+        raw_items: list[Any] = [focus_stocks]
+    elif isinstance(focus_stocks, (list, tuple)):
+        raw_items = list(focus_stocks)
+    else:
+        raise ArenaValidationError("focus_stocks 必须为字符串数组（如 ['600036.SH 招商银行']）或 {ts_code, name} 对象数组", error_code="invalid_focus_stocks")
+    clean: list[str] = []
+    for idx, item in enumerate(raw_items):
+        if isinstance(item, str):
+            val = item.strip()
+        elif isinstance(item, dict):
+            code = str(item.get("ts_code") or item.get("code") or "").strip()
+            name = str(item.get("name") or item.get("stock_name") or "").strip()
+            if not code and not name:
+                raise ArenaValidationError(f"focus_stocks[{idx}] 对象至少需包含 ts_code 或 name 字段（推荐直接传字符串如 '600036.SH 招商银行'）", error_code="invalid_focus_stocks")
+            val = name if (name and code and code in name) else f"{name} {code}".strip()
+        else:
+            raise ArenaValidationError(f"focus_stocks[{idx}] 类型非法（仅支持字符串或 {{ts_code, name}} 对象）", error_code="invalid_focus_stocks")
+        if val:
+            clean.append(val[:32])
+    return clean
+
+
+def normalize_focus_stocks(focus_stocks: Any) -> list[str]:
+    return normalize_focus_stocks_full(focus_stocks)[:2]
+
+
 def save_compact_debrief(
     storage: ArenaStorage,
     agent_id: str,
@@ -133,7 +163,7 @@ def save_compact_debrief(
     kind: str,
     trade_date: str,
     summary: str,
-    focus_stocks: list[str] | None = None,
+    focus_stocks: list[Any] | None = None,
     session_id: str = "",
     now_dt: _dt.datetime | None = None,
 ) -> dict[str, Any]:
@@ -141,7 +171,7 @@ def save_compact_debrief(
     dt = _sh_dt(now_dt)
     clean_kind = "weekly_review" if str(kind or "").strip().lower() == "weekly_review" else "nightly_review"
     clean_summary = truncate_debrief_text(summary)
-    clean_focus = [str(s).strip()[:32] for s in (focus_stocks or []) if str(s).strip()][:2]
+    clean_focus = normalize_focus_stocks(focus_stocks)
     doc = redact_tokens({
         "kind": clean_kind,
         "kind_label": "周度复盘" if clean_kind == "weekly_review" else "晚间简报",
@@ -229,13 +259,25 @@ def save_debrief_op(
     *,
     summary: str,
     kind: str = "nightly_review",
-    focus_stocks: list[str] | None = None,
+    focus_stocks: list[Any] | None = None,
     trade_date: str = "",
     session_id: str = "",
+    session_epoch: int | None = None,
     archive_scans: bool | None = None,
     keep_recent_scans: int = 20,
 ) -> dict[str, Any]:
     """MCP/HTTP 工具入口：校验绑定会话授权与非空摘要后落盘极简简报卡，可选归档盘中扫描碎片。"""
+    if session_epoch is not None:
+        cur_ep = int(seat.get("session_epoch") or 0)
+        try:
+            req_ep = int(session_epoch)
+        except (TypeError, ValueError):
+            raise ArenaValidationError(f"非法 session_epoch={session_epoch!r}（须为正整数）", error_code="invalid_session_epoch") from None
+        if cur_ep > 0 and req_ep != cur_ep:
+            raise ArenaError(
+                f"session_epoch={req_ep} 已过期（当前有效 session_epoch={cur_ep}，请先调用 arena_resume 获取最新代次或省略该可选参数）",
+                status_code=409, error_code="stale_session_epoch", details={"expected_epoch": cur_ep, "received_epoch": req_ep},
+            )
     bs = seat.get("bound_session") if isinstance(seat.get("bound_session"), dict) else {}
     ok_bind, bind_reason = is_binding_eligible(seat, bs)
     if not ok_bind and (bind_reason.startswith("blocked_hana_agent") or bind_reason == "binding_unverified"):
@@ -243,16 +285,20 @@ def save_debrief_op(
     clean_sum = str(summary or "").strip()
     if not clean_sum:
         raise ArenaValidationError("summary 不能为空（请填写 2–3 短行复盘结论）", error_code="empty_debrief_summary")
+    full_focus = normalize_focus_stocks_full(focus_stocks)
     aid = str(seat.get("agent_id") or "")
     eff_sid = str(session_id or bs.get("session_id") or "")
     clean_kind = "weekly_review" if str(kind or "").strip().lower() == "weekly_review" else "nightly_review"
     doc = save_compact_debrief(
         storage, aid, kind=clean_kind, trade_date=trade_date, summary=clean_sum,
-        focus_stocks=focus_stocks, session_id=eff_sid,
+        focus_stocks=full_focus[:2], session_id=eff_sid,
     )
     do_archive = (clean_kind == "weekly_review") if archive_scans is None else bool(archive_scans)
     arch = compress_intraday_thoughts(storage, aid, keep_recent=keep_recent_scans, write_archive=True) if do_archive else None
-    return {"ok": True, "agent_id": aid, "debrief": doc, "archive": arch}
+    out: dict[str, Any] = {"ok": True, "agent_id": aid, "debrief": doc, "archive": arch}
+    if len(full_focus) > 2:
+        out["focus_stocks_truncated"], out["focus_stocks_dropped"] = True, full_focus[2:]
+    return out
 
 
 def build_evening_review_prompt(
@@ -270,8 +316,9 @@ def build_evening_review_prompt(
     skill_dir = str(seat.get("skill_dir") or f".agents/skills/agent-arena-{aid}").strip()
     ml = market_latest if isinstance(market_latest, dict) else {}
     has_snap = any(ml.get(k) not in (None, "") for k in ("amv_regime", "position_cap_pct", "emotion_score"))
+    stale_sfx = f"（⚠ AMV快照停在 {ml.get('asof')}，请调 get_market_overview 核对最新收盘/实时口径）" if ml.get("amv_stale") else ""
     env_line = (
-        f"AMV={ml.get('amv_regime')} 仓位上限={ml.get('position_cap_pct')}% 情绪={ml.get('emotion_score')}"
+        f"AMV={ml.get('amv_regime')} 仓位上限={ml.get('position_cap_pct')}% 情绪={ml.get('emotion_score')}{stale_sfx}"
         if has_snap else "暂无盘后大盘快照（请先调 get_market_overview 获取最新数据）"
     )
 
@@ -289,7 +336,7 @@ def build_evening_review_prompt(
         f"[ROUTE:EVENING_DEBRIEF] [Agent Arena 晚 21:00 复盘与次日计划] {name} (`{aid}`) · {trade_date} · epoch={epoch} · 免扣AP",
         f"- 渐进式技能路标: 按需读取 `{skill_dir}/SKILL.md`、`{skill_dir}/references/evening-debrief.md` 与 `{skill_dir}/seat_profile.md`（切勿写全局置顶记忆），用 `scripts/arena_client.py` 鉴权执行。",
         f"- 大盘快照: {env_line}",
-        "- 今晚任务: 阅读盘后新闻/公告与龙虎榜，复盘当日得失并拟定明日计划，完成后调用 `arena_save_debrief`（传 `kind='nightly_review'`, `summary`, `focus_stocks`）提交简报卡（**严禁删除任何原始交易账本**）。",
+        "- 今晚任务: 阅读盘后大盘快照与快讯/公告，复盘当日得失并拟定明日计划，完成后调用 `arena_save_debrief`（传 `kind='nightly_review'`, `summary`, `focus_stocks=['代码 名称']`）提交简报卡（**严禁删除任何原始交易账本**）。",
         "- 自主调参自由: 这是模拟盘游乐场，你可**无需事先请示**直接微调策略/观察池/哨兵/计划，事后把改动简要告诉主人即可。",
         f"- 面板汇报铁律（严禁写小作文）: 仅输出 2–3 短行（总字数 ≤ {DEBRIEF_MAX_CHARS} 字）：今日改动 + 明日 1–2 个关注标的/触发点。{CONTINUATION_HOOK}",
     ])

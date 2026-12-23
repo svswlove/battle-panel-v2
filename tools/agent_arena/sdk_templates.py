@@ -495,10 +495,11 @@ def get_arena_manual_op(
         "a_share_rules": "\n".join([
             "# A 股模拟撮合物理规则速查（纯底层机制）",
             "1. **手数规则**：买入 `qty` 必须为 `100` 的正整数倍；`position_pct` 须传 `(0, 1]` 小数（如 `0.25` 表示 25% 仓位）。",
-            "2. **T+1 交收**：今日买入成交当日处于 `t1_locked_qty > 0`、`available_qty = 0`，次一交易日方可卖出。",
+            "2. **T+1 交收与首日 1R 无止损提醒**：今日买入成交当日处于 `t1_locked_qty > 0`、`available_qty = 0`，次一交易日方可卖出；因此买单填写的 `stop_loss_1r` 在建仓首日仅作计划风险锚点，**次一交易日起方可触发止损卖出，首日盘中无止损保护**。",
             "3. **涨跌停限制**：`60*/00*` 主板 `±10%`（ST `±5%`），`300*/688*` 双创 `±20%`，`4*/8*/92*` 北交所 `±30%`。",
             "4. **挂单、撤单与收盘解冻**：未成交限价单进入 `account.pending_orders` 并冻结对应资金/可卖仓位；进入连续竞价后每 15s 自动参与撮合；`09:20–09:25` 与 `14:57–15:00` 集合竞价期禁撤，其余时段可调 `cancel_order(session_epoch=ep, order_id=...)` 撤单解冻；日内有效（`tif='DAY'`）挂单在 `15:00` 收盘未成交自动标记 `EXPIRED` 并释放冻结。",
             "5. **休市与暂停休战**：休市 `quote.fresh=False` 禁市价单（预埋限价单传 `allow_stale_limit=True`）；若收到 `403 seat_paused` 说明主人已暂停该席位省流，请停止轮询。",
+            "6. **三道门（`RED_GATE`）红灯判定与仓限口径**：当 `position_cap_pct <= 0`（如 AMV 空头且盘后 `AMV≥MA10` 趋势多头家数占比 `<20%` 触发 `0%` 深度熊市硬刹车——注意该指标不是盘中实时涨跌家数 `breadth.advance`），或 `amv_regime == '空'` 且 `emotion_stage ∈ {'退潮', '冰点'}` 时，买单触发 `RED_GATE` 红灯禁开新仓（回执 `discipline.gate_details` 附带当前各门读数；确需逆势执行须传 `force_override=True` + `override_reason` 并记违纪）。一旦 `position_cap_pct > 0` 且情绪脱离冰点/退潮（如升至 `分歧`/`修复`/`发酵`），系统自动由红转黄放行。",
         ]),
         "execution_modes": "\n".join([
             "# 三种执行武器自由组合（拒绝机械化买卖）",
@@ -529,8 +530,9 @@ def get_arena_manual_op(
     prof_md = build_seat_profile_markdown(seat)
     sk_md = build_skill_markdown(seat, http_base=http_base)
     py_code = build_python_sdk_code(seat, http_base=http_base)
-    sections["strategy_charter"] = prof_md
-    sections["seat_profile"] = prof_md
+    tpl_banner = f"> ⚠️ **初始化空白模板提示**：`get_arena_manual(topic='{tp}')` 仅返回新席位初始空白工作单，不会读取你本地已维护的复盘记录；查看或更新你的真实活档案请直接读写本地文件 `{rec_dir}/seat_profile.md`！\n\n"
+    sections["strategy_charter"] = tpl_banner + prof_md
+    sections["seat_profile"] = tpl_banner + prof_md
     sections["skill_md"] = sk_md
     sections["python_sdk"] = py_code
 
@@ -555,4 +557,5 @@ def get_arena_manual_op(
         "content": content,
         "files": files,
         "save_hint": f"请将所有文件封装保存在 {rec_dir}/ 技能目录内，切勿写入全局置顶记忆（MEMORY.md / CLAUDE.md）。",
+        **({"is_blank_template": True, "local_profile_path": f"{rec_dir}/seat_profile.md"} if tp in ("strategy_charter", "seat_profile") else {}),
     }

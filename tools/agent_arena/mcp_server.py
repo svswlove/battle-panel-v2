@@ -252,13 +252,15 @@ def build_mcp_server(service: ArenaService, *, default_token: str | None = None)
 
     @mcp.tool()
     def arena_save_debrief(
-        summary: str, kind: str = "nightly_review", focus_stocks: list[str] | None = None,
-        trade_date: str = "", archive_scans: bool | None = None, token: str | None = None,
+        summary: str, kind: str = "nightly_review", focus_stocks: list[Any] | None = None,
+        trade_date: str = "", session_epoch: int | None = None, session_id: str = "",
+        archive_scans: bool | None = None, keep_recent_scans: int = 20, token: str | None = None,
     ) -> dict[str, Any]:
-        """保存 21:00 晚间/周度极简简报卡（≤3 短行、≤220 字、最多 2 个关注标的）并可选归档思考碎片。"""
+        """保存 21:00 晚间/周度极简简报卡（≤3 短行、≤220 字、最多 2 个关注标的，focus_stocks 传字符串数组）并可选归档思考碎片。"""
         return _run(
-            "arena_save_debrief", token, summary=summary, kind=kind,
-            focus_stocks=focus_stocks, trade_date=trade_date, archive_scans=archive_scans,
+            "arena_save_debrief", token, summary=summary, kind=kind, focus_stocks=focus_stocks,
+            trade_date=trade_date, session_epoch=session_epoch, session_id=session_id,
+            archive_scans=archive_scans, keep_recent_scans=keep_recent_scans,
         )
 
     # ---------------- B. 只读情报侦查 ----------------
@@ -269,9 +271,9 @@ def build_mcp_server(service: ArenaService, *, default_token: str | None = None)
         return _run("get_market_overview", token, compact=compact, sections=sections, replay_uid=replay_uid, thought=thought)
 
     @mcp.tool()
-    def get_sector_leaders(level: str = "L2", top_n: int = 8, sector_code: str | None = None, replay_uid: str | None = None, thought: str = "", token: str | None = None) -> dict[str, Any]:
-        """主线板块强度、盘中实时板块涨幅榜与核心领涨/梯队标的（含 stale 状态标记；战役中自动防剧透）。"""
-        return _run("get_sector_leaders", token, level=level, top_n=top_n, sector_code=sector_code, replay_uid=replay_uid, thought=thought)
+    def get_sector_leaders(level: str = "L2", top_n: int = 8, sector_code: str | None = None, compact: bool = False, replay_uid: str | None = None, thought: str = "", token: str | None = None) -> dict[str, Any]:
+        """主线板块强度、盘中实时板块涨幅榜与核心领涨/梯队标的（支持 compact=True 省流、top_n 上限 50 显式标记；战役中自动防剧透）。"""
+        return _run("get_sector_leaders", token, level=level, top_n=top_n, sector_code=sector_code, compact=compact, replay_uid=replay_uid, thought=thought)
 
     @mcp.tool()
     def get_stock_brief(ts_code: str, daily_limit: int = 60, include_news: bool = True, compact: bool = False, sections: list[str] | None = None, replay_uid: str | None = None, thought: str = "", token: str | None = None) -> dict[str, Any]:

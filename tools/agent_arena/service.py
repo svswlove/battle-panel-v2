@@ -427,14 +427,14 @@ class ArenaService:
         )
         return _replay_ops.mask_tool_output_if_blind(self.storage, seat, camp, res)
 
-    def get_sector_leaders(self, token: str, *, level: str = "L2", top_n: int = 8, sector_code: str | None = None, replay_uid: str | None = None, thought: str = "") -> dict[str, Any]:
+    def get_sector_leaders(self, token: str, *, level: str = "L2", top_n: int = 8, sector_code: str | None = None, compact: bool = False, replay_uid: str | None = None, thought: str = "") -> dict[str, Any]:
         seat = self.auth.authenticate(token)
         target_uid, mode, sim_session, camp = _replay_ops.resolve_replay_context(self.storage, seat, replay_uid)
         blind_spec = (camp.get("blind_spec") if isinstance(camp, dict) and camp.get("blind_mode") else None)
         ev_td = str(camp.get("trade_date") or "") if isinstance(camp, dict) else ""
         ev_tm = str(camp.get("sim_time") or "") if isinstance(camp, dict) else ""
         real_sec = _bm.resolve_input_sector(blind_spec, sector_code) if blind_spec else sector_code
-        res = self.panel.get_sector_leaders(level=level, top_n=top_n, sector_code=real_sec, style_profile=seat["style_profile"], sim_session=sim_session)
+        res = self.panel.get_sector_leaders(level=level, top_n=top_n, sector_code=real_sec, style_profile=seat["style_profile"], sim_session=sim_session, **({"compact": True} if compact else {}))
         res["mode"] = mode
         self.tracer.record(seat["agent_id"], seat["session_epoch"], tool="get_sector_leaders", sections=["sector"])
         self.storage.append_event(

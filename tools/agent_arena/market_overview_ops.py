@@ -1,0 +1,337 @@
+# -*- coding: utf-8 -*-
+"""tools/agent_arena/market_overview_ops.py · 大盘全景按需刷新、盘后 CLOSE 对齐、新旧混装防呆与主线排行组装。"""
+from __future__ import annotations
+
+import contextlib
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+import tempfile
+import time
+from typing import Any
+
+from tools.agent_arena.auth import ArenaValidationError
+from tools.agent_arena.style_profiles import MAX_SECTOR_TOP_N, get_style_profile
+
+TZ_SH = timezone(timedelta(hours=8))
+AMV_LIVE_MAX_AGE_S = 180.0
+AMV_REFRESH_COOLDOWN_S = 45.0
+AMV_REFRESH_TIMEOUT_S = 22.0
+
+
+def _d8(val: Any) -> str:
+    return "".join(ch for ch in str(val or "") if ch.isdigit())[:8]
+
+
+def _d8_to_iso(d8: str) -> str:
+    return f"{d8[:4]}-{d8[4:6]}-{d8[6:8]}" if len(d8) == 8 and d8.isdigit() else d8
+
+
+def _parse_sh_dt(raw: Any) -> datetime | None:
+    s = str(raw or "").strip()
+    if len(s) < 16:
+        return None
+    for fmt, cut in (("%Y-%m-%d %H:%M:%S", 19), ("%Y-%m-%dT%H:%M:%S", 19), ("%Y-%m-%d %H:%M", 16)):
+        with contextlib.suppress(ValueError):
+            return datetime.strptime(s[:cut], fmt).replace(tzinfo=TZ_SH)
+    return None
+
+
+def _refresh_stamp_path(client: Any) -> Path | None:
+    if not getattr(client, "_owns_client", True):
+        return None
+    base = str(getattr(client, "base_url", "") or "")
+    if not base.startswith(("http://127.0.0.1", "http://localhost")):
+        return None
+    return Path(tempfile.gettempdir()) / "panel_v2_arena_amv_refresh.stamp"
+
+
+def _cooldown_active(client: Any, now_m: float) -> bool:
+    last_m = float(getattr(client, "_last_amv_refresh_mono", 0.0) or 0.0)
+    if last_m > 0.0 and (now_m - last_m) < AMV_REFRESH_COOLDOWN_S:
+        return True
+    sp = _refresh_stamp_path(client)
+    if sp is not None and sp.is_file():
+        with contextlib.suppress(OSError):
+            if (time.time() - sp.stat().st_mtime) < AMV_REFRESH_COOLDOWN_S:
+                return True
+    return False
+
+
+def _touch_cooldown(client: Any, now_m: float) -> None:
+    client._last_amv_refresh_mono = now_m
+    sp = _refresh_stamp_path(client)
+    if sp is not None:
+        with contextlib.suppress(OSError):
+            sp.write_text(str(time.time()), encoding="utf-8")
+
+
+def _maybe_refresh_live_amv(client: Any, amv: dict[str, Any], emo: dict[str, Any], now_dt: datetime) -> dict[str, Any]:
+    today_d8, hm = now_dt.strftime("%Y%m%d"), now_dt.strftime("%H:%M")
+    amv_d8 = _d8(amv.get("trade_date"))
+    reg_d8 = _d8((amv.get("regime") or {}).get("date"))
+    emo_d8 = _d8(emo.get("asof"))
+    if reg_d8 == today_d8 and hm >= "15:15":
+        return amv
+    asof_dt = _parse_sh_dt(amv.get("asof"))
+    asof_hms = asof_dt.strftime("%H:%M:%S") if asof_dt else ""
+    in_win = now_dt.weekday() < 5 and "09:25" <= hm <= "15:15"
+    need_clock = in_win and (
+        amv_d8 != today_d8
+        or asof_dt is None
+        or (now_dt - asof_dt).total_seconds() > AMV_LIVE_MAX_AGE_S
+        or (hm >= "15:00" and asof_hms < "15:00:00")
+    )
+    need_emo = bool(emo_d8 == today_d8 and (not amv_d8 or amv_d8 < emo_d8) and (not reg_d8 or reg_d8 < today_d8))
+    if not (need_clock or need_emo):
+        return amv
+    now_m = time.monotonic()
+    if _cooldown_active(client, now_m):
+        return amv
+    _touch_cooldown(client, now_m)
+    refreshed = None
+    with contextlib.suppress(Exception):
+        refreshed = client.request_json("POST", "/api/amv_refresh", use_cache=False, allow_404=True, timeout_s=AMV_REFRESH_TIMEOUT_S)
+    if isinstance(refreshed, dict) and refreshed.get("ok") is not False:
+        fresh_amv = client._get_optional("/api/p/amv/summary", use_cache=False)
+        if isinstance(fresh_amv, dict) and not fresh_amv.get("_error"):
+            with client._cache_lock:
+                for k in [k for k in client._cache if k.startswith("live|") and "/api/p/amv/summary" in k]:
+                    client._cache.pop(k, None)
+            return fresh_amv
+    return amv
+
+
+def build_market_overview(
+    client: Any,
+    *,
+    sim_session: str | None = None,
+    compact: bool = False,
+    sections: list[str] | None = None,
+    sim_day: str = "",
+    now_dt: datetime | None = None,
+    normalize_series_fn: Any,
+) -> dict[str, Any]:
+    day_tag = str(sim_day or "").strip()
+    day_kw = {"cache_tag": day_tag} if day_tag else {}
+    valid_secs = {"latest", "amv", "breadth", "emotion", "panic"}
+    raw_secs = [sections] if isinstance(sections, str) else (sections or [])
+    want = {str(x).strip().lower() for x in raw_secs if str(x).strip()}
+    if bad := sorted(want - valid_secs):
+        raise ArenaValidationError(
+            f"非法 sections={bad}（可选: {sorted(valid_secs)}）",
+            error_code="invalid_sections",
+            details={"invalid_sections": bad, "valid_sections": sorted(valid_secs), "fix_hint": "请传 sections=['latest'/'amv'/'breadth'/'emotion'/'panic']，或省略返回全部。"},
+        )
+    need_amv = not want or bool(want & {"latest", "amv", "breadth"})
+    need_emo = not want or bool(want & {"latest", "emotion"})
+    need_panic = not want or bool(want & {"latest", "panic"})
+    amv = client._get_optional("/api/p/amv/summary", use_cache=True, sim_session=sim_session, **day_kw) if need_amv else {}
+    if sim_session and need_amv and ((amv.get("regime") or {}).get("state") is None or amv.get("_error")):
+        retry_amv = client._get_optional("/api/p/amv/summary", use_cache=False, sim_session=sim_session, **day_kw)
+        if isinstance(retry_amv, dict) and not retry_amv.get("_error"):
+            amv = retry_amv
+    emo = client._get_optional("/api/p/emotion/meta", use_cache=True, sim_session=sim_session, **day_kw) if need_emo else {}
+    panic = client._get_optional("/api/panic", use_cache=True, sim_session=sim_session, **day_kw) if need_panic else {}
+
+    cur_now = now_dt or datetime.now(TZ_SH)
+    if sim_session is None and need_amv:
+        amv = _maybe_refresh_live_amv(client, amv, emo, cur_now)
+
+    reg_obj = dict(amv.get("regime") or {})
+    cap_obj = dict(amv.get("position_cap") or {})
+    breadth = dict(amv.get("breadth") or {}) if isinstance(amv.get("breadth"), dict) else {}
+    eff_trade_date, eff_asof, eff_phase, eff_amv_pct = amv.get("trade_date"), amv.get("asof"), amv.get("phase"), amv.get("amv_pct")
+    live_last_asof = amv.get("asof")
+
+    today_d8, hm, is_weekday = cur_now.strftime("%Y%m%d"), cur_now.strftime("%H:%M"), cur_now.weekday() < 5
+    orig_amv_d8, reg_d8, cap_d8, emo_d8 = _d8(eff_trade_date), _d8(reg_obj.get("date")), _d8(cap_obj.get("trade_date")), _d8(emo.get("asof"))
+    amv_d8 = orig_amv_d8
+    asof_dt = _parse_sh_dt(eff_asof)
+    asof_hms = asof_dt.strftime("%H:%M:%S") if asof_dt else ""
+    reg_gen_dt = _parse_sh_dt(reg_obj.get("generated_at"))
+    reg_eod_confirmed = bool(cap_d8 == reg_d8 or (reg_gen_dt and reg_gen_dt.strftime("%H:%M:%S") >= "15:00:00") or (reg_obj.get("pct") is not None and reg_d8 == today_d8 and hm >= "15:05"))
+    has_eod_metrics = bool(reg_d8 and reg_eod_confirmed)
+    # 仅在「当日 15:05 后 EOD 已落盘（reg_d8==today_d8）」或「周末休市且最近交易日 EOD 已确权落盘」时合成 CLOSE；
+    # 工作日 00:00–15:05 新交易日尚未收盘时绝不把前日残影或未收盘快照包装成 CLOSE！
+    allow_eod_close = bool(
+        sim_session is None and need_amv and has_eod_metrics
+        and ((reg_d8 == today_d8 and hm >= "15:05") or ((not is_weekday) and (not amv_d8 or reg_d8 >= amv_d8)))
+        and (not amv_d8 or reg_d8 > amv_d8 or (str(eff_phase or "").upper() not in ("CLOSE", "POST_CLOSE") and (not asof_hms or asof_hms < "15:00:00")))
+    )
+    breadth_lag_on_close = False
+    reasons: list[str] = []
+    if allow_eod_close:
+        reg_iso = _d8_to_iso(reg_d8)
+        eff_trade_date, eff_phase, eff_asof = reg_iso, "CLOSE", f"{reg_iso} 15:00:00"
+        if reg_obj.get("pct") is not None:
+            eff_amv_pct = reg_obj.get("pct")
+        all_a = client._get_optional("/api/p/amv/all_a", use_cache=True)
+        if isinstance(all_a, dict) and _d8(all_a.get("date")) == reg_d8 and all_a.get("up_count") is not None:
+            breadth = {"advance": int(all_a["up_count"]), "decline": int(all_a.get("down_count") or 0), "source": "all_a_close"}
+        elif orig_amv_d8 != reg_d8:
+            breadth, breadth_lag_on_close = {}, True
+            reasons.append("close_breadth_unavailable: 缺当日 all_a 收盘涨跌家数，已清空跨日旧广度")
+        else:
+            breadth = {**breadth, "asof": live_last_asof, "is_intraday_tail": True} if breadth else {}
+            breadth_lag_on_close = True
+            reasons.append(f"breadth_intraday_tail: 涨跌家数停在盘中 {live_last_asof}（缺收盘 all_a 汇总）")
+        amv_d8 = reg_d8
+
+    b_up = int(breadth.get("up") if breadth.get("up") is not None else (breadth.get("advance") or 0))
+    b_dn = int(breadth.get("down") if breadth.get("down") is not None else (breadth.get("decline") or 0))
+    intraday_mood = ("普涨修复" if (ur := b_up / float(b_up + b_dn)) >= 0.55 else ("分化震荡" if ur >= 0.40 else "普跌承压")) if (b_up + b_dn) > 0 else None
+
+    amv_err = bool(need_amv and (amv.get("_error") or (reg_obj.get("state") is None and eff_amv_pct is None and not amv_d8)))
+    amv_lag_emo = bool(amv_d8 and emo_d8 and amv_d8 < emo_d8)
+    amv_lag_weekday = bool(sim_session is None and need_amv and is_weekday and hm >= "08:30" and amv_d8 and amv_d8 < today_d8 and (emo_d8 == today_d8 or reg_d8 == amv_d8))
+    replay_amv_empty = bool(sim_session and need_amv and reg_obj.get("state") is None)
+    if not need_amv:
+        amv_stale: bool | None = None
+        fresh_reason = "amv_section_skipped"
+    else:
+        amv_stale = bool(amv_err or amv_lag_emo or amv_lag_weekday or replay_amv_empty or bool(amv.get("stale")))
+        if amv_err:
+            reasons.append(f"amv_unavailable: {amv.get('_error') or 'empty_amv_summary'}")
+        if amv_lag_emo:
+            reasons.append(f"amv_stale_vs_emotion: AMV 快照停在 {eff_asof or eff_trade_date}，早于情绪日期 {emo.get('asof')}")
+        elif amv_lag_weekday:
+            lbl = "盘前尚未开盘" if hm < "09:25" else "盘中未刷新"
+            reasons.append(f"amv_prev_trading_day: 当前 {today_d8} {lbl}，AMV 仍为上一交易日 {eff_asof or eff_trade_date} 快照")
+        if replay_amv_empty:
+            reasons.append("replay_amv_unavailable: 当前回放时点 AMV 体制未就绪")
+        if amv.get("stale_reason"):
+            reasons.append(str(amv["stale_reason"]))
+        if amv_d8 and cap_d8 and cap_d8 != amv_d8:
+            reasons.append(f"position_cap_eod_lag: 仓位上限沿用 {cap_obj.get('trade_date')} 盘后日结档位（盘中不重算）")
+        fresh_reason = "；".join(reasons) if reasons else "ok"
+
+    mixed_asof = bool(breadth_lag_on_close or (amv_d8 and emo_d8 and amv_d8 != emo_d8) or (amv_d8 and cap_d8 and amv_d8 != cap_d8))
+    cap_pct = cap_obj.get("final_pct")
+    cap_note = str(cap_obj.get("note") or "")
+    if cap_pct is not None and float(cap_pct) <= 0 and "MA10" not in cap_note:
+        cap_note = (f"{cap_note}；" if cap_note else "") + "0%硬刹车依据盘后 AMV≥MA10 趋势多头家数占比(<20%)，非盘中涨跌家数 breadth.advance"
+
+    latest: dict[str, Any] = {
+        "trade_date": eff_trade_date or emo.get("asof") or panic.get("trade_date"),
+        "asof": eff_asof or panic.get("asof"),
+        "phase": eff_phase or emo.get("live_phase"),
+        "amv_regime": reg_obj.get("state"),
+        "amv_pct": eff_amv_pct,
+        "amv_asof": eff_asof,
+        "position_cap_pct": cap_pct,
+        "position_cap_date": cap_obj.get("trade_date") or eff_trade_date,
+        "emotion_score": emo.get("score"),
+        "emotion_stage": emo.get("stage") or emo.get("band"),
+        "emotion_asof": emo.get("asof"),
+        "emotion_is_prev_close": bool(amv_d8 and emo_d8 and emo_d8 < amv_d8 and not emo.get("is_live")),
+        "amv_stale": amv_stale,
+        "mixed_asof": mixed_asof,
+        "freshness_reason": fresh_reason,
+        "intraday_breadth_mood": intraday_mood,
+        "panic_value": panic.get("value"),
+        "panic_state": panic.get("state") or panic.get("stage"),
+        "breadth": breadth,
+    }
+    if cap_note:
+        latest["position_cap_note"] = cap_note
+    if live_last_asof and live_last_asof != eff_asof:
+        latest["amv_live_last_asof"] = live_last_asof
+    if compact and not want:
+        return {"ok": True, "compact": True, "latest": latest}
+
+    panic_series = normalize_series_fn(panic.get("series") if isinstance(panic.get("series"), list) else [], limit=3 if compact else 15)
+    reg_raw = {k: reg_obj.get(k) for k in ("state", "date", "asof", "pct", "amv", "ma10") if k in reg_obj} if compact else reg_obj
+    cap_raw = {k: cap_obj.get(k) for k in ("trade_date", "final_pct", "base_pct", "regime", "note") if k in cap_obj} if compact else cap_obj
+    if cap_note and "note" not in cap_raw:
+        cap_raw["note"] = cap_note
+    out: dict[str, Any] = {"ok": True, "latest": latest}
+    if compact:
+        out["compact"] = True
+    if not want or "amv" in want:
+        out["amv"] = {"trade_date": eff_trade_date, "asof": eff_asof, "phase": eff_phase, "amv": amv.get("amv"), "amv_pct": eff_amv_pct, "regime": reg_raw, "position_cap": cap_raw, "breadth": breadth}
+    if not want or "emotion" in want:
+        out["emotion"] = {k: emo.get(k) for k in ("asof", "score", "band", "stage", "is_live", "live_phase", "live_time")}
+    if not want or "panic" in want:
+        out["panic"] = {"asof": panic.get("asof"), "value": panic.get("value"), "state": panic.get("state"), "stage": panic.get("stage"), **({} if compact else {"series": panic_series})}
+    return out
+
+
+def build_sector_leaders(
+    client: Any,
+    *,
+    level: str = "L2",
+    top_n: int = 8,
+    sector_code: str | None = None,
+    style_profile: str = "balanced",
+    sim_session: str | None = None,
+    compact: bool = False,
+    normalize_series_fn: Any,
+) -> dict[str, Any]:
+    prof = get_style_profile(style_profile)
+    req_top_n = int(top_n if top_n is not None else 8)
+    eff_top_n = max(1, min(MAX_SECTOR_TOP_N, req_top_n))
+    ml = client._get_optional("/api/p/sector/mainline", use_cache=True, sim_session=sim_session)
+    level_u = str(level or "L2").strip().upper()
+    rank = client._get_optional("/api/p/sector/rank", params={"level": level_u, "period": 1}, use_cache=True, sim_session=sim_session)
+    raw_sectors = ml.get("sectors") if isinstance(ml.get("sectors"), list) else []
+    lead_lim, mid_lim = (2, 1) if compact else (5, 3)
+    mainline_top: list[dict[str, Any]] = []
+    for idx, s in enumerate(raw_sectors[:eff_top_n], 1):
+        if not isinstance(s, dict):
+            continue
+        mainline_top.append({
+            "rank": idx, "code": s.get("code"), "name": s.get("name"), "level": s.get("level"),
+            "grade": s.get("grade"), "state": s.get("state"), "lifecycle_cn": s.get("lifecycle_cn"),
+            "mainline_score": s.get("mainline_score"), "pct": s.get("pct"),
+            "crowd_score": s.get("crowd_score"), "echelon_health": s.get("echelon_health"),
+            "leaders": (s.get("leaders") or [])[:lead_lim], "core_mids": (s.get("core_mids") or [])[:mid_lim],
+        })
+    rank_rows = [r for r in (rank.get("rows") or []) if isinstance(r, dict)]
+    rank_rows.sort(key=lambda r: int(r.get("rank") or 9999))
+    intraday_pct_top = sorted(
+        [r for r in rank_rows if isinstance(r.get("real_pct"), (int, float))],
+        key=lambda r: float(r.get("real_pct") or -999.0), reverse=True,
+    )[:eff_top_n]
+    if compact:
+        _trim_rk = lambda rows: [{k: r.get(k) for k in ("code", "name", "rank", "weight", "amv_pct", "real_pct") if k in r} for r in rows]
+        rank_slice, intraday_pct_top = _trim_rk(rank_rows[:eff_top_n]), _trim_rk(intraday_pct_top)
+    else:
+        rank_slice = rank_rows[:eff_top_n]
+    amv_sum = client._get_optional("/api/p/amv/summary", use_cache=True, sim_session=sim_session)
+    amv_reg = (ml.get("amv_regime") or {}).get("state") or (amv_sum.get("regime") or {}).get("state")
+    ref_d8, sol_asof = _d8(amv_sum.get("trade_date")), ml.get("asof") or rank.get("date")
+    live_date = rank.get("real_pct_date") or ml.get("live_date")
+    eff_asof = live_date or sol_asof
+    eff_d8 = _d8(eff_asof)
+    live_active = bool(rank.get("real_pct_live") or ml.get("live_pct_applied"))
+    is_stale = bool(ref_d8 and eff_d8 and eff_d8 < ref_d8 and not live_active)
+    top_ml = mainline_top[0] if mainline_top else ({**(intraday_pct_top[0] if intraday_pct_top else rank_rows[0]), "source": "rank_top_fallback"} if rank_rows else None)
+    scored_ml = [s for s in mainline_top if isinstance(s.get("mainline_score"), (int, float))]
+    top_by_score = max(scored_ml, key=lambda s: float(s["mainline_score"])) if scored_ml else top_ml
+    sorted_by = "replay_intraday_pct_desc" if ml.get("replay_synthesized") else "grade_desc_then_mainline_score_desc"
+    out: dict[str, Any] = {
+        "ok": True,
+        "style_profile": prof["id"],
+        "latest": {
+            "asof": eff_asof, "solidified_asof": sol_asof, "live_asof": ml.get("live_asof") or live_date,
+            "stale": is_stale,
+            "stale_reason": f"板块静态日结库停留在 {sol_asof}（早于 {amv_sum.get('trade_date')} 且暂无盘中叠加）" if is_stale else "",
+            "amv_regime": amv_reg, "mkt_state3": ml.get("mkt_state3") or None,
+            "mainline_sorted_by": sorted_by,
+            "top_mainline": top_ml, "top_by_score": top_by_score,
+            "real_pct_live": live_active, "live_phase": rank.get("live_phase") or ml.get("live_phase"),
+        },
+        "mainline_top": mainline_top, "rank_top": rank_slice, "intraday_pct_top": intraday_pct_top,
+    }
+    if compact:
+        out["compact"] = True
+    if eff_top_n != req_top_n:
+        out["top_n_requested"], out["top_n_effective"], out["top_n_clamped"] = req_top_n, eff_top_n, True
+    if not rank_rows:
+        out["rank_note"] = f"level={level_u} 暂无排行数据（当前板块排行主库通常提供 level='L2'）。"
+    if not mainline_top and ml.get("sim_sealed"):
+        out["mainline_sealed_note"] = "回放态已封存现态主线池防剧透，latest.top_mainline 已回退至实时/历史活跃市值榜首（详见 rank_top）。"
+    if sector_code:
+        ld = client._get_optional(f"/api/p/sector/leaders/{sector_code}", params={"days": 10, "top_n": eff_top_n}, use_cache=True, sim_session=sim_session)
+        out["sector_leaders"] = normalize_series_fn(ld.get("rows") if isinstance(ld.get("rows"), list) else [])
+    return out

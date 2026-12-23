@@ -167,46 +167,40 @@ def latest_debrief_path(store: Any, agent_id: str) -> Path:
     return store.agent_dir(agent_id) / "latest_debrief.json"
 
 
+def _fmt_focus_chip(x: Any) -> str:
+    if isinstance(x, dict):
+        c, n = str(x.get("ts_code") or x.get("code") or "").strip(), str(x.get("name") or x.get("stock_name") or "").strip()
+        return (n if (n and c and c in n) else f"{n} {c}".strip())[:32]
+    s = str(x or "").strip()
+    if s.startswith("{") and ("'ts_code'" in s or "'name'" in s or '"ts_code"' in s):
+        m_c, m_n = re.search(r"\d{6}(?:\.(?:SH|SZ|BJ))?", s), re.search(r"['\"]name['\"]\s*:\s*['\"]([^'\"]+)", s)
+        if m_c or m_n:
+            return f"{m_n.group(1) if m_n else ''} {m_c.group(0) if m_c else ''}".strip()[:32]
+    return s[:32]
+
+
 def _compact_debrief(raw: Any) -> dict[str, Any] | None:
-    if not isinstance(raw, dict):
-        return None
+    if not isinstance(raw, dict): return None
     summary = str(raw.get("summary") or "").replace("\r\n", "\n").strip()
-    if not summary:
-        return None
+    if not summary: return None
     lines = [re.sub(r"^[#>\s]+", "", ln).strip() for ln in summary.splitlines() if ln.strip()]
     clean = "\n".join(lines[:3])
-    if len(clean) > 220:
-        clean = clean[:219].rstrip(" ，,;；:：") + "…"
+    if len(clean) > 220: clean = clean[:219].rstrip(" ，,;；:：") + "…"
     kind = "weekly_review" if str(raw.get("kind") or "").strip().lower() == "weekly_review" else "nightly_review"
-    focus = [str(x).strip()[:32] for x in (raw.get("focus_stocks") or []) if str(x).strip()][:2]
-    return {
-        "kind": kind,
-        "kind_label": "周度复盘" if kind == "weekly_review" else "晚间简报",
-        "trade_date": str(raw.get("trade_date") or "")[:12],
-        "summary": clean,
-        "focus_stocks": focus,
-        "continuation_hook": str(raw.get("continuation_hook") or "如需深聊，请在你的专属绑定会话里继续。")[:80],
-        "updated_at": str(raw.get("updated_at") or "")[:19],
-    }
+    focus = [v for x in (raw.get("focus_stocks") or []) if (v := _fmt_focus_chip(x))][:2]
+    return {"kind": kind, "kind_label": "周度复盘" if kind == "weekly_review" else "晚间简报", "trade_date": str(raw.get("trade_date") or "")[:12], "summary": clean, "focus_stocks": focus, "continuation_hook": str(raw.get("continuation_hook") or "如需深聊，请在你的专属绑定会话里继续。")[:80], "updated_at": str(raw.get("updated_at") or "")[:19]}
 
 
 def _parse_dt(ts_str: Any) -> _dt.datetime | None:
-    raw = str(ts_str or "").strip()
-    if not raw:
-        return None
+    if not (raw := str(ts_str or "").strip()): return None
     for fmt in ("%Y-%m-%d %H:%M:%S", "%Y-%m-%dT%H:%M:%S"):
-        try:
-            return _dt.datetime.strptime(raw[:19], fmt).replace(tzinfo=_STORE.TZ_SH)
-        except ValueError:
-            continue
+        try: return _dt.datetime.strptime(raw[:19], fmt).replace(tzinfo=_STORE.TZ_SH)
+        except ValueError: pass
     return None
 
 
 def _is_market_open_clock(dt: _dt.datetime) -> bool:
-    if dt.weekday() >= 5:
-        return False
-    hm = dt.strftime("%H:%M")
-    return ("09:15" <= hm <= "11:32") or ("12:58" <= hm <= "15:10")
+    return dt.weekday() < 5 and (("09:15" <= (hm := dt.strftime("%H:%M")) <= "11:32") or ("12:58" <= hm <= "15:10"))
 
 
 def _format_event_bubble(seq: int, ev: dict[str, Any], names: dict[str, str]) -> dict[str, Any]:

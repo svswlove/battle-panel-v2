@@ -299,6 +299,12 @@ def place_order_op(
     if status == "REJECTED":
         if r_hint := _rejection_fix_hint(match_code or msg, validated["side"]):
             out["fix_hint"] = r_hint
+    if isinstance(disc_res, dict) and disc_res.get("gate_details") and (needs_confirm or "RED_GATE" in (disc_res.get("flag_codes") or [])):
+        out["gate_details"] = disc_res["gate_details"]
+    if validated["side"] == "BUY" and status in ("FILLED", "PARTIAL"):
+        out["t1_stop_notice"] = "A股实行 T+1 交收：今日新成交买仓首日锁仓（available_qty=0），stop_loss_1r 次一交易日起方可触发卖出，首日盘中无自动止损保护。"
+    elif validated["side"] == "BUY" and status == "PENDING":
+        out["t1_stop_notice"] = "A股实行 T+1 交收：该买单成交后当日将进入首日锁仓（available_qty=0），stop_loss_1r 需待成交后的次一交易日起方可触发卖出。"
     if needs_confirm:
         out["override_hint"] = {
             "force_override": True,

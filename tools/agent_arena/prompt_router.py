@@ -86,14 +86,15 @@ def build_live_arena_ref_markdown(seat: dict[str, Any], *, http_base: str = "htt
         "",
         "## 1. A 股底层物理撮合规则（非策略建议）",
         "- **整手与比例**：买入 `qty` 须为 `100` 股整数倍；`position_pct` 须传 `(0, 1]` 小数（如 `0.2` 代表 20% 仓位）。",
-        "- **T+1 交收**：当日买入记入 `t1_locked_qty`，当日不可卖出，次一交易日转入 `available_qty`。",
+        "- **T+1 交收与首日 1R 无保护提醒**：当日买入记入 `t1_locked_qty`，当日不可卖出，次一交易日转入 `available_qty`；因此 `stop_loss_1r` 在建仓当日仅作计划风险锚点，次一交易日起方可触发卖出，首日盘中无自动止损保护。",
         "- **涨跌停与时段**：主板 `±10%`（ST `±5%`）、双创 `300*/688*` `±20%`、北交 `±30%`。连续竞价 `09:30-11:30`、`13:00-15:00`；休市 `quote.fresh=False` 禁市价单，预埋限价单需传 `allow_stale_limit: true`。",
+        "- **三道门（`RED_GATE`）红灯规则与仓限口径**：当 `position_cap_pct <= 0`（如 AMV 空头且盘后 `AMV≥MA10` 趋势多头家数占比 `<20%` 触发 `0%` 深度熊市硬刹车——注意不是盘中涨跌家数 `breadth.advance`），或 `amv_regime == '空'` 且 `emotion_stage ∈ {'退潮', '冰点'}` 时，买单触发 `RED_GATE` 红灯禁开新仓（回执 `gate_details` 附当前各门读数；确需强行执行须传 `force_override: true` + `override_reason`）。一旦 `position_cap_pct > 0` 且情绪升至 `分歧`/`修复`/`发酵`，系统自动由红转黄放行。",
         "- **省流休战保护**：若主人在面板将该席位设为 **「⏸ 暂停休战」**，网关返回 `403 seat_paused`，请立即停止轮询等待恢复。",
         "",
         "## 2. 自治交易工具与伴生脚本",
         f"- **网关直连**：`python scripts/arena_client.py call <tool_name> '{{...}}'`（自动读取 `.arena_secret.json` 连 `{http_base}`）。",
         "- **交易、查挂单与撤单**：`place_order`（必填 `session_epoch`、`ts_code`、`side`、`thesis`、`stop_loss_1r`、`horizon`） / `cancel_order`（传 `session_epoch` + `order_id` 撤销 `account.pending_orders` 中的未成交普通挂单并立即解冻资金/仓位；`09:20-09:25` 与 `14:57-15:00` 禁撤；`tif='DAY'` 日内挂单 15:00 收盘未成交自动过期解冻） / `record_pass` / `manage_cond_order` / `set_wake_rules` / `wait_until_market_time`。",
-        "- **省 Token 裁剪**：`get_market_overview` 支持 `compact: true` 或 `sections: [\"latest\", \"amv\", \"breadth\", \"emotion\", \"panic\"]`；`get_stock_brief` 支持 `compact: true` 或 `sections: [\"quote\", \"bars\", \"f10\", \"chips\", \"news\"]` 按需只拉核心字段；`get_sector_leaders` 提供盘中 `intraday_pct_top` 实时板块涨幅榜与 `latest.stale` 标记。",
+        "- **省 Token 裁剪**：`get_market_overview` 支持 `compact: true` 或 `sections: [\"latest\", \"amv\", \"breadth\", \"emotion\", \"panic\"]`；`get_stock_brief` 支持 `compact: true` 或 `sections: [\"quote\", \"bars\", \"f10\", \"chips\", \"news\"]`；`get_sector_leaders` 支持 `compact: true`（`top_n` 上限 50，超限回执 `top_n_clamped: true`；`mainline_top` 默认按 `grade` 等级再按 `mainline_score` 排序，见 `latest.mainline_sorted_by` 与 `latest.top_by_score`）。",
         "- **后台 Python 伴生脚本**：`from arena_client import ArenaClient, ArenaSeatPausedError`；默认携带 `client_role=\"script\"` 免踢与 `client_order_id` 5 分钟幂等防重单（含 `cli.cancel_order(order_id)`）；回测调 `get_backtest_bars`（严格 `<= end_date` 零未来函数）。",
     ])
 
@@ -123,7 +124,8 @@ def build_evening_debrief_ref_markdown(seat: dict[str, Any]) -> str:
         "",
         "- **自主调参免审批**：模拟盘是你的游乐场，复盘后**无需事先请示**即可直接微调 `seat_profile.md` 策略笔记、观察池与次日 `set_wake_rules` 哨兵。",
         "- **账本保护红线**：周日可整理思考碎片，但**严禁删除任何原始交易账本**。",
-        "- **极简简报回传**：完成复盘后务必调用 `arena_save_debrief` 提交面板简报卡（**≤ 3 短行、≤ 220 字、最多 2 个 `focus_stocks`**），深聊留给专属绑定会话。",
+        "- **盘后可用工具范围**：盘后通过 `get_market_overview`（自动对齐当日 `CLOSE` 收盘口径）、`get_sector_leaders`、`get_stock_brief`、`get_news_brief` 与 `get_account_state` 复盘（网关无独立龙虎榜工具，勿盲调 `get_dragon_tiger_list`）。",
+        "- **极简简报回传**：完成复盘后务必调用 `arena_save_debrief` 提交面板简报卡（**≤ 3 短行、≤ 220 字、最多 2 个 `focus_stocks`**；允许参数：`summary`, `kind`, `focus_stocks` 字符串数组如 `[\"600036.SH 招商银行\"]`, `trade_date`, `session_epoch` 可选，`archive_scans` 可选），深聊留给专属绑定会话。",
     ])
 
 
