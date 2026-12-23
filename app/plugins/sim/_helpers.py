@@ -94,7 +94,7 @@ def elapsed_trading_minutes(hms_or_hm: Any) -> int:
 
 def live_quote_phase(hms_or_hm: Any) -> str:
     hm = parse_hhmm(hms_or_hm)
-    return "post_close" if hm >= 1500 else ("pre_open" if hm < 925 else "intraday")
+    return "post_close" if hm >= 1500 else ("pre_open" if hm < 925 else ("open_auction" if hm < 930 else "intraday"))
 
 def advance_trading_time(
     cur_time: str, *, step: str | None = None, minutes: int | None = None, target_time: str | None = None,

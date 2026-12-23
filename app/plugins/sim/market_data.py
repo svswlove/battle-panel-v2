@@ -129,10 +129,7 @@ def _derive_gate_status(regime_state: Any, sent_stage: Any, cap_pct: Any) -> str
 
 class SimMarketData:
     """纯内存 eltdx + 可选本地库防剧透行情与市场环境引擎。"""
-    _GENERIC_CONCEPT_NAMES: frozenset[str] = frozenset({
-        "融资融券", "深股通", "沪股通", "转融券标的", "标普道琼斯A股",
-        "MSCI概念", "富时罗素概念", "同花顺漂亮100", "证金持股", "央企国企改革", "国企改革",
-    })
+    _GENERIC_CONCEPT_NAMES: frozenset[str] = frozenset({"融资融券", "深股通", "沪股通", "转融券标的", "标普道琼斯A股", "MSCI概念", "富时罗素概念", "同花顺漂亮100", "证金持股", "央企国企改革", "国企改革"})
     _REPLAY_BADGE_META: dict[str, dict[str, str]] = {
         "B1": {"code": "B1", "label": "B1", "cls": "y", "desc": "KDJ低位（J<20）"},
         "多头": {"code": "BULL", "label": "多头", "cls": "r", "desc": "收盘>白线>黄线（趋势多头）"},
@@ -146,12 +143,10 @@ class SimMarketData:
         self._names_cache: dict[str, str] | None = None
         self.mem_cache: SimMemCache = mem_cache or SimMemCache(ctx=ctx, parquet_dirs=self._parquet_override)
 
-    def clear_mem_cache(self, session_id: str | None = None) -> None:
-        self.mem_cache.clear(session_id)
+    def clear_mem_cache(self, session_id: str | None = None) -> None: self.mem_cache.clear(session_id)
 
     def prewarm_day(self, session_id: str | None, date8: str, watch_codes: Iterable[str] | None = None) -> dict[str, Any]:
-        d8 = norm_date8(date8)
-        prev_d8 = self.prev_trading_date(d8) if d8 else ""
+        d8, prev_d8 = norm_date8(date8), (self.prev_trading_date(norm_date8(date8)) if norm_date8(date8) else "")
         return self.mem_cache.prewarm_day(session_id, d8, watch_codes=watch_codes, prev_date8=(prev_d8 if prev_d8 != d8 else None))
 
     # ------------------------------------------------------------ 资源入口封装
@@ -744,15 +739,12 @@ class SimMarketData:
         return row
 
     def _query_panic_at(self, w_daily: str) -> dict[str, Any] | None:
-        if not isinstance(doc := self._read_panel("panic_breadth"), dict):
-            return None
+        if not isinstance(doc := self._read_panel("panic_breadth"), dict): return None
         best = None
         for row in (doc.get("series") or []):
             if isinstance(row, dict) and (rd := norm_date8(row.get("date"))):
-                if rd <= w_daily:
-                    best = row
-                else:
-                    break
+                if rd <= w_daily: best = row
+                else: break
         return best
 
     def _query_index_880008_at(self, w_daily: str, limit: int = 20, *, session_id: str = "default") -> list[dict[str, Any]]:
@@ -824,18 +816,11 @@ class SimMarketData:
 
         def _intersect(items: list[dict[str, Any]]) -> dict[str, Any]:
             valid = [x for x in items if x.get("available") and x.get("start") and x.get("end")]
-            if len(valid) != len(items) or not valid:
-                return {"available": False, "start": "", "end": ""}
+            if len(valid) != len(items) or not valid: return {"available": False, "start": "", "end": ""}
             s, e = max(x["start"] for x in valid), min(x["end"] for x in valid)
             return {"available": True, "start": s, "end": e} if s <= e else {"available": False, "start": "", "end": ""}
         online_ok = self.mem_cache.has_hist_call()
-        return {
-            "full_fidelity": {**_intersect([news, review, tdx_5m, amv]), "label": "满血全要素窗口（含快讯+复盘+分钟+AMV）"},
-            "campaign_65d": {**_intersect([review, tdx_5m, amv]), "label": "高保真战役窗口（含日复盘+分钟+AMV）"},
-            "dojo_2y": {**_intersect([tdx_5m, amv]), "label": "2年分钟+环境道场窗口（含5m+AMV）"},
-            "online_eltdx": {"available": online_ok, "true_1m_days": 95, "minutes_history_years": 6, "label": "纯在线 eltdx（近95交易日真1m / 6年历史分时 / 全历史日K）"},
-            "sources": {"tdx_5m": tdx_5m, "tdx_1m": tdx_1m, "news": news, "daily_review": review, "amv_board": amv, "sentiment": sent, "online_eltdx": {"available": online_ok}},
-        }
+        return {"full_fidelity": {**_intersect([news, review, tdx_5m, amv]), "label": "满血全要素窗口（含快讯+复盘+分钟+AMV）"}, "campaign_65d": {**_intersect([review, tdx_5m, amv]), "label": "高保真战役窗口（含日复盘+分钟+AMV）"}, "dojo_2y": {**_intersect([tdx_5m, amv]), "label": "2年分钟+环境道场窗口（含5m+AMV）"}, "online_eltdx": {"available": online_ok, "true_1m_days": 95, "minutes_history_years": 6, "label": "纯在线 eltdx（近95交易日真1m / 6年历史分时 / 全历史日K）"}, "sources": {"tdx_5m": tdx_5m, "tdx_1m": tdx_1m, "news": news, "daily_review": review, "amv_board": amv, "sentiment": sent, "online_eltdx": {"available": online_ok}}}
 
     def get_daily_review(self, trade_date: str) -> dict[str, Any]:
         d8 = norm_date8(trade_date)
@@ -843,12 +828,15 @@ class SimMarketData:
         if fname and (rdir := self._get_text_dir("daily_review")) is not None and (fpath := rdir / fname).is_file():
             with contextlib.suppress(OSError):
                 text = fpath.read_text(encoding="utf-8")
-                # 防周末/事后补写未来消息泄露：仅匹配文首独立元信息行中的写作/生成/创建日期（避免误拦「下次更新日期」）
                 import re as _re
-                hdr = "\n".join(text.splitlines()[:25])
-                m_dt = _re.search(r"^(?:>\s*|\s*[-*]?\s*)(?:写作日期|撰写日期|生成日期|撰写时间|生成时间|写于|generated_at|created)\s*[:：]\s*(\d{4}[-/]\d{2}[-/]\d{2})", hdr, _re.I | _re.M)
-                written_iso = m_dt.group(1).replace("/", "-") if m_dt else ""
-                if written_iso and norm_date8(written_iso) > d8:
-                    return {"found": True, "trade_date": d8, "filename": fname, "content": "", "future_filtered": True, "written_date": written_iso, "notice": f"该日复盘写于 {written_iso}（晚于交易日 {iso}），已拦截以防周末/未来消息泄露。"}
+                hdr = "\n".join((lns := text.splitlines())[:45] + lns[45:][-15:])
+                m_dt = _re.search(r"(?:(?:本文件|本文|本篇|实际)?(?:写于|补写于|撰写于?|生成于?|执行于|实际执行)|(?:写作|撰写|生成|本次执行|执行)(?:日期|时间|时点)|消息面(?:已)?覆盖至|^(?:>\s*|\s*[-*]?\s*)(?:generated_at|created))\*{0,2}\s*(?:[:：]\s*)?\*{0,2}\s*(\d{4}[-/]\d{1,2}[-/]\d{1,2}|(?<!\d)\d{1,2}[-/]\d{1,2}(?!\d))", hdr, _re.I | _re.M)
+                raw_dt = m_dt.group(1).replace("/", "-") if m_dt else ""
+                parts = [int(p) for p in raw_dt.split("-")] if raw_dt else []
+                written_iso = f"{parts[0]:04d}-{parts[1]:02d}-{parts[2]:02d}" if len(parts) == 3 else (f"{int(d8[:4]) + (1 if int(d8[4:6]) == 12 and parts[0] == 1 else 0):04d}-{parts[0]:02d}-{parts[1]:02d}" if len(parts) == 2 and len(d8) == 8 else "")
+                m_wk = _re.search(r"周末版|周末延后|延后执行|假期延后|周末消息面\s*[（(]?\s*\d{1,2}[-/]\d{1,2}|周末补[^\n]{0,6}场", hdr)
+                if (written_iso and norm_date8(written_iso) > d8) or m_wk:
+                    lbl = written_iso if (written_iso and norm_date8(written_iso) > d8) else (m_wk.group(0) if m_wk else "delayed")
+                    return {"found": True, "trade_date": d8, "filename": fname, "content": "", "future_filtered": True, "written_date": lbl, "notice": f"该日复盘含事后/周末补写标记（{lbl}，晚于 {iso}），已拦截以防未来消息泄露。"}
                 return {"found": True, "trade_date": d8, "filename": fname, "content": text, "future_filtered": False}
         return {"found": False, "trade_date": d8, "filename": fname, "content": "", "future_filtered": False}

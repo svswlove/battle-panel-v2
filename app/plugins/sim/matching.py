@@ -542,8 +542,22 @@ def audit_discipline(
     gates = env.get("gates") if isinstance(env.get("gates"), dict) else {}
     is_arena = bool(((state.get("meta") or {}).get("arena_agent_id")) or cfg.get("autonomous_position_sizing"))
     cap_pct = env.get("position_cap_pct") if env.get("position_cap_pct") is not None else (env["position_cap"].get("final_pct") if isinstance(env.get("position_cap"), dict) else None)
-    if str(env.get("gate_status") or "").lower() == "red" or str(gates.get("emotion") or "").lower() == "red" or (cap_pct is not None and float(cap_pct) <= 0):
-        flags.append({"code": "RED_GATE", "label": "红灯硬干", "detail": "当前情绪/仓位三道门处于红灯禁开仓状态，强行开新仓属严重违纪", "severity": "violation"})
+    reg_obj, sent_obj = env.get("regime"), (env.get("sentiment") if isinstance(env.get("sentiment"), dict) else {})
+    reg_state = reg_obj.get("state") if isinstance(reg_obj, dict) else reg_obj
+    sent_stage, sent_score = sent_obj.get("stage"), sent_obj.get("score")
+    gate_st = str(env.get("gate_status") or gates.get("emotion") or "").lower() or "unknown"
+    cap_zero = cap_pct is not None and float(cap_pct) <= 0
+    bear_ice = reg_state == "空" and sent_stage in ("退潮", "冰点")
+    is_red = gate_st == "red" or str(gates.get("emotion") or "").lower() == "red" or cap_zero
+    gate_details = {
+        "gate_status": "red" if is_red else gate_st,
+        "amv_regime": reg_state, "sentiment_stage": sent_stage, "sentiment_score": sent_score, "position_cap_pct": cap_pct,
+        "red_triggers": [k for k, v in (("position_cap_zero", cap_zero), ("bear_and_ebb_or_ice", bear_ice)) if v] or (["env_gate_red"] if is_red else []),
+        "rule": "position_cap_pct<=0 或 (amv_regime=='空' 且 sentiment_stage∈{'退潮','冰点'}) 时触发 RED_GATE 红灯禁开新仓；当 cap_pct>0 且情绪进入分歧/修复/发酵时自动转黄/绿灯放行",
+    }
+    if is_red:
+        snap_txt = f"（当前 AMV={reg_state or '—'}、情绪={sent_stage or '—'}{f'/{sent_score}' if sent_score is not None else ''}、仓位上限={cap_pct if cap_pct is not None else '—'}%）"
+        flags.append({"code": "RED_GATE", "label": "红灯硬干", "detail": f"当前情绪/仓位三道门处于红灯禁开仓状态{snap_txt}，强行开新仓属严重违纪", "severity": "violation"})
     if (not is_arena) and cap_pct is not None and float(cap_pct) > 0 and equity > 0 and (proj_ratio := (eq_info["market_value"] + order_val) / equity * 100.0) > float(cap_pct) + 1e-6:
         flags.append({"code": "OVER_CAP", "label": "超仓红线", "detail": f"成交后总仓位约 {proj_ratio:.1f}% > AMV 上限 {float(cap_pct):.0f}%", "severity": "violation"})
     chasing_th, day_pct = float(cfg.get("chasing_pct_threshold", 7.0)), order.get("change_pct")
@@ -561,4 +575,4 @@ def audit_discipline(
     if (not is_arena) and (proj_single := (existing_mv + order_val) / equity if equity > 0 else 0.0) > max_single + 1e-6:
         flags.append({"code": "OVER_CONCENTRATED", "label": "单票重仓", "detail": f"成交后单票占比约 {proj_single * 100:.1f}% > 红线 {max_single * 100:.0f}%", "severity": "violation"})
     has_viol = any(f["severity"] == "violation" for f in flags)
-    return {"flags": flags, "flag_codes": [f["code"] for f in flags], "requires_cooldown": has_viol, "cooldown_sec": cooldown_sec, "severity": "violation" if has_viol else ("warn" if flags else "ok"), "is_compliant": not has_viol}
+    return {"flags": flags, "flag_codes": [f["code"] for f in flags], "gate_details": gate_details, "requires_cooldown": has_viol, "cooldown_sec": cooldown_sec, "severity": "violation" if has_viol else ("warn" if flags else "ok"), "is_compliant": not has_viol}
