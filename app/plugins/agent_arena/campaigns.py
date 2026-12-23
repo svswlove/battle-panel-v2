@@ -335,7 +335,12 @@ def build_replay_overview(
             clean_buys = sum(1 for d in buy_decs if (_sf(d.get("stop_loss_1r")) or 0) > 0 and not d.get("discipline_flags"))
             c_1r = round(clean_buys / len(buy_decs) * 100.0, 1)
         else:
-            c_1r = None
+            c_1r = _sf(fs.get("discipline_1r_rate_pct"))
+        pf_val = _sf(fs.get("profit_factor"))
+        if pf_val is None and execs:
+            gp = sum(float(_sf(e.get("realized_pnl")) or 0.0) for e in execs if (_sf(e.get("realized_pnl")) or 0.0) > 0)
+            gl = sum(abs(float(_sf(e.get("realized_pnl")) or 0.0)) for e in execs if (_sf(e.get("realized_pnl")) or 0.0) < 0)
+            pf_val = round(min(3.0, gp / gl), 2) if gl > 1e-9 else (3.0 if gp > 0 else None)
 
         status_raw = str(rec.get("status") or "FINISHED").upper()
         history.append({
@@ -351,7 +356,9 @@ def build_replay_overview(
             "return_pct": ret_pct,
             "max_drawdown_pct": mdd,
             "win_rate": _sf(fs.get("win_rate")),
+            "profit_factor": pf_val,
             "discipline_1r_rate_pct": c_1r,
+            "has_detail_log": bool(execs or decs or st.get("equity_curve")),
             "trade_count": int(fs.get("fill_count") if fs.get("fill_count") is not None else (fs.get("trade_count") if fs.get("trade_count") is not None else len(execs))),
             "roundtrip_count": int(fs.get("roundtrip_count") if fs.get("roundtrip_count") is not None else 0),
             "pass_count": int(fs.get("pass_count") if fs.get("pass_count") is not None else sum(1 for d in decs if str(d.get("action") or "").upper() == "PASS")),

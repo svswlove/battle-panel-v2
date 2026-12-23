@@ -6,6 +6,7 @@ import { THEME_COLOR_META, THEME_COLOR_ORDER, labelOfThemeColor, renderChibiSkin
 import { CHIBI_SKINS, renderPetAvatarImg, resolveChibiSkinId } from './companion_sprites.js?v=0.9.2';
 import { renderSkinPacksModal } from './skin_pack_modal.js?v=0.9.2';
 import { renderPetStrengthSection } from './pet_strength_view.js?v=0.9.2';
+import { renderInviteHandshakeModal } from './invite_handshake.js?v=0.9.2';
 
 function resolveSeatStatusBadge(seat) {
   if (!seat) return { text: '⚪ 暂无席位', cls: '', lost: false };
@@ -34,6 +35,7 @@ export function renderTopbar(state) {
       ? `<button type="button" class="aa-menu-item" data-aa-act="toggle-pause-seat" data-aa-agent="${esc(seat.agent_id)}" data-aa-paused="0">▶ 恢复参战</button>`
       : `<button type="button" class="aa-menu-item" data-aa-act="toggle-pause-seat" data-aa-agent="${esc(seat.agent_id)}" data-aa-paused="1">⏸ 暂停休战（省 Token）</button>`}
     <button type="button" class="aa-menu-item" data-aa-act="copy-resume">🔄 换新会话接续</button>
+    <button type="button" class="aa-menu-item" data-aa-act="rotate-token">🔑 重发接入密钥</button>
     <button type="button" class="aa-menu-item" data-aa-act="open-profile">🎨 席位档案与战袍色</button>
     <button type="button" class="aa-menu-item" data-aa-act="open-skin-packs">📦 皮肤扩展包中心</button>
     <button type="button" class="aa-menu-item" data-aa-act="toggle-ghost">👻 收起为迷你胶囊</button>
@@ -180,6 +182,7 @@ export function renderModal(modal, state = null) {
   if (!modal) return '';
   if (modal.kind === 'campaign-launch') return renderCampaignLaunchModal(modal, state);
   if (modal.kind === 'spectate-handshake') return renderSpectateHandshakeModal(modal);
+  if (modal.kind === 'invite-handshake') return renderInviteHandshakeModal(modal, state);
   if (modal.kind === 'profile') return renderProfileModal(modal, state);
   if (modal.kind === 'skin-packs') return renderSkinPacksModal(modal);
   if (modal.kind === 'delete-seat') {

@@ -2,6 +2,7 @@
 import { esc, fmtNum, pct, clsSign } from '../../../web/shared/format.js';
 import { renderPetAvatarImg, resolveChibiSkinId } from './companion_sprites.js?v=0.9.2';
 import { labelOfThemeColor, themeColorClass } from './pixel_avatar.js?v=0.9.2';
+import { renderCampaignDetailWorkspace } from './campaign_detail_view.js?v=0.9.2';
 
 function calcDayProgressPct(hhmm) {
   const parts = String(hhmm || '08:30').split(':').map(Number);
@@ -218,7 +219,7 @@ function renderActiveCampaignCard(act, spectateUid = '') {
   `;
 }
 
-function renderHistoryReportsCard(data) {
+function renderHistoryReportsCard(data, agentId = '') {
   const history = Array.isArray(data?.history) ? data.history : [];
   const dojos = Array.isArray(data?.dojo_history) ? data.dojo_history : [];
   const stats = data?.stats || {};
@@ -227,6 +228,8 @@ function renderHistoryReportsCard(data) {
   const histRows = history.length
     ? history.map((h) => {
         const rCls = clsSign(h.return_pct, 'aa-up', 'aa-down');
+        const pfTxt = h.profit_factor != null ? fmtNum(h.profit_factor, 2) : '—';
+        const wrTxt = h.win_rate != null ? `${fmtNum(h.win_rate, 0)}%` : '—';
         return `
           <tr>
             <td><strong>${esc(h.name || '历史战役')}</strong></td>
@@ -235,9 +238,10 @@ function renderHistoryReportsCard(data) {
             <td class="num">${esc(h.days_completed)}/${esc(h.campaign_days)}日</td>
             <td class="num">${fmtNum(h.final_equity, 0)}</td>
             <td class="num ${rCls}"><strong>${h.return_pct != null ? pct(h.return_pct) : '—'}</strong></td>
-            <td class="num">${h.max_drawdown_pct != null ? `${fmtNum(h.max_drawdown_pct, 2)}%` : '—'}</td>
+            <td class="num">${h.max_drawdown_pct != null ? `-${fmtNum(h.max_drawdown_pct, 2)}%` : '—'}</td>
+            <td class="num">${wrTxt} / ${pfTxt}</td>
             <td class="num">${esc(h.trade_count)} / ${esc(h.pass_count)} / ${esc(h.violation_count)}${h.discipline_1r_rate_pct != null ? ` (${fmtNum(h.discipline_1r_rate_pct, 0)}%)` : ''}</td>
-            <td><span class="aa-badge">${esc(h.status_label || '已结束')}</span></td>
+            <td><button type="button" class="aa-btn primary mini" data-aa-act="open-campaign-detail" data-aa-agent="${esc(agentId)}" data-aa-replay-uid="${esc(h.replay_uid)}">📼 战报回放</button></td>
           </tr>
         `;
       }).join('')
@@ -278,7 +282,7 @@ function renderHistoryReportsCard(data) {
               <tr>
                 <th>战役名称</th><th>模式</th><th>历史区间</th><th class="num">进度</th>
                 <th class="num">终局权益</th><th class="num">收益率</th><th class="num">最大回撤</th>
-                <th class="num">成交/观望/违规</th><th>状态</th>
+                <th class="num">胜率/盈亏比</th><th class="num">成交/观望/违规</th><th>复盘回放</th>
               </tr>
             </thead>
             <tbody>${histRows}</tbody>
@@ -301,14 +305,15 @@ function renderHistoryReportsCard(data) {
   `;
 }
 
-export function renderCampaignWorkspace(state, campaignsData, spectateUid = '') {
+export function renderCampaignWorkspace(state, campaignsData, spectateUid = '', campReplay = null) {
+  if (campReplay) return renderCampaignDetailWorkspace(campReplay);
   if (!state?.seat) {
     return '<section class="aa-card"><div class="aa-empty">请先招募并选择一个宠物席位，再开启全景模拟战役。</div></section>';
   }
   return `
     <div class="aa-col">
       ${renderActiveCampaignCard(campaignsData?.active || null, spectateUid)}
-      ${renderHistoryReportsCard(campaignsData || {})}
+      ${renderHistoryReportsCard(campaignsData || {}, state.seat.agent_id || '')}
     </div>
   `;
 }

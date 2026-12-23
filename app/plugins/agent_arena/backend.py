@@ -24,6 +24,8 @@ _LIFE = load_sibling_module(__file__, __package__ or "", "agent_arena", "seat_li
 _COMP = load_sibling_module(__file__, __package__ or "", "agent_arena", "companion")
 _SKINS = load_sibling_module(__file__, __package__ or "", "agent_arena", "skin_packs")
 _STRENGTH = load_sibling_module(__file__, __package__ or "", "agent_arena", "pet_strength_adapter")
+_INV = load_sibling_module(__file__, __package__ or "", "agent_arena", "invites")
+_CDET = load_sibling_module(__file__, __package__ or "", "agent_arena", "campaign_detail")
 
 
 class CreateSeatBody(BaseModel):
@@ -169,6 +171,7 @@ def register(ctx: Any, *, sim_base_dir: Optional[Path] = None) -> APIRouter:
                 "chibi_skins": _AV.list_chibi_skin_availability([], exclude_agent_id="", extra_skins=_SKINS.list_skin_packs(store).get("skins")),
                 "skin_packs": _SKINS.public_skin_packs_summary(store),
                 "pet_profile": None,
+                "pending_invites": _INV.list_pending_invites(store),
             }
 
         names = _ALPHA.load_stock_names(ctx)
@@ -218,22 +221,17 @@ def register(ctx: Any, *, sim_base_dir: Optional[Path] = None) -> APIRouter:
             "chibi_skins": _AV.list_chibi_skin_availability(seats, exclude_agent_id=active_id, extra_skins=_SKINS.list_skin_packs(store).get("skins")),
             "skin_packs": _SKINS.public_skin_packs_summary(store),
             "pet_profile": pet_profile,
+            "pending_invites": _INV.list_pending_invites(store),
         }
 
     @router.post("/seats")
     def create_seat(body: CreateSeatBody) -> dict[str, Any]:
         try:
             seat, raw_tok, invite_prompt = store.create_seat(
-                body.agent_id,
-                body.name,
-                style_profile=body.style_profile,
-                ap_daily_budget=body.ap_daily_budget,
-                wake_transport=body.wake_transport,
-                theme_color=body.theme_color,
-                chibi_skin=body.chibi_skin,
-                avatar=body.avatar,
-                onboarding_mode=body.onboarding_mode,
-                sim_base_dir=sim_base_dir,
+                body.agent_id, body.name, style_profile=body.style_profile,
+                ap_daily_budget=body.ap_daily_budget, wake_transport=body.wake_transport,
+                theme_color=body.theme_color, chibi_skin=body.chibi_skin, avatar=body.avatar,
+                onboarding_mode=body.onboarding_mode, sim_base_dir=sim_base_dir,
             )
             return {"ok": True, "seat": seat, "token": raw_tok, "invite_prompt": invite_prompt}
         except Exception as exc:  # noqa: BLE001
@@ -334,14 +332,7 @@ def register(ctx: Any, *, sim_base_dir: Optional[Path] = None) -> APIRouter:
     @router.post("/seats/{agent_id}/coach")
     def post_coach(agent_id: str, body: CoachBody) -> dict[str, Any]:
         try:
-            return store.apply_coach_action(
-                agent_id,
-                action=body.action,
-                text=body.text,
-                ts_code=body.ts_code,
-                ref_event_ts=body.ref_event_ts,
-                count=body.count,
-            )
+            return store.apply_coach_action(agent_id, action=body.action, text=body.text, ts_code=body.ts_code, ref_event_ts=body.ref_event_ts, count=body.count)
         except Exception as exc:  # noqa: BLE001
             _handle_err(exc)
             raise
@@ -594,4 +585,6 @@ def register(ctx: Any, *, sim_base_dir: Optional[Path] = None) -> APIRouter:
             raise
 
     _SKINS.register_skin_pack_routes(router, store)
+    _INV.register_invite_routes(router, store, sim_base_dir=sim_base_dir)
+    _CDET.register_campaign_detail_routes(router, ctx, store, sim_base_dir=sim_base_dir)
     return router

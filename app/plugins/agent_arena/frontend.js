@@ -14,6 +14,8 @@ import { emitArenaToast as emitToast, openArenaKline as openKline, copyArenaText
 import { getSpectateOverlay } from './frontend/spectate_overlay.js?v=0.9.2';
 import { handleModalSkinPickClick } from './frontend/pixel_avatar.js?v=0.9.2';
 import { bootCompanionOverlay } from './frontend/companion_overlay.js?v=0.9.2';
+import { renderPendingInvitesBar, stopInvitePoller, handleInviteAction, submitRecruitInviteForm, startRotateTokenHandshake } from './frontend/invite_handshake.js?v=0.9.2';
+import { drawReplayCharts, stopReplayTimer, seekReplayCursor, handleReplayCanvasHover, handleReplayCanvasClick, handleReplayAction } from './frontend/campaign_replay_player.js?v=0.9.2';
 
 const VALID_TABS = new Set(['live', 'campaign', 'perf', 'derby']);
 
@@ -38,26 +40,15 @@ export default {
       this._derby = null;
       const reqTab = String(ctx?.card?.args?.tab || '');
       this._tab = VALID_TABS.has(reqTab) ? reqTab : 'live';
-      this._derbyScope = 'campaign';
-      this._derbyWindow = '';
-      this._cfFilter = 'all';
-      this._benchMode = 'both';
-      this._discFilter = 'all';
-      this._hoverIdx = -1;
-      this._chartModel = null;
-      this._derbyChartModel = null;
-      this._modal = null;
-      this._ghost = readGhostPref();
-      this._showCoachLog = false;
-      this._fishDelta = 0;
-      this._woodfishDelta = 0;
-      this._stampBatches = new Map();
-      this._popTimers = new Set();
-      this._checkinTimer = null;
-      this._polling = false;
-      this._hsTimer = null;
-      this._hsEnterTimer = null;
-      this._hsBusy = false;
+      this._derbyScope = 'campaign'; this._derbyWindow = ''; this._cfFilter = 'all';
+      this._benchMode = 'both'; this._discFilter = 'all'; this._hoverIdx = -1;
+      this._chartModel = null; this._derbyChartModel = null; this._modal = null;
+      this._ghost = readGhostPref(); this._showCoachLog = false;
+      this._fishDelta = 0; this._woodfishDelta = 0;
+      this._stampBatches = new Map(); this._popTimers = new Set();
+      this._checkinTimer = null; this._polling = false;
+      this._hsTimer = null; this._hsEnterTimer = null; this._hsBusy = false;
+      this._invTimer = null; this._invBusy = false; this._campReplay = null;
       this._onSpectateSync = () => { if (!this._unmounted && !this._modal) this._render(); };
       this._spectate = getSpectateOverlay(this._onSpectateSync);
       this._companion = bootCompanionOverlay();
@@ -71,18 +62,21 @@ export default {
 
       this._onClick = (ev) => this._handleClick(ev);
       this._onChange = (ev) => this._handleChange(ev);
+      this._onInput = (ev) => this._handleInput(ev);
       this._onSubmit = (ev) => this._handleSubmit(ev);
       this._onMouseMove = (ev) => this._handleMouseMove(ev);
       this._onMouseLeave = (ev) => this._handleMouseLeave(ev);
       this._onKeyDown = (ev) => {
         if (ev.key === 'Escape' && this._modal) {
           stopHandshakePoller(this);
+          stopInvitePoller(this);
           this._modal = null;
           this._render();
         }
       };
       this._root.addEventListener('click', this._onClick);
       this._root.addEventListener('change', this._onChange);
+      this._root.addEventListener('input', this._onInput);
       this._root.addEventListener('submit', this._onSubmit);
       this._root.addEventListener('mousemove', this._onMouseMove);
       this._root.addEventListener('mouseleave', this._onMouseLeave, true);
@@ -91,6 +85,7 @@ export default {
         if (this._unmounted || this._ghost) return;
         if (this._tab === 'perf') this._drawPerfChart();
         if (this._tab === 'derby') this._drawDerbyChart();
+        if (this._tab === 'campaign' && this._campReplay) drawReplayCharts(this);
       });
 
       await this._loadAll();
@@ -100,17 +95,17 @@ export default {
       this._unmounted = true;
       this._stopCheckinPoll();
       stopHandshakePoller(this);
+      stopInvitePoller(this);
+      stopReplayTimer(this);
       if (this._spectate?._subs && this._onSpectateSync) this._spectate._subs.delete(this._onSpectateSync);
       this._flushStampBatches(true);
-      if (this._unsubTheme) {
-        this._unsubTheme();
-        this._unsubTheme = null;
-      }
+      if (this._unsubTheme) { this._unsubTheme(); this._unsubTheme = null; }
       for (const tid of this._popTimers) clearTimeout(tid);
       this._popTimers.clear();
       if (this._root) {
         this._root.removeEventListener('click', this._onClick);
         this._root.removeEventListener('change', this._onChange);
+        this._root.removeEventListener('input', this._onInput);
         this._root.removeEventListener('submit', this._onSubmit);
         this._root.removeEventListener('mousemove', this._onMouseMove);
         this._root.removeEventListener('mouseleave', this._onMouseLeave, true);
@@ -118,12 +113,7 @@ export default {
       }
       if (this._onKeyDown) document.removeEventListener('keydown', this._onKeyDown);
       if (this._onExpandArena) document.removeEventListener('aa:expand-arena', this._onExpandArena);
-      this._root = null;
-      this._view = null;
-      this._popLayer = null;
-      this._chartModel = null;
-      this._derbyChartModel = null;
-      this._host = null;
+      this._root = this._view = this._popLayer = this._chartModel = this._derbyChartModel = this._campReplay = this._host = null;
     },
 
     async refresh() {
@@ -216,7 +206,7 @@ export default {
       const spUid = this._spectate?.getState?.()?.replayUid || '';
       let bodyHtml = '';
       if (this._tab === 'campaign') {
-        bodyHtml = renderCampaignWorkspace(this._state, this._campaigns, spUid);
+        bodyHtml = renderCampaignWorkspace(this._state, this._campaigns, spUid, this._campReplay);
       } else if (this._tab === 'perf') {
         bodyHtml = renderPerformanceWorkspace(this._state, this._perf, { benchMode: this._benchMode, discFilter: this._discFilter, hoverIdx: this._hoverIdx });
       } else if (this._tab === 'derby') {
@@ -241,17 +231,25 @@ export default {
       }
       this._view.innerHTML = `
         ${renderTopbar(this._state)}
+        ${renderPendingInvitesBar(this._state)}
         ${renderCampaignTabs(this._state, this._tab)}
         ${bodyHtml}
         ${modalHtml}
       `;
       if (this._tab === 'perf') this._drawPerfChart();
       if (this._tab === 'derby') this._drawDerbyChart();
+      if (this._tab === 'campaign' && this._campReplay) drawReplayCharts(this);
       if (stage) stage.scrollTop = prevTop;
     },
 
     _patchHandshakeDom() {
       if (!this._view || this._unmounted || this._modal?.kind !== 'spectate-handshake') return;
+      const scrim = this._view.querySelector('.aa-modal-scrim');
+      if (scrim) scrim.innerHTML = renderModal(this._modal, this._state);
+    },
+
+    _patchInviteDom() {
+      if (!this._view || this._unmounted || this._modal?.kind !== 'invite-handshake') return;
       const scrim = this._view.querySelector('.aa-modal-scrim');
       if (scrim) scrim.innerHTML = renderModal(this._modal, this._state);
     },
@@ -300,7 +298,13 @@ export default {
       el.textContent = formatHoverSummary(pt);
     },
 
+    _handleInput(ev) {
+      const sl = ev.target?.closest?.('[data-aa-rep-slider]');
+      if (sl && this._campReplay) seekReplayCursor(this, Number(sl.value || 0), { scrollRow: false, syncStock: true });
+    },
+
     _handleMouseMove(ev) {
+      if (this._tab === 'campaign' && handleReplayCanvasHover(this, ev)) return;
       const dCanvas = ev.target?.closest?.('[data-aa-derby-chart]');
       if (dCanvas && this._derbyChartModel) {
         const idx = hitTestDerbyX(this._derbyChartModel, ev.clientX - dCanvas.getBoundingClientRect().left);
@@ -352,6 +356,8 @@ export default {
         emitToast(on ? `🐾 已在桌面常驻显示「${sName}」` : `🔇 已取消「${sName}」桌面常驻`);
         return;
       }
+      const repCodeSel = ev.target?.closest?.('[data-aa-rep-code-filter]');
+      if (repCodeSel && this._campReplay) { this._campReplay.filterCode = String(repCodeSel.value || 'all'); this._render(); return; }
       const winSel = ev.target?.closest?.('[data-aa-derby-win]');
       if (winSel) { this._derbyWindow = String(winSel.value || ''); await this._loadDerby(); this._render(); return; }
       const tcRadio = ev.target?.closest?.('[data-aa-profile-form] input[name="theme_color"]');
@@ -407,11 +413,15 @@ export default {
         }
         return;
       }
+      if (this._tab === 'campaign' && handleReplayCanvasClick(this, ev)) return;
       const actBtn = ev.target?.closest?.('[data-aa-act]');
       if (!actBtn) return;
       const act = actBtn.getAttribute('data-aa-act');
+      if (await handleInviteAction(this, act, actBtn)) return;
+      if (await handleReplayAction(this, act, actBtn)) return;
       if (act === 'switch-tab') {
         const nextTab = String(actBtn.getAttribute('data-aa-tab') || 'live');
+        if (nextTab !== 'campaign' && this._campReplay) stopReplayTimer(this);
         this._tab = VALID_TABS.has(nextTab) ? nextTab : 'live';
         this._hoverIdx = -1;
         if (this._tab === 'derby' && !this._derby) await this._loadDerby();
@@ -494,8 +504,12 @@ export default {
       else if (act === 'wake-companion') { this._companion?.setSleepingEar?.(false); emitToast('🐾 悬浮陪伴小玩偶已唤醒展开'); }
       else if (act === 'open-recruit') { this._modal = { kind: 'recruit', draftSkin: '' }; this._render(); }
       else if (act === 'open-profile' && this._state?.seat) { this._modal = { kind: 'profile', draftColor: this._state.seat.theme_color, draftSkin: this._state.seat.chibi_skin || '', draftPreset: this._state.seat.avatar?.preset || '', draftRows: (this._state.seat.avatar?.rows || []).slice() }; this._render(); }
-      else if (act === 'close-modal') { stopHandshakePoller(this); this._modal = null; this._render(); }
-      else if (act === 'copy-modal-text') { const ok = await copyText(this._modal?.text || ''); emitToast(ok ? '📋 已复制到剪贴板，快去粘贴给你的外部 Agent！' : '复制失败，请手动全选文本框'); } else if (act === 'copy-resume' && this._activeId) {
+      else if (act === 'close-modal') { stopHandshakePoller(this); stopInvitePoller(this); this._modal = null; this._render(); }
+      else if (act === 'copy-modal-text') {
+        const ok = await copyText(this._modal?.text || '');
+        if (ok && this._modal?.kind === 'invite-handshake') { this._modal.copied = true; this._patchInviteDom(); }
+        emitToast(ok ? '📋 已复制到剪贴板，快去粘贴给你的外部 Agent！' : '复制失败，请手动全选文本框');
+      } else if (act === 'copy-resume' && this._activeId) {
         const res = await this._ctx.api.get(`/seats/${encodeURIComponent(this._activeId)}/resume_prompt`);
         const prompt = res?.resume_prompt || '';
         const ok = await copyText(prompt);
@@ -503,10 +517,7 @@ export default {
         this._render();
         if (ok) emitToast('🔄 会话接续指令已复制到剪贴板');
       } else if (act === 'rotate-token' && this._activeId) {
-        const res = await this._ctx.api.post(`/seats/${encodeURIComponent(this._activeId)}/token`, { rotate: true });
-        this._modal = { kind: 'prompt', isInvite: true, inviteSkin: res?.seat?.chibi_skin || '', title: '🔑 已重发密钥与一键 Skill 装机邀请函', text: res?.invite_prompt || '', hint: '旧接入密钥已失效；将下方单行装机命令粘贴给你的 AI 助手即可刷新本地 .arena_secret.json。' };
-        await this._loadAll(true);
-        emitToast('🔑 接入密钥已重发，等待宠物报到亮灯');
+        await startRotateTokenHandshake(this);
       } else if (act === 'toggle-pause-seat') {
         const aid = actBtn.getAttribute('data-aa-agent') || this._activeId;
         if (!aid) return;
@@ -539,21 +550,7 @@ export default {
       const fd = new FormData(form);
       try {
         if (form.matches('[data-aa-recruit-form]')) {
-          const payload = {
-            agent_id: String(fd.get('agent_id') || '').trim().toLowerCase(),
-            name: String(fd.get('name') || '').trim(),
-            style_profile: String(fd.get('style_profile') || 'balanced'),
-            onboarding_mode: String(fd.get('onboarding_mode') || 'standard'),
-            theme_color: String(fd.get('theme_color') || '').trim(),
-            chibi_skin: String(fd.get('chibi_skin') || '').trim(),
-            ap_daily_budget: Number(fd.get('ap_daily_budget') || 8),
-          };
-          const res = await this._ctx.api.post('/seats', payload);
-          this._activeId = res?.seat?.agent_id || payload.agent_id;
-          if (payload.chibi_skin) this._companion?.setCharacterSkin?.(payload.chibi_skin);
-          this._modal = { kind: 'prompt', isInvite: true, inviteSkin: res?.seat?.chibi_skin || payload.chibi_skin || '', title: '🎉 席位招募成功 · 粘贴到专属看盘会话自动绑定', text: res?.invite_prompt || '', hint: '复制下方指令粘贴到你想用来看盘的那 1 个对话窗口：装机报到后会自动锁定该会话，后续盘中脉冲与异动都会在同一个会话里自动续聊（不乱建新会话、不写全局置顶记忆）！' };
-          await this._loadAll(true);
-          emitToast(`🎉 席位 ${payload.name} 创建成功`);
+          await submitRecruitInviteForm(this, fd);
         } else if (form.matches('[data-aa-delete-seat-form]')) {
           const aid = String(fd.get('agent_id') || this._activeId).trim();
           if (!aid) return;

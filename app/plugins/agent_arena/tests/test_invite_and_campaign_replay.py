@@ -1,0 +1,196 @@
+# -*- coding: utf-8 -*-
+"""app/plugins/agent_arena/tests/test_invite_and_campaign_replay.py · 待连接邀请票据与副本历史战报本地回放单测。"""
+from __future__ import annotations
+
+import json
+import sqlite3
+import time
+from pathlib import Path
+from typing import Any
+
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+
+from app.plugins.agent_arena.backend import register
+from app.plugins.agent_arena.store import ArenaPluginStore
+
+
+class _FakeCtx:
+    def __init__(self, data_dir: Path, db_path: Path) -> None:
+        self.id = "agent_arena"
+        self.data_dir = data_dir
+        self.config = {"mcp_port": 8819}
+        self._db_path = db_path
+        self.quotes = None
+
+    def db_read(self, name: str) -> sqlite3.Connection:
+        assert name == "track_pool.db"
+        return sqlite3.connect(str(self._db_path))
+
+    def json_read(self, name: str) -> Any:
+        assert name == "stock_names"
+        return {"000938.SZ": "紫光股份", "600519.SH": "贵州茅台", "000001.SH": "上证指数"}
+
+
+def _seed_kline_db(db_path: Path) -> None:
+    conn = sqlite3.connect(str(db_path))
+    conn.execute("CREATE TABLE kline (ts_code TEXT, trade_date TEXT, open REAL, high REAL, low REAL, close REAL, vol REAL)")
+    rows = [
+        ("000938.SZ", "20261126", 21.8, 22.2, 21.5, 22.0, 100000),
+        ("000938.SZ", "20261127", 22.0, 22.8, 21.9, 22.6, 150000),
+        ("000938.SZ", "20261130", 22.9, 24.8, 22.7, 24.5, 220000),
+        ("000938.SZ", "20261201", 24.4, 24.9, 23.6, 23.9, 130000),
+        ("000001.SH", "20261127", 3300.0, 3320.0, 3290.0, 3310.0, 1000),
+        ("000001.SH", "20261130", 3315.0, 3340.0, 3305.0, 3330.0, 1000),
+    ]
+    conn.executemany("INSERT INTO kline VALUES (?, ?, ?, ?, ?, ?, ?)", rows)
+    conn.commit()
+    conn.close()
+
+
+def _make_client(tmp_path: Path) -> tuple[TestClient, Path, Path]:
+    arena_dir = tmp_path / "agent_arena"
+    sim_dir = tmp_path / "sim"
+    db_path = tmp_path / "track_pool.db"
+    _seed_kline_db(db_path)
+    app = FastAPI()
+    app.include_router(register(_FakeCtx(arena_dir, db_path), sim_base_dir=sim_dir), prefix="/api/p/agent_arena")
+    return TestClient(app), arena_dir, sim_dir
+
+
+def test_pending_invite_does_not_occupy_seat_and_supports_refresh_cancel_expiry(tmp_path: Path) -> None:
+    client, arena_dir, _ = _make_client(tmp_path)
+
+    # 1. 签发临时配对票据：不写入 formal agents、不创建 agents/<id> 目录
+    r = client.post("/api/p/agent_arena/invites", json={
+        "agent_id": "fox_new", "name": "新手狐", "onboarding_mode": "novice", "ttl_seconds": 600,
+    })
+    assert r.status_code == 200
+    body = r.json()
+    iid = body["invite"]["invite_id"]
+    tok1 = body["token"]
+    assert tok1.startswith("arena_tok_") and tok1 in body["invite_prompt"]
+    assert body["invite"]["stage"] == "waiting"
+    assert not (arena_dir / "agents" / "fox_new").exists()
+
+    # /state 中 formal seats 仍为空，但 pending_invites 列表可见该待连接票据
+    st = client.get("/api/p/agent_arena/state").json()
+    assert st["seats"] == []
+    assert len(st["pending_invites"]) == 1 and st["pending_invites"][0]["invite_id"] == iid
+
+    # 2. 发函前切换皮肤会刷新提示词与密钥且依然不占位
+    r_skin = client.post(f"/api/p/agent_arena/invites/{iid}/skin", json={"chibi_skin": "gemini"})
+    assert r_skin.status_code == 200
+    assert r_skin.json()["invite"]["chibi_skin"] == "gemini"
+    assert "--chibi-skin gemini" in r_skin.json()["invite_prompt"]
+    assert r_skin.json()["token"] != tok1
+    assert client.get("/api/p/agent_arena/state").json()["seats"] == []
+
+    # 3. 换新码重置 TTL 与密钥
+    r_ref = client.post(f"/api/p/agent_arena/invites/{iid}/refresh", json={"ttl_seconds": 900})
+    assert r_ref.status_code == 200
+    assert r_ref.json()["token"] != r_skin.json()["token"]
+    assert r_ref.json()["invite"]["stage"] == "waiting"
+
+    # 4. 取消邀请后彻底释放，无任何正式席位残留
+    r_can = client.post(f"/api/p/agent_arena/invites/{iid}/cancel")
+    assert r_can.status_code == 200 and r_can.json()["invite"]["stage"] == "cancelled"
+    assert client.get("/api/p/agent_arena/invites").json()["invites"] == []
+
+    # 5. TTL 过期检测
+    r2 = client.post("/api/p/agent_arena/invites", json={"agent_id": "fox_exp", "name": "过期狐", "ttl_seconds": 60})
+    iid2 = r2.json()["invite"]["invite_id"]
+    reg_p = arena_dir / "registry.json"
+    reg = json.loads(reg_p.read_text(encoding="utf-8"))
+    reg["pending_invites"][iid2]["expires_ts"] = time.time() - 5
+    reg_p.write_text(json.dumps(reg, ensure_ascii=False), encoding="utf-8")
+    r_chk = client.get(f"/api/p/agent_arena/invites/{iid2}")
+    assert r_chk.status_code == 200
+    assert r_chk.json()["invite"]["stage"] == "expired"
+    assert r_chk.json()["invite"]["is_expired"] is True
+
+
+def test_campaign_detail_full_replay_and_legacy_degrade(tmp_path: Path) -> None:
+    client, arena_dir, sim_dir = _make_client(tmp_path)
+    store = ArenaPluginStore(base_dir=arena_dir)
+    seat, _, _ = store.create_seat("cat_rep", "回放猫", sim_base_dir=sim_dir)
+
+    # 先写入 340 条无关实盘事件，验证详情接口不会因 limit=300 截断历史战役事件
+    for i in range(340):
+        store.append_event(seat, "TOOL_SCAN", {"tool": "get_market_overview", "idx": i}, mode="live_paper")
+
+    uid_full = "tm_20261127_full01"
+    uid_old = "tm_20261120_old01"
+    # 写入战役事件（位于更早的位置，但仍应被全量扫描到）
+    store.append_event(seat, "TOOL_SCAN", {"tool": "replay_start", "name": "紫光五日战", "thought": "先看主线强弱"}, mode="replay_campaign", sim_uid=uid_full, trade_date="20261127", sim_time="08:30:00")
+    store.append_event(seat, "ORDER_SUBMIT", {"ts_code": "000938.SZ", "side": "BUY", "qty": 100, "price": 22.14, "stop_loss_1r": 21.45, "horizon": "1-3d", "thesis": "主线龙头放量突破试仓", "status": "FILLED", "thought": "放量承接强，先买一手"}, mode="replay_campaign", sim_uid=uid_full, trade_date="20261127", sim_time="10:15:00")
+    store.append_event(seat, "ORDER_SUBMIT", {"kind": "cond_order_add", "cond_order": {"ts_code": "000938.SZ", "type": "stop_loss", "side": "SELL", "qty": 100, "trigger_price": 21.45}, "thought": "挂好1R底线止损"}, mode="replay_campaign", sim_uid=uid_full, trade_date="20261127", sim_time="10:16:00")
+    store.append_event(seat, "ORDER_SUBMIT", {"kind": "order_cancel", "order_id": "ord_cancel_1", "ts_code": "000938.SZ", "side": "BUY", "qty": 100, "price": 21.9, "reason": "盘口转弱撤回加仓挂单"}, mode="replay_campaign", sim_uid=uid_full, trade_date="20261127", sim_time="13:20:00")
+    store.append_event(seat, "ORDER_PASS", {"ts_code": "600519.SH", "reason": "高位分歧观望"}, mode="replay_campaign", sim_uid=uid_full, trade_date="20261127", sim_time="14:00:00")
+    store.append_event(seat, "TOOL_SCAN", {"tool": "replay_stop", "thought": "止盈落袋收官"}, mode="replay_campaign", sim_uid=uid_full, trade_date="20261130", sim_time="15:00:00")
+
+    # 写入 replay_campaigns.json（包含完整新局与极简早期旧局）
+    camp_doc = {
+        "schema_version": 1,
+        "agent_id": "cat_rep",
+        "campaigns": {
+            uid_full: {
+                "replay_uid": uid_full, "name": "紫光五日战", "start_date": "20261127",
+                "campaign_days": 5, "initial_cash": 500000.0, "blind_mode": False,
+                "status": "FINISHED", "cohort_id": "coh_demo_1", "ended_at": "2026-12-22 18:00:00",
+                "final_summary": {"final_equity": 500234.26, "return_pct": 0.05, "days_completed": 2, "end_date": "20261130"},
+            },
+            uid_old: {
+                "replay_uid": uid_old, "name": "早期无逐笔旧局", "start_date": "20261120",
+                "campaign_days": 3, "initial_cash": 500000.0, "blind_mode": False,
+                "status": "FINISHED", "ended_at": "2026-12-15 12:00:00",
+                "final_summary": {"final_equity": 498000.0, "return_pct": -0.4, "days_completed": 3, "end_date": "20261124"},
+            },
+        },
+    }
+    store.replay_campaigns_path("cat_rep").write_text(json.dumps(camp_doc, ensure_ascii=False), encoding="utf-8")
+
+    # 写入完整局 sim 宇宙文件
+    udir = sim_dir / "universes" / uid_full
+    udir.mkdir(parents=True)
+    (udir / "state.json").write_text(json.dumps({
+        "uid": uid_full, "initial_cash": 500000.0, "cash": 500234.26, "trade_date": "20261130",
+        "positions": {}, "meta": {"replay": {"start_date": "20261127", "campaign_days": 5, "day_index": 2}},
+        "equity_curve": [
+            {"date": "20261127", "time": "08:30:00", "equity": 500000.0, "cash": 500000.0, "market_value": 0.0},
+            {"date": "20261127", "time": "10:15:00", "equity": 499999.76, "cash": 497785.76, "market_value": 2214.0},
+            {"date": "20261130", "time": "09:31:00", "equity": 500234.26, "cash": 500234.26, "market_value": 0.0},
+        ],
+    }, ensure_ascii=False), encoding="utf-8")
+    (udir / "executions.jsonl").write_text("\n".join([
+        json.dumps({"exec_id": "ex_1", "order_id": "ord_b1", "ts": "2026-11-27 10:15:00", "trade_date": "20261127", "ts_code": "000938.SZ", "name": "紫光股份", "side": "BUY", "qty": 100, "price": 22.14, "amount": 2214.0, "fee": 0.24, "stop_loss_1r": 21.45, "discipline_flags": []}),
+        json.dumps({"exec_id": "ex_2", "order_id": "ord_s1", "ts": "2026-11-30 09:31:00", "trade_date": "20261130", "ts_code": "000938.SZ", "name": "紫光股份", "side": "SELL", "qty": 100, "price": 24.50, "amount": 2450.0, "fee": 1.50, "realized_pnl": 234.26, "realized_pnl_pct": 10.58, "discipline_flags": []}),
+    ]) + "\n", encoding="utf-8")
+    (udir / "decisions.jsonl").write_text(json.dumps({"order_id": "ord_b1", "ts": "2026-11-27 10:15:00", "trade_date": "20261127", "action": "BUY", "ts_code": "000938.SZ", "stop_loss_1r": 21.45, "note": "主线龙头放量突破试仓", "discipline_flags": []}) + "\n", encoding="utf-8")
+
+    # 校验完整局回放数据
+    r_full = client.get(f"/api/p/agent_arena/seats/cat_rep/campaigns/{uid_full}/detail")
+    assert r_full.status_code == 200
+    df = r_full.json()
+    assert df["data_completeness"]["level"] == "full"
+    assert df["summary"]["fill_count"] == 2
+    assert df["summary"]["roundtrip_count"] == 1
+    assert df["summary"]["win_rate_pct"] == 100.0
+    assert df["summary"]["profit_factor"] == 3.0
+    assert df["summary"]["cancel_count"] == 1
+    assert df["summary"]["stop_loss_1r"]["with_1r_count"] == 1
+    assert df["summary"]["stop_loss_1r"]["cond_stop_added"] == 1
+    assert df["pet_growth"]["xp_awarded"] == 60  # coh_ 组队 +20%
+    assert len(df["pet_growth"]["dimension_deltas"]) == 5
+    assert "000938.SZ" in df["kline_by_code"] and len(df["kline_by_code"]["000938.SZ"]) == 4
+    assert len(df["stocks"][0]["markers"]) == 2
+    assert any(r["category"] == "cancel" and r["ts_code"] == "000938.SZ" for r in df["trades"])
+    assert any(r["thought"] == "放量承接强，先买一手" for r in df["timeline"])
+
+    # 校验早期极简旧局优雅降级
+    r_old = client.get(f"/api/p/agent_arena/seats/cat_rep/campaigns/{uid_old}/detail")
+    assert r_old.status_code == 200
+    do = r_old.json()
+    assert do["data_completeness"]["level"] == "summary_only"
+    assert "早期" in do["data_completeness"]["notice"]
+    assert do["summary"]["return_pct"] == -0.4

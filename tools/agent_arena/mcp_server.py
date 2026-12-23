@@ -17,6 +17,7 @@ if TYPE_CHECKING:
 
 from tools.agent_arena.auth import ArenaAuthError, ArenaError, ArenaValidationError, AuthManager
 from tools.agent_arena.hana_wake import auto_bind_calling_session
+from tools.agent_arena.invites_gateway import mark_invite_bootstrapped
 from tools.agent_arena.mcp_replay_tools import REPLAY_TOOL_NAMES, register_replay_tools
 from tools.agent_arena.panel_client import DEFAULT_PANEL_URL, PanelClient
 from tools.agent_arena.sdk_templates import build_bootstrap_bundle
@@ -516,7 +517,7 @@ def _make_http_handlers(service: ArenaService):
             err = ArenaAuthError()
             return JSONResponse(err.to_dict(), status_code=err.status_code)
         try:
-            seat = service.auth.authenticate(tok)
+            seat = service.auth.authenticate(tok, allow_pending=True)
             req_skill_dir = str(body.get("skill_dir") or "").strip()[:260]
             req_bind_tag = str(body.get("bind_tag") or "").strip()[:96]
             req_cwd = str(body.get("cwd") or "").strip()[:260]
@@ -524,7 +525,9 @@ def _make_http_handlers(service: ArenaService):
             bound_sess = auto_bind_calling_session(
                 seat["agent_id"], seat.get("name") or "", bind_tag=req_bind_tag, caller_cwd=req_cwd, exclude_session_ids=other_sids,
             )
-            if req_skill_dir or bound_sess is not None:
+            if seat.get("_is_pending_invite") and seat.get("_pending_invite_id"):
+                seat = mark_invite_bootstrapped(service.storage, str(seat["_pending_invite_id"]), skill_dir=req_skill_dir, bound_session=bound_sess)
+            elif req_skill_dir or bound_sess is not None:
                 def _upd(s: dict[str, Any]) -> None:
                     if req_skill_dir:
                         s["skill_dir"] = req_skill_dir
@@ -569,21 +572,11 @@ def _make_http_handlers(service: ArenaService):
 def build_http_gateway_app(service: ArenaService) -> Starlette:
     """构造无需 fastmcp 依赖的纯轻量 Starlette HTTP 网关（供纯 Skill + arena_client.py 模式直连）。"""
     h_fn, b_fn, c_fn = _make_http_handlers(service)
-    return Starlette(
-        routes=[
-            Route("/arena/health", h_fn, methods=["GET"]),
-            Route("/arena/bootstrap", b_fn, methods=["GET", "POST"]),
-            Route("/arena/call/{tool_name}", c_fn, methods=["POST"]),
-            *skin_pack_starlette_routes(service),
-        ]
-    )
-
+    return Starlette(routes=[Route("/arena/health", h_fn, methods=["GET"]), Route("/arena/bootstrap", b_fn, methods=["GET", "POST"]), Route("/arena/call/{tool_name}", c_fn, methods=["POST"]), *skin_pack_starlette_routes(service)])
 
 def create_default_service(*, data_dir: str | None = None, panel_url: str = DEFAULT_PANEL_URL) -> ArenaService:
     storage = ArenaStorage(base_dir=data_dir or None)
-    auth = AuthManager(storage)
-    panel = PanelClient(base_url=panel_url)
-    return ArenaService(storage, auth, panel)
+    return ArenaService(storage, AuthManager(storage), PanelClient(base_url=panel_url))
 
 
 def main(argv: list[str] | None = None) -> int:

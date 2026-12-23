@@ -268,6 +268,19 @@ export async function handleModalSkinPickClick(host, ev, emitToast) {
     return true;
   }
   const invBtn = ev.target?.closest?.('[data-aa-pick-invite-skin]');
+  if (invBtn && host._modal?.kind === 'invite-handshake' && host._modal?.invite?.invite_id) {
+    if (invBtn.disabled || invBtn.classList.contains('is-taken')) return true;
+    const sid = invBtn.getAttribute('data-aa-pick-invite-skin') || '';
+    const iid = host._modal.invite.invite_id;
+    const res = await host._ctx.api.post(`/invites/${encodeURIComponent(iid)}/skin`, { chibi_skin: sid });
+    host._modal.invite = res.invite || host._modal.invite;
+    host._modal.inviteSkin = sid;
+    host._modal.text = res.invite_prompt || host._modal.text;
+    host._modal.copied = false;
+    host._render?.();
+    emitToast(sid && CHIBI_SKINS[sid] ? `💌 已切换形象并更新邀请词：${CHIBI_SKINS[sid].label}` : '✨ 已设为受邀 AI 报到时按模型自选并更新邀请词');
+    return true;
+  }
   if (invBtn && host._modal?.kind === 'prompt' && host._activeId) {
     if (invBtn.disabled || invBtn.classList.contains('is-taken')) return true;
     const sid = invBtn.getAttribute('data-aa-pick-invite-skin') || '';

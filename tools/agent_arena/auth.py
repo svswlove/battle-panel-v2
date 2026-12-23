@@ -279,7 +279,7 @@ class AuthManager:
         except KeyError as exc:
             raise ArenaValidationError(str(exc), error_code="not_found") from None
 
-    def authenticate(self, raw_token: str | None, *, consume_rate: bool = True) -> dict[str, Any]:
+    def authenticate(self, raw_token: str | None, *, consume_rate: bool = True, allow_pending: bool = False) -> dict[str, Any]:
         tok = str(raw_token or "").strip()
         if not tok:
             raise ArenaAuthError("缺少本机 Arena Token（请通过 Authorization: Bearer <token> 或参数传入）")
@@ -289,6 +289,12 @@ class AuthManager:
                 matched_id = str(seat["agent_id"])
                 break
         if matched_id is None:
+            from tools.agent_arena.invites_gateway import authenticate_pending_invite  # noqa: PLC0415
+            pending_seat = authenticate_pending_invite(self.storage, tok, allow_pending=allow_pending)
+            if pending_seat is not None:
+                if consume_rate:
+                    self.limiter.consume(str(pending_seat["agent_id"]))
+                return pending_seat
             raise ArenaAuthError("Arena Token 无效或已被作废")
         if consume_rate:
             self.limiter.consume(matched_id)

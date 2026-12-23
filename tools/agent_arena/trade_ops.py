@@ -89,32 +89,12 @@ def _sync_open_plan(storage: ArenaStorage, agent_id: str, validated: dict[str, A
 
 
 def place_order_op(
-    storage: ArenaStorage,
-    auth: AuthManager,
-    panel: PanelClient,
-    tracer: ToolTraceRecorder,
-    seat: dict[str, Any],
-    *,
-    session_epoch: int | None = None,
-    ts_code: str,
-    side: str,
-    thesis: str,
-    stop_loss_1r: float,
-    horizon: str,
-    qty: int | None = None,
-    position_pct: float | None = None,
-    order_type: str = "limit",
-    price: float | None = None,
-    rejected_candidates: list[dict[str, Any]] | None = None,
-    max_slippage_pct: float | None = None,
-    allow_stale_limit: bool = False,
-    force_override: bool = False,
-    override_reason: str = "",
-    replay_uid: str | None = None,
-    thought: str = "",
-    client_role: str = "main",
-    client_order_id: str = "",
-    evidence_source: str = "",
+    storage: ArenaStorage, auth: AuthManager, panel: PanelClient, tracer: ToolTraceRecorder, seat: dict[str, Any], *,
+    session_epoch: int | None = None, ts_code: str, side: str, thesis: str, stop_loss_1r: float, horizon: str,
+    qty: int | None = None, position_pct: float | None = None, order_type: str = "limit", price: float | None = None,
+    rejected_candidates: list[dict[str, Any]] | None = None, max_slippage_pct: float | None = None,
+    allow_stale_limit: bool = False, force_override: bool = False, override_reason: str = "",
+    replay_uid: str | None = None, thought: str = "", client_role: str = "main", client_order_id: str = "", evidence_source: str = "",
 ) -> dict[str, Any]:
     epoch = auth.require_write_epoch(seat, session_epoch, client_role=client_role)
     target_uid, mode, sim_session, camp = _replay_ops.resolve_replay_context(storage, seat, replay_uid)
@@ -417,11 +397,19 @@ def cancel_order_op(
             ) from None
         raise
     uni = res.get("universe") if isinstance(res, dict) and isinstance(res.get("universe"), dict) else {}
+    ord_obj = res.get("order") if isinstance(res, dict) and isinstance(res.get("order"), dict) else {}
     storage.append_event(
         agent_id=seat["agent_id"], sim_uid=target_uid, mode=mode,
         session_epoch=epoch, event_type="ORDER_SUBMIT",
         trade_date=ev_td, sim_time=ev_tm,
-        payload={"kind": "order_cancel", "order_id": oid, "reason": str(reason or "")[:160], "status": "CANCELLED", "thought": _pacing.clean_thought(thought or reason)},
+        payload={
+            "kind": "order_cancel", "order_id": oid,
+            "ts_code": str(ord_obj.get("ts_code") or "").upper(),
+            "side": str(ord_obj.get("side") or "").upper(),
+            "qty": int(ord_obj.get("qty") or 0), "price": ord_obj.get("price"),
+            "reason": str(reason or "")[:160], "status": "CANCELLED",
+            "thought": _pacing.clean_thought(thought or reason),
+        },
     )
     out = {
         "ok": True, "mode": mode, "order_id": oid, "status": str(res.get("status") or "CANCELLED"),

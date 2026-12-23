@@ -103,7 +103,9 @@ export function renderDerbyWorkspace(state, derby, opts = {}) {
           <div class="aa-form-row">
             ${actRep
               ? `<button type="button" class="aa-btn ${isWatching ? 'down' : 'up'} mini" data-aa-act="spectate-seat" data-aa-agent="${esc(r.agent_id)}" data-aa-replay-uid="${esc(actRep.replay_uid)}">${isWatching ? '🎥 观战中' : '🎥 观战'}</button>`
-              : `<button type="button" class="aa-btn mini" data-aa-act="select-seat" data-aa-agent="${esc(r.agent_id)}">查看</button>`}
+              : (r.campaign_meta?.replay_uid
+                ? `<button type="button" class="aa-btn primary mini" data-aa-act="open-campaign-detail" data-aa-agent="${esc(r.agent_id)}" data-aa-replay-uid="${esc(r.campaign_meta.replay_uid)}">📼 战报回放</button>`
+                : `<button type="button" class="aa-btn mini" data-aa-act="select-seat" data-aa-agent="${esc(r.agent_id)}">查看</button>`)}
             <details class="aa-more">
               <summary class="aa-btn mini" title="更多操作">⋯</summary>
               <div class="aa-menu-pop">

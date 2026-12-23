@@ -9,7 +9,7 @@ from typing import Any, Callable
 
 from tools.agent_arena import (
     avatar_spec as _av, backtest_ops as _bt_ops, blind_mask as _bm, dojo_ops as _dojo_ops,
-    nightly_review as _nightly, onboard_ops as _ob_ops, profile_wait_ops as _pw_ops,
+    invites_gateway as _inv_gw, nightly_review as _nightly, onboard_ops as _ob_ops, profile_wait_ops as _pw_ops,
     replay_ops as _replay_ops, sdk_templates as _sdk, spectate_pacing as _pacing, trade_ops as _trade_ops,
 )
 from tools.agent_arena.auth import ArenaError, ArenaValidationError, AuthManager
@@ -168,7 +168,9 @@ class ArenaService:
         has_local_python: bool | None = None, trading_experience: str | None = None,
         skip_tutorial: bool = False, bind_tag: str = "", caller_cwd: str = "", note: str = "",
     ) -> dict[str, Any]:
-        seat = self.auth.authenticate(token)
+        seat = self.auth.authenticate(token, allow_pending=True)
+        is_pending = bool(seat.get("_is_pending_invite"))
+        pending_id = str(seat.get("_pending_invite_id") or "")
         if wake_transport is not None and str(wake_transport).strip().lower() not in VALID_WAKE_TRANSPORTS:
             raise ArenaValidationError(f"不支持的 wake_transport: {wake_transport!r}")
         norm_caps = _ob_ops.normalize_capabilities(
@@ -195,11 +197,6 @@ class ArenaService:
 
         uni = self.panel.ensure_live_universe(seat["sim_uid"], seat["name"], agent_id=seat["agent_id"])
         actual_uid = str(uni.get("uid") or seat["sim_uid"])
-        soul = self.storage.load_soul_capsule(seat["agent_id"])
-        if norm_contract is not None:
-            soul["risk_contract"] = norm_contract
-            self.storage.save_soul_capsule(seat["agent_id"], soul)
-        active_contract = soul.get("risk_contract") if isinstance(soul.get("risk_contract"), dict) else None
         other_sids = {
             str((o.get("bound_session") or {}).get("session_id") or "").strip()
             for o in (self.storage.list_seats() or [])
@@ -213,24 +210,36 @@ class ArenaService:
             exclude_session_ids=other_sids,
         )
 
-        def _mut(s: dict[str, Any]) -> None:
-            s["sim_uid"] = actual_uid
-            s["status"] = "ONLINE"
-            s["client_type"] = str(client_type or s.get("client_type") or "mcp")[:64]
-            s["theme_color"] = chosen_color
-            s["chibi_skin"] = norm_skin
-            s["avatar"] = norm_av
-            s["capabilities"] = norm_caps
-            s["onboarding"] = norm_ob
-            if bound_sess is not None:
-                s["bound_session"] = bound_sess
-                s["wake_transport"] = "bound_session"
-            elif wake_transport is not None:
-                s["wake_transport"] = str(wake_transport).strip().lower()
-            if int(s.get("session_epoch") or 0) < 1:
-                s["session_epoch"] = 1
+        if is_pending and pending_id:
+            updated = _inv_gw.promote_invite_to_seat(
+                self.storage, pending_id, actual_uid=actual_uid, client_type=client_type,
+                chosen_color=chosen_color, norm_av=norm_av, norm_skin=norm_skin,
+                norm_caps=norm_caps, norm_ob=norm_ob, bound_sess=bound_sess, wake_transport=wake_transport,
+            )
+        else:
+            def _mut(s: dict[str, Any]) -> None:
+                s["sim_uid"] = actual_uid
+                s["status"] = "ONLINE"
+                s["client_type"] = str(client_type or s.get("client_type") or "mcp")[:64]
+                s["theme_color"] = chosen_color
+                s["chibi_skin"] = norm_skin
+                s["avatar"] = norm_av
+                s["capabilities"] = norm_caps
+                s["onboarding"] = norm_ob
+                if bound_sess is not None:
+                    s["bound_session"] = bound_sess
+                    s["wake_transport"] = "bound_session"
+                elif wake_transport is not None:
+                    s["wake_transport"] = str(wake_transport).strip().lower()
+                if int(s.get("session_epoch") or 0) < 1:
+                    s["session_epoch"] = 1
 
-        updated = self.storage.mutate_seat(seat["agent_id"], _mut)
+            updated = self.storage.mutate_seat(seat["agent_id"], _mut)
+        soul = self.storage.load_soul_capsule(updated["agent_id"])
+        if norm_contract is not None:
+            soul["risk_contract"] = norm_contract
+            self.storage.save_soul_capsule(updated["agent_id"], soul)
+        active_contract = soul.get("risk_contract") if isinstance(soul.get("risk_contract"), dict) else None
         vis = _av.resolve_seat_visuals(updated)
         guide = _ob_ops.build_checkin_guidance(updated, norm_caps, norm_ob)
         self.storage.append_event(

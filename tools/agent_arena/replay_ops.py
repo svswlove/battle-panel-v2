@@ -544,10 +544,19 @@ def replay_stop(
 
     fill_cnt = len(execs)
     rt_cnt = int(summary["trade_count"]) if summary.get("trade_count") is not None else (fill_cnt // 2)
+    g_prof = sum(float(e.get("realized_pnl") or 0.0) for e in execs if isinstance(e, dict) and float(e.get("realized_pnl") or 0.0) > 0)
+    g_loss = sum(abs(float(e.get("realized_pnl") or 0.0)) for e in execs if isinstance(e, dict) and float(e.get("realized_pnl") or 0.0) < 0)
+    pf_val = round(min(3.0, g_prof / g_loss), 2) if g_loss > 1e-9 else (3.0 if g_prof > 0 else None)
+    buy_decs = [d for d in decs if isinstance(d, dict) and str(d.get("action") or "").upper() == "BUY"]
+    c_1r = round(sum(1 for d in buy_decs if float(d.get("stop_loss_1r") or 0) > 0 and not d.get("discipline_flags")) / len(buy_decs) * 100.0, 1) if buy_decs else None
+    is_sq = str(camp.get("cohort_id") or "").lower().startswith("coh_") or int(camp.get("peer_count") or 0) >= 2
     final_summary = {
         "final_equity": summary.get("equity") if summary.get("equity") is not None else camp.get("equity"),
         "return_pct": summary.get("total_return_pct") if summary.get("total_return_pct") is not None else camp.get("return_pct"),
         "max_drawdown_pct": summary.get("max_drawdown_pct"), "win_rate": summary.get("win_rate"),
+        "profit_factor": pf_val, "gross_profit": round(g_prof, 2), "gross_loss": round(g_loss, 2),
+        "discipline_1r_rate_pct": c_1r, "xp_awarded": 60 if is_sq else 50,
+        "traded_codes": sorted({str(e.get("ts_code") or "").upper() for e in execs if isinstance(e, dict) and e.get("ts_code")}),
         "trade_count": rt_cnt, "roundtrip_count": rt_cnt, "fill_count": fill_cnt,
         "pass_count": sum(1 for d in decs if isinstance(d, dict) and str(d.get("action") or "").upper() == "PASS"),
         "violation_count": sum(1 for d in decs if isinstance(d, dict) and d.get("discipline_flags")),
