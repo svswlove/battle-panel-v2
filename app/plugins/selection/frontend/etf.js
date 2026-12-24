@@ -1,11 +1,10 @@
-// 选股卡 ETF 模式：分类筛选、统一筛选坞（信号/成交额预设/搜索）、排序与行渲染
+// 选股卡 ETF 模式：分类筛选、精简筛选坞（信号/成交额预设）、排序与行渲染（已去掉冗余内嵌搜索框）
 import { ETF_ALL, COLS_ETF, LS_MODE } from './css.js';
 import { esc, errText, sortRows, numCell, liveMetaOf } from './cells.js';
 import { liveBadgeHtml, syncLiveMeta } from './live.js';
 
 const ETF_MIN_PRESETS = [{ val: 0, label: '不限' }, { val: 0.5, label: '≥0.5亿' }, { val: 2, label: '≥2亿' }, { val: 5, label: '≥5亿' }];
 const hasB1Signal = (r) => (r.badges || []).some((b) => String(b.label || '').includes('B1') || String(b.desc || '').includes('砖首'));
-const matchEtfQuery = (r, q) => [r.code, r.code6, r.name, r.cat, r.sub].some((v) => v && String(v).toLowerCase().includes(q));
 
 export function createEtfController({
   S, api, setStatus, paintTop, paintHead, paintSortBar, syncFilterToggle, paintRows, isTradingNow, renderAll, load,
@@ -26,11 +25,10 @@ export function createEtfController({
   const computeEtfView = () => {
     let out = etfRowsAll();
     if (S.etfCat && S.etfCat !== ETF_ALL) out = out.filter((r) => String(r.cat || '') === S.etfCat);
-    const min = Number(S.etfMin), q = String(S.etfQuery || '').trim().toLowerCase();
+    const min = Number(S.etfMin);
     if (isFinite(min) && min > 0) out = out.filter((r) => r.amount_yi != null && Number(r.amount_yi) >= min);
     if (S.etfSigOnly === 'b1') out = out.filter(hasB1Signal);
     else if (S.etfSigOnly === 'all') out = out.filter((r) => (r.badges || []).length > 0);
-    if (q) out = out.filter((r) => matchEtfQuery(r, q));
     S.view = sortRows(out, S);
   };
   const paintEtfTabs = () => {
@@ -43,9 +41,9 @@ export function createEtfController({
     const fbar = S.el.fbar;
     if (!fbar) return;
     const all = etfRowsAll(), sigN = all.filter((r) => (r.badges || []).length > 0).length, b1N = all.filter(hasB1Signal).length;
-    const sig = S.etfSigOnly || '', minNum = isFinite(Number(S.etfMin)) ? Number(S.etfMin) : 0, query = String(S.etfQuery || '');
-    const searchInp = fbar.querySelector('[data-etf-search]'), minInp = fbar.querySelector('[data-etfmin]');
-    if (!searchInp || !minInp) {
+    const sig = S.etfSigOnly || '', minNum = isFinite(Number(S.etfMin)) ? Number(S.etfMin) : 0;
+    const minInp = fbar.querySelector('[data-etfmin]');
+    if (!minInp) {
       fbar.innerHTML = `<div class="sel-fgrp"><div class="sel-seg" role="group" aria-label="ETF 信号筛选"><span class="sel-seg-lbl">信号</span>`
         + `<button type="button" class="sel-seg-btn${sig === '' ? ' on' : ''}" data-etfsig="">全部ETF</button>`
         + `<button type="button" class="sel-seg-btn${sig === 'all' ? ' on' : ''}" data-etfsig="all" title="只看当日命中买点信号的 ETF（B1/B2/B3/单针/砖形图）">含买点 <b data-etf-sign>${sigN}</b></button>`
@@ -53,26 +51,22 @@ export function createEtfController({
         + `<span class="sel-fsep" aria-hidden="true"></span><div class="sel-fgrp"><span class="sel-sub">成交额</span><div class="sel-presets">`
         + ETF_MIN_PRESETS.map((p) => `<button type="button" class="sel-preset${Math.abs(minNum - p.val) < 1e-9 ? ' on' : ''}" data-etfmin-preset="${p.val}">${p.label}</button>`).join('')
         + `</div><input class="sel-inp" type="number" step="0.5" min="0" data-etfmin value="${esc(String(minNum))}" aria-label="ETF 成交额下限" title="只显示当日成交额 ≥ 该值的 ETF（亿）"><span class="sel-sub">亿</span></div>`
-        + `<div class="sel-fgrp-end"><div class="sel-search-wrap"><input class="sel-search-inp" type="text" data-etf-search placeholder="搜代码/名称/分类" value="${esc(query)}" aria-label="搜索 ETF">`
-        + `<button type="button" class="sel-search-clr" data-act="etf-search-clear" title="清空搜索"${query ? '' : ' hidden'}>×</button></div></div>`;
+        + '<div class="sel-fgrp-end"><button type="button" class="sel-mini" data-clear-etf="all" title="重置 ETF 筛选条件">重置筛选</button></div>';
       return;
     }
     const activeEl = typeof document !== 'undefined' ? document.activeElement : null;
     fbar.querySelectorAll('[data-etfsig]').forEach((b) => b.classList.toggle('on', (b.getAttribute('data-etfsig') || '') === sig));
-    const sigEl = fbar.querySelector('[data-etf-sign]'), b1El = fbar.querySelector('[data-etf-b1n]'), clrBtn = fbar.querySelector('[data-act="etf-search-clear"]');
+    const sigEl = fbar.querySelector('[data-etf-sign]'), b1El = fbar.querySelector('[data-etf-b1n]');
     if (sigEl && sigEl.textContent !== String(sigN)) sigEl.textContent = String(sigN);
     if (b1El && b1El.textContent !== String(b1N)) b1El.textContent = String(b1N);
     fbar.querySelectorAll('[data-etfmin-preset]').forEach((b) => { const pv = parseFloat(b.getAttribute('data-etfmin-preset')); b.classList.toggle('on', isFinite(pv) && Math.abs(minNum - pv) < 1e-9); });
     if (activeEl !== minInp && minInp.value !== String(minNum)) minInp.value = String(minNum);
-    if (activeEl !== searchInp && searchInp.value !== query) searchInp.value = query;
-    if (clrBtn) clrBtn.hidden = !query;
   };
   const etfActiveConds = () => {
-    const out = [], q = String(S.etfQuery || '').trim();
+    const out = [];
     if (S.etfCat && S.etfCat !== ETF_ALL) out.push(['cat', `分类: ${S.etfCat}`, `分类 ${S.etfCat}`]);
     if (S.etfSigOnly === 'all' || S.etfSigOnly === 'b1') { const t = S.etfSigOnly === 'all' ? '含买点' : '仅B1低位'; out.push(['sig', `信号: ${t}`, t]); }
     if (isFinite(Number(S.etfMin)) && Number(S.etfMin) > 0) out.push(['min', `成交额 ≥${Number(S.etfMin)}亿`, `成交额 ≥ ${S.etfMin} 亿`]);
-    if (q) out.push(['query', `搜: ${q}`, `关键词「${q}」`]);
     return out;
   };
   const paintEtfStat = () => {
@@ -141,20 +135,16 @@ export function createEtfController({
     const ec = target.closest('[data-etfcat]'); if (ec) { const k = ec.getAttribute('data-etfcat'); if (k && k !== S.etfCat) { S.etfCat = k; return go(); } return true; }
     const sg = target.closest('[data-etfsig]'); if (sg) { const k = sg.getAttribute('data-etfsig') || ''; if (S.etfSigOnly !== k) { S.etfSigOnly = k; return go(); } return true; }
     const mp = target.closest('[data-etfmin-preset]'); if (mp) { const v = parseFloat(mp.getAttribute('data-etfmin-preset')); S.etfMin = (isFinite(v) && v >= 0) ? v : 0; return go(); }
-    if (target.closest('[data-act="etf-search-clear"]')) { S.etfQuery = ''; const inp = S.el.fbar && S.el.fbar.querySelector('[data-etf-search]'); if (inp) { inp.value = ''; inp.focus(); } return go(); }
     const cf = target.closest('[data-clear-etf]');
     if (!cf) return false;
     const w = cf.getAttribute('data-clear-etf');
     if (w === 'all' || w === 'cat') S.etfCat = ETF_ALL;
     if (w === 'all' || w === 'min') S.etfMin = 0;
     if (w === 'all' || w === 'sig') S.etfSigOnly = '';
-    if (w === 'all' || w === 'query') S.etfQuery = '';
     return go();
   };
   const handleEtfInput = (target) => {
-    if (!target || !target.getAttribute) return false;
-    if (target.getAttribute('data-etf-search') != null) { S.etfQuery = String(target.value || ''); S.el.vp.scrollTop = 0; repaintEtf(); return true; }
-    if (target.getAttribute('data-etfmin') == null) return false;
+    if (!target || !target.getAttribute || target.getAttribute('data-etfmin') == null) return false;
     const raw = String(target.value || '').trim(), v = parseFloat(raw);
     if (raw !== '' && (!isFinite(v) || v < 0)) return true;
     S.etfMin = raw === '' ? 0 : v; S.el.vp.scrollTop = 0; repaintEtf(); return true;

@@ -2,6 +2,7 @@
 import { esc, num as _toNum, fmtNum, pct as _fmtPct, errText, normalizeStockCode } from '/web/shared/format.js';
 import { LS_LIVE, LS_MODE, LS_VIEW, LIVE_GROUPS } from './css.js';
 import { pcScoreOf, v6TrapInfo } from './perfect_chart.js';
+import { trackingOfRow } from './history.js';
 
 export { esc, errText, normalizeStockCode };
 
@@ -64,7 +65,7 @@ export function lastSparkVal(r, key) {
 }
 export function priceOf(r, S) {
   const lq = S && S.livePct && S.livePct[r.code];
-  for (const v of [lq && lq.last, r && r.price, r && r.close]) if (isNum(v)) return Number(v);
+  for (const v of [lq && lq.last, r && r.curr_price, r && r.price, r && r.close]) if (isNum(v)) return Number(v);
   return lastSparkVal(r, 'close');
 }
 export const turnoverOf = (r) => { for (const v of (r ? [r.turnover, r.turnover_rate, r.turn] : [])) if (isNum(v)) return Number(v); return null; };
@@ -90,6 +91,8 @@ export function sortVal(r, key, S) {
   if (key === 'hint_tier') { const h = (S && S.hints && S.hints.state === 'ok') ? S.hints.map[code6Of(r)] : null; return h ? Number(h[0]) * 1000 + (r._ds != null ? Number(r._ds) : 0) : null; }
   if (key === 'dscore') return effectiveDscore(r, S);
   if (key === 'pc_match') return pcScoreOf(r, S);
+  if (key === 'since_pct') return trackingOfRow(r, S).sincePct;
+  if (key === 'entry_price') return trackingOfRow(r, S).entryPrice;
   const lq = S && S.livePct && S.livePct[r.code];
   if (key === 'pct' && lq && lq.pct != null) return lq.pct;
   if (key === 'pct_5m') return (lq && lq.pct_5m != null) ? lq.pct_5m : r.pct_5m;

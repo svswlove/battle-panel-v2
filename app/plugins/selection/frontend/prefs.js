@@ -1,48 +1,16 @@
-// 选股卡偏好状态、过滤与视图排序计算
+// 选股卡偏好状态、主线/个股独立等级滑块包含过滤与视图排序计算（已移除自选板块与内嵌搜索过滤）
 import { POOLS, LIVE_GROUPS } from './css.js';
 import { isNum, boardOf, isST, sortRows, scoreInfo } from './cells.js';
 import { pcHitForRow, PC_TABS } from './perfect_chart.js';
+import { normMlMinGrade, normStkMinGrade, gradePillSummary, passMlGrade, passStkGrade } from './grade_slider.js';
 
 export const MA_DEFAULTS = { kdjOn: false, maOn: false, jMax: 13, shortOverLong: 0.995, closeOverLong: 0.995 };
 export const ZG_CLEAN_GROUPS = new Set(['B1', 'B2', 'B3', '单针', '砖形图']);
 export const TOP30_META_GROUPS = new Set(['精选Top30', '池内买点', '共振']);
 export const TOP30_DEFAULT_STRATS = ['B1', 'B2', 'B3', '砖形图', '单针'];
-export const ML_FILTER_OPTS = [
-  { key: 'off', label: '全部', tip: '不过滤主线或个股角色' }, { key: 'sa', label: 'S/A主线', tip: '只看所属最强活跃主线为 S 或 A 级的标的' },
-  { key: 'noc', label: '剔C走坏', tip: '剔除归属走坏出池（C级）主线的标的' }, { key: 'lc', label: '龙/军', tip: '只看具有「龙」或「军」角色的个股' },
-];
 const PREF_KEYS = ['pools', 'ma', 'pin', 'boards', 'boardOn', 'sigs', 'inds', 'cons', 'hot', 'maBy', 'ntype', 'liveGroups', 'mcap', 'mainline', 'zgClean', 'top30Strats', 'byGroup'];
 export const maDefaultJ = (g) => (g === '周B1' ? 0 : 13);
 const maUpgrade = (v, oldDefault) => (Math.abs(Number(v) - oldDefault) < 1e-9 ? 0.995 : Number(v));
-
-export const ML_GRADE_OPTS = ['S', 'A', 'B'];
-export const GRADE_OPTS = ['S', 'A', 'B'];
-export function normGrades(raw) {
-  if (Array.isArray(raw)) return Array.from(new Set(raw.filter((x) => GRADE_OPTS.includes(x))));
-  if (typeof raw === 'string' && GRADE_OPTS.includes(raw)) return [raw];
-  return [];
-}
-export function normMlState(rawMlGrades, rawMlRole, rawMlNoC, legacyMainline) {
-  if (Array.isArray(rawMlGrades) || typeof rawMlRole === 'boolean' || typeof rawMlNoC === 'boolean') {
-    return {
-      mlGrades: Array.isArray(rawMlGrades) ? Array.from(new Set(rawMlGrades.filter((x) => ML_GRADE_OPTS.includes(x)))) : [],
-      mlRole: !!rawMlRole,
-      mlNoC: !!rawMlNoC,
-    };
-  }
-  if (legacyMainline === 'sa') return { mlGrades: ['S', 'A'], mlRole: false, mlNoC: false };
-  if (legacyMainline === 'noc') return { mlGrades: [], mlRole: false, mlNoC: true };
-  if (legacyMainline === 'lc') return { mlGrades: [], mlRole: true, mlNoC: false };
-  return { mlGrades: [], mlRole: false, mlNoC: false };
-}
-export function mlSummary(gf) {
-  const parts = [];
-  if (Array.isArray(gf.mlGrades) && gf.mlGrades.length) parts.push(gf.mlGrades.join('/'));
-  if (gf.mlRole) parts.push('龙/军');
-  if (gf.mlNoC) parts.push('剔C');
-  return parts.length ? parts.join('·') : '不限';
-}
-export const isMlActive = (gf) => (Array.isArray(gf.mlGrades) && gf.mlGrades.length > 0) || !!gf.mlRole || !!gf.mlNoC;
 
 export function normMcap(raw) {
   if (!raw || typeof raw !== 'object') return { min: '', max: '' };
@@ -77,13 +45,14 @@ export function createPrefsAndFilter(S) {
     if (!raw || typeof raw !== 'object') return o;
     if (Array.isArray(raw.pools)) o.pools = raw.pools.filter((k) => POOLS.some((p) => p.key === k));
     if (raw.mcap && typeof raw.mcap === 'object') o.mcap = normMcap(raw.mcap);
-    if (['off', 'sa', 'noc', 'lc'].includes(raw.mainline)) o.mainline = raw.mainline;
-    if (Array.isArray(raw.mlGrades)) o.mlGrades = Array.from(new Set(raw.mlGrades.filter((x) => ML_GRADE_OPTS.includes(x))));
+    if (raw.mlMinGrade !== undefined || Array.isArray(raw.mlGrades) || typeof raw.mlNoC === 'boolean' || raw.mainline !== undefined) {
+      o.mlMinGrade = normMlMinGrade(raw.mlMinGrade, raw.mlGrades, raw.mlNoC, raw.mainline);
+    }
     if (typeof raw.mlRole === 'boolean') o.mlRole = raw.mlRole;
-    if (typeof raw.mlNoC === 'boolean') o.mlNoC = raw.mlNoC;
-    if (Array.isArray(raw.grades)) o.grades = normGrades(raw.grades);
-    else if (typeof raw.gradeFilter === 'string') o.grades = normGrades(raw.gradeFilter);
-    if (typeof raw.boardOn === 'boolean') o.boardOn = raw.boardOn;
+    else if (raw.mainline === 'lc') o.mlRole = true;
+    if (raw.stkMinGrade !== undefined || Array.isArray(raw.grades) || typeof raw.gradeFilter === 'string') {
+      o.stkMinGrade = normStkMinGrade(raw.stkMinGrade, raw.grades, raw.gradeFilter);
+    }
     if (raw.ntype && typeof raw.ntype === 'object') o.ntype = { on: !!raw.ntype.on };
     if (typeof raw.zgClean === 'boolean') o.zgClean = raw.zgClean;
     if (typeof raw.pcOnly === 'boolean') o.pcOnly = raw.pcOnly;
@@ -91,18 +60,15 @@ export function createPrefsAndFilter(S) {
   };
   const gfOf = (g) => {
     const ov = (g && P.byGroup && P.byGroup[g]) || {};
-    const ml = normMlState(ov.mlGrades, ov.mlRole, ov.mlNoC, ov.mainline !== undefined ? ov.mainline : P.mainline);
-    const grades = Array.isArray(ov.grades) ? normGrades(ov.grades) : normGrades(ov.gradeFilter);
+    const mlMinGrade = normMlMinGrade(ov.mlMinGrade, ov.mlGrades, ov.mlNoC, ov.mainline !== undefined ? ov.mainline : P.mainline);
+    const mlRole = typeof ov.mlRole === 'boolean' ? ov.mlRole : (P.mainline === 'lc');
+    const stkMinGrade = normStkMinGrade(ov.stkMinGrade, ov.grades, ov.gradeFilter);
     return {
       pools: Array.isArray(ov.pools) ? ov.pools : P.pools,
       mcap: (ov.mcap && typeof ov.mcap === 'object') ? normMcap(ov.mcap) : (P.mcap ? normMcap(P.mcap) : normMcap(S.mcap)),
-      mainline: ov.mainline || P.mainline || 'off',
-      mlGrades: ml.mlGrades,
-      mlRole: ml.mlRole,
-      mlNoC: ml.mlNoC,
-      grades,
-      gradeFilter: grades.length === 1 ? grades[0] : '',
-      boardOn: typeof ov.boardOn === 'boolean' ? ov.boardOn : !!P.boardOn,
+      mlMinGrade,
+      mlRole,
+      stkMinGrade,
       ntype: (ov.ntype && typeof ov.ntype === 'object') ? { on: !!ov.ntype.on } : (P.ntype || { on: false }),
       zgClean: typeof ov.zgClean === 'boolean' ? ov.zgClean : (P.zgClean !== false),
       pcOnly: typeof ov.pcOnly === 'boolean' ? ov.pcOnly : false,
@@ -114,20 +80,27 @@ export function createPrefsAndFilter(S) {
     const cur = { ...(P.byGroup[g] || {}) };
     if (Array.isArray(patch.pools)) cur.pools = patch.pools.slice();
     if (patch.mcap && typeof patch.mcap === 'object') cur.mcap = normMcap(patch.mcap);
-    if (patch.mainline !== undefined) cur.mainline = patch.mainline;
-    if (Array.isArray(patch.mlGrades)) { cur.mlGrades = Array.from(new Set(patch.mlGrades.filter((x) => ML_GRADE_OPTS.includes(x)))); delete cur.mainline; }
-    if (patch.mlRole !== undefined) { cur.mlRole = !!patch.mlRole; delete cur.mainline; }
-    if (patch.mlNoC !== undefined) { cur.mlNoC = !!patch.mlNoC; delete cur.mainline; }
-    if (Array.isArray(patch.grades)) { cur.grades = normGrades(patch.grades); delete cur.gradeFilter; }
-    else if (patch.gradeFilter !== undefined) { cur.grades = normGrades(patch.gradeFilter); delete cur.gradeFilter; }
-    if (patch.boardOn !== undefined) cur.boardOn = !!patch.boardOn;
+    if (patch.mlMinGrade !== undefined) {
+      cur.mlMinGrade = normMlMinGrade(patch.mlMinGrade);
+      delete cur.mlGrades; delete cur.mlNoC; delete cur.mainline;
+      if (P.mainline && P.mainline !== 'off' && P.mainline !== 'lc') P.mainline = 'off';
+    }
+    if (patch.mlRole !== undefined) {
+      cur.mlRole = !!patch.mlRole;
+      delete cur.mainline;
+      if (P.mainline === 'lc') P.mainline = 'off';
+    }
+    if (patch.stkMinGrade !== undefined) {
+      cur.stkMinGrade = normStkMinGrade(patch.stkMinGrade);
+      delete cur.grades; delete cur.gradeFilter;
+    }
     if (patch.ntype && typeof patch.ntype === 'object') cur.ntype = { on: !!patch.ntype.on };
     if (patch.zgClean !== undefined) cur.zgClean = !!patch.zgClean;
     if (patch.pcOnly !== undefined) cur.pcOnly = !!patch.pcOnly;
     P.byGroup[g] = cur;
     if (g === S.group) {
       if (patch.mcap && typeof patch.mcap === 'object') S.mcap = normMcap(patch.mcap);
-      if (patch.grades !== undefined || patch.gradeFilter !== undefined) S.gradeFilter = (cur.grades && cur.grades.length === 1) ? cur.grades[0] : '';
+      if (patch.stkMinGrade !== undefined) S.gradeFilter = cur.stkMinGrade || '';
       if (patch.zgClean !== undefined) S.zgClean = !!patch.zgClean;
       if (patch.pcOnly !== undefined) S.pcOnly = !!patch.pcOnly;
     }
@@ -135,13 +108,14 @@ export function createPrefsAndFilter(S) {
   const syncActiveGroup = () => {
     const gf = gfOf(S.group);
     S.mcap = normMcap(gf.mcap);
-    S.gradeFilter = gf.grades.length === 1 ? gf.grades[0] : '';
+    S.gradeFilter = gf.stkMinGrade || '';
     S.pcOnly = !!gf.pcOnly;
     S.zgClean = S.mode === 'pc' ? true : (gf.zgClean !== false);
   };
 
   const applyPrefs = (s) => {
     P.hot = { on: false };
+    P.boardOn = false;
     if (!s || typeof s !== 'object') return;
     if (Array.isArray(s.pools)) P.pools = s.pools.filter((k) => POOLS.some((p) => p.key === k));
     if (s.maBy && typeof s.maBy === 'object') P.maBy = Object.fromEntries(Object.entries(s.maBy).filter(([, m]) => m && typeof m === 'object').map(([k, m]) => [k, maNorm(m, true, k)]));
@@ -156,7 +130,6 @@ export function createPrefsAndFilter(S) {
     if (s.pin && typeof s.pin === 'object') P.pin = { on: !!s.pin.on, longMin: isNum(s.pin.longMin) ? Number(s.pin.longMin) : 80, shortMax: isNum(s.pin.shortMax) ? Number(s.pin.shortMax) : 30 };
     if (s.mcap && typeof s.mcap === 'object') P.mcap = normMcap(s.mcap);
     if (Array.isArray(s.boards)) P.boards = s.boards.filter((x) => x && (x.code || x.name)).map((x) => ({ code: String(x.code || ''), name: String(x.name || x.code || ''), on: x.on !== false }));
-    if (s.boardOn !== undefined) P.boardOn = !!s.boardOn;
     if (['off', 'sa', 'noc', 'lc'].includes(s.mainline)) P.mainline = s.mainline;
     if (typeof s.zgClean === 'boolean') P.zgClean = s.zgClean;
     P.top30Strats = Array.isArray(s.top30Strats)
@@ -185,10 +158,9 @@ export function createPrefsAndFilter(S) {
   const sameSet = (a, b) => a.length === b.length && a.every((x) => b.includes(x));
 
   const top30StrategyOptions = () => {
-    const gs = (S.data && S.data.groups) || [], orig = ((S.data && S.data.groups) || []).find((x) => x.key === '精选Top30'), inMap = Object.create(null);
+    const gs = (S.data && S.data.groups) || [], orig = gs.find((x) => x.key === '精选Top30'), inMap = Object.create(null);
     ((orig && orig.rows) || []).forEach((r) => {
-      const arr = Array.isArray(r.zg_strats) && r.zg_strats.length ? r.zg_strats : [];
-      arr.forEach((k) => { inMap[k] = (inMap[k] || 0) + 1; });
+      (Array.isArray(r.zg_strats) ? r.zg_strats : []).forEach((k) => { inMap[k] = (inMap[k] || 0) + 1; });
     });
     return gs.filter((g) => g && g.key && !TOP30_META_GROUPS.has(g.key)).map((g) => {
       const rawCnt = g.count != null ? g.count : (g.rows || []).length;
@@ -269,9 +241,7 @@ export function createPrefsAndFilter(S) {
           const zg = r.zg || {}, t1 = Array.isArray(zg.t1) && zg.t1.includes(g.key), t2 = Array.isArray(zg.t2) && zg.t2.includes(g.key);
           if (t1 && r.rs_u40_ok !== false && r.zg_clean !== false && wasCapped) isT1 = true;
           else if (t2 || (t1 && r.rs_u40_ok === false)) isT2 = true;
-        } else {
-          if (r.rs_u40_ok !== false) isT1 = true; else isT2 = true;
-        }
+        } else if (r.rs_u40_ok !== false) isT1 = true; else isT2 = true;
         if (!isT1 && !isT2) return;
         let c = candMap.get(r.code);
         if (!c) { c = { row: r, t1: [], t2: [] }; candMap.set(r.code, c); }
@@ -287,8 +257,7 @@ export function createPrefsAndFilter(S) {
       if (tier === 1) newT1.push(item); else newT2.push(item);
     });
     const cmpItem = (a, b) => (b.rk - a.rk) || (a.origIdx - b.origIdx) || String(a.row.code || '').localeCompare(String(b.row.code || ''));
-    const allT1 = newT1.length ? [...origT1, ...newT1].sort(cmpItem) : origT1;
-    const pickedT1 = allT1.slice(0, cap);
+    const pickedT1 = (newT1.length ? [...origT1, ...newT1].sort(cmpItem) : origT1).slice(0, cap);
     let pickedT2 = [];
     if (pickedT1.length < 15) {
       const allT2 = [...origT2, ...newT2].sort(cmpItem);
@@ -302,7 +271,15 @@ export function createPrefsAndFilter(S) {
     return { rows, tier1: pickedT1.length, tier2: pickedT2.length, custom: true, selected, defaults, cap };
   };
 
-  const passFilter = (r) => {
+  const mcapOk = (r) => {
+    const lo = S.mcap.min === '' ? null : Number(S.mcap.min), hi = S.mcap.max === '' ? null : Number(S.mcap.max);
+    if (lo === null && hi === null) return true;
+    const v = r.mcap_yi;
+    if (v == null || isNaN(v)) return false;
+    return (lo === null || Number(v) >= lo) && (hi === null || Number(v) <= hi);
+  };
+
+  const passFilterCore = (r, skipKind) => {
     const g = S.group || '', gf = gfOf(g), pools = new Set(gf.pools), bd = boardOf(r.code6);
     if (!bd || !pools.has(bd) || (!pools.has('st') && isST(r.name))) return false;
     if (ZG_CLEAN_GROUPS.has(g) && gf.zgClean !== false && r.zg_clean === false) return false;
@@ -321,39 +298,28 @@ export function createPrefsAndFilter(S) {
       }
     }
     if (gf.ntype && gf.ntype.on && r.defense && r.defense.ntype_broken) return false;
-    if (gf.mlGrades.length && !gf.mlGrades.includes(r.mainline && (r.mainline.g || r.mainline.grade))) return false;
-    if (gf.mlNoC && r.mainline && (r.mainline.c || (r.mainline.g || r.mainline.grade) === 'C')) return false;
+    if (skipKind !== 'mlgrade' && !passMlGrade(r, gf.mlMinGrade)) return false;
     if (gf.mlRole && !['leader', 'core'].includes(r.role && (r.role.k || r.role.key))) return false;
-    if (gf.grades.length && !gf.grades.includes(scoreInfo(r, S).grade)) return false;
+    if (skipKind !== 'stkgrade' && !passStkGrade(scoreInfo(r, S).grade, gf.stkMinGrade)) return false;
     if (g === '单针' && P.pin.on) {
       const p = r.pin;
       if (!p || p.long == null || p.short == null || !(Number(p.long) >= P.pin.longMin) || !(Number(p.short) <= P.pin.shortMax)) return false;
     }
-    const selBoards = (P.boards || []).filter((x) => x && x.on !== false && (x.code || x.name));
-    const boardOn = gf.boardOn && selBoards.length > 0;
-    if (boardOn) {
-      const bm = ((S.data || {}).board_map || {})[r.code6] || {};
-      const codes = new Set([...(bm.ind_codes || []), ...(bm.ind3_codes || []), ...(bm.con_codes || [])]);
-      const names = new Set([...(bm.ind || []), ...(bm.ind3 || []), ...(bm.con || [])]);
-      if (!selBoards.some((x) => (x.code ? codes.has(x.code) : names.has(x.name)))) return false;
-    }
     return true;
   };
+  const passFilter = (r) => passFilterCore(r, '');
 
-  const mcapOk = (r) => {
-    const lo = S.mcap.min === '' ? null : Number(S.mcap.min), hi = S.mcap.max === '' ? null : Number(S.mcap.max);
-    if (lo === null && hi === null) return true;
-    const v = r.mcap_yi;
-    if (v == null || isNaN(v)) return false;
-    return (lo === null || Number(v) >= lo) && (hi === null || Number(v) <= hi);
+  const rawRowsOfCurrentGroup = () => {
+    if (S.mode === 'pc') return S.pcMappedRows || [];
+    const g = groupOf(S.group) || { key: S.group, rows: [] }, watchOn = S.group === '龙头回调' && S.showLpWatch;
+    const rows = watchOn ? (((S.data || {}).leader_pullback_watch || {}).rows || []) : (S.group === '精选Top30' ? resolveTop30Meta().rows : (g.rows || []));
+    return rows.filter((r) => watchOn || sigOn(g.key, r.sig));
   };
 
-  const queryOk = (r) => {
-    const q = String(S.query || '').trim().toLowerCase();
-    if (!q) return true;
-    const bm = ((S.data || {}).board_map || {})[r.code6] || {};
-    return [r.code, r.code6, r.name, typeof r.sector === 'string' ? r.sector : (r.sector && r.sector.name),
-      r.concept && r.concept.n, ...(bm.ind || []), ...(bm.ind3 || []), ...(bm.con || [])].some((x) => x && String(x).toLowerCase().includes(q));
+  const countGradeSliderHit = (kind, minVal) => {
+    const base = rawRowsOfCurrentGroup().filter((r) => passFilterCore(r, kind) && mcapOk(r));
+    const hit = base.filter((r) => (kind === 'mlgrade' ? passMlGrade(r, minVal) : passStkGrade(scoreInfo(r, S).grade, minVal))).length;
+    return { hit, total: base.length };
   };
 
   const activeFilterItems = () => {
@@ -368,10 +334,9 @@ export function createPrefsAndFilter(S) {
     if (isPc && S.pcExcludeDirty === false) add('pcdirty', '含脏图');
     if ((gf.pools || []).length !== POOLS.length) add('pool', `股票池: ${gf.pools.length ? gf.pools.map((k) => (POOLS.find((p) => p.key === k) || {}).short || k).join('') : '无'}`);
     if (S.mcap.min !== '' || S.mcap.max !== '') add('mcap', `市值: ${mcapLabel(S.mcap)}`);
-    if (isMlActive(gf)) add('mainline', `主线: ${mlSummary(gf)}`);
-    if (gf.grades.length) add('grade', `等级: ${gf.grades.join('/')}`);
-    const onBoards = (P.boards || []).filter((x) => x.on !== false);
-    if (gf.boardOn && onBoards.length) add('board', `自选板块: ${onBoards.length}项`);
+    if (gf.mlMinGrade) add('mlgrade', `主线等级: ${gradePillSummary(gf.mlMinGrade)}`);
+    if (gf.stkMinGrade) add('stkgrade', `个股等级: ${gradePillSummary(gf.stkMinGrade)}`);
+    if (gf.mlRole) add('mlrole', '角色: 龙/军');
     if (!isPc && ZG_CLEAN_GROUPS.has(g) && gf.zgClean !== false) add('zgclean', '精纯公式');
     if (!isPc && gf.pcOnly) add('pconly', '✦ 完美图');
     if (!isPc) {
@@ -382,20 +347,15 @@ export function createPrefsAndFilter(S) {
       if (mAct.maOn) add('ma', `均线 ${mAct.shortOverLong === mAct.closeOverLong ? `≥${mAct.shortOverLong}` : `${mAct.shortOverLong}/${mAct.closeOverLong}`}`);
       if (g === '单针' && P.pin.on) add('pin', `长短期 ≥${P.pin.longMin}/≤${P.pin.shortMax}`);
     }
-    if (String(S.query || '').trim()) add('search', `搜索: ${String(S.query).trim()}`);
     return out;
   };
 
   const computeView = () => {
-    if (S.mode === 'pc') {
-      const rawRows = S.pcMappedRows || [];
-      S.view = sortRows(rawRows.filter((r) => passFilter(r) && mcapOk(r) && queryOk(r)), S);
-      return;
-    }
-    const g = groupOf(S.group) || { key: S.group, rows: [] }, watchOn = S.group === '龙头回调' && S.showLpWatch;
-    const rawRows = watchOn ? (((S.data || {}).leader_pullback_watch || {}).rows || []) : (S.group === '精选Top30' ? resolveTop30Meta().rows : (g.rows || []));
-    S.view = sortRows(rawRows.filter((r) => (watchOn || sigOn(g.key, r.sig)) && passFilter(r) && mcapOk(r) && queryOk(r)), S);
+    S.view = sortRows(rawRowsOfCurrentGroup().filter((r) => passFilter(r) && mcapOk(r)), S);
   };
 
-  return { P, maOf, gfOf, setGf, syncActiveGroup, applyPrefs, pickPrefs, groupOf, top30StrategyOptions, top30DefaultStrats, top30SelectedStrats, isTop30Custom, resolveTop30Meta, activeFilterItems, computeView };
+  return {
+    P, maOf, gfOf, setGf, syncActiveGroup, applyPrefs, pickPrefs, groupOf, countGradeSliderHit,
+    top30StrategyOptions, top30DefaultStrats, top30SelectedStrats, isTop30Custom, resolveTop30Meta, activeFilterItems, computeView,
+  };
 }

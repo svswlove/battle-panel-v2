@@ -1,12 +1,13 @@
-// 选股卡 · 前端入口（子模块见 ./frontend/{css,cards_css,cards,cells,prefs,toolbar,panels,etf,live,slots,perfect_chart}.js）
+// 选股卡 · 前端入口（子模块见 ./frontend/{css,cards_css,cards,cells,prefs,grade_slider,history,toolbar,panels,etf,live,slots,perfect_chart}.js）
 import { ROW_H, BUFFER, TOAST_MS, ARM_MS, SAVE_DEBOUNCE_MS, LS_MCAP, LS_MODE, LS_VIEW, COLS_ETF, ensureStyle } from './frontend/css.js';
 import {
-  esc, isNum, errText, now, hhmmss, code6Of, liveMetaOf, dispatchToast,
+  esc, isNum, errText, now, hhmmss, code6Of, liveMetaOf, dispatchToast, mountAnchoredMenu,
   readLiveScope, readMode, readViewMode, dsTip, dsCell, readScore, readHints, attachScoreRows, stratKeyOfGroup,
   hitBadges, roleBadge, zgTags, gapWarnBadge, sectorCell, hintCell, hintTip, numCell, sparkSvg,
 } from './frontend/cells.js';
 import { paintCardGrid, syncKlinePools, stockCardHtml, etfCardHtml } from './frontend/cards.js';
 import { createPrefsAndFilter, normMcap } from './frontend/prefs.js';
+import { periodsOf, activePeriodDateOf, entryCellHtml, sinceCellHtml, createHistoryController } from './frontend/history.js';
 import { buildCardShell, createToolbarRenderer } from './frontend/toolbar.js';
 import { createPanelRenderer, createPanelActions } from './frontend/panels.js';
 import { createEtfController } from './frontend/etf.js';
@@ -23,10 +24,11 @@ export default {
       const t0 = now(), api = ctx.api, initMode = readMode();
       const S = {
         ctx, root, api, alive: true, loading: false, mode: initMode, viewMode: readViewMode(), slot: readActiveSlot(), liveScope: readLiveScope(),
-        liveMenu: null, liveOutside: null, etf: null, etfLoading: false, etfCat: '全部', etfMin: 0.5, etfSigOnly: '', etfQuery: '',
+        periodDate: '', periodMenu: null, liveMenu: null, liveOutside: null,
+        etf: null, etfLoading: false, etfCat: '全部', etfMin: 0.5, etfSigOnly: '',
         pcTab: 'B1', pcMinScore: 70, pcExcludeDirty: true, pcMeta: null, pcRows: null, pcMappedRows: [], pcLoading: false, pcRefreshing: false,
         pcTraffic: { panic: null, regime: null, breadth: null }, stockGroup: null,
-        saving: false, submitting: false, data: null, prefs: null, pool: null, opts: null, group: initMode === 'pc' ? 'pc:B1' : null, query: '', gradeFilter: '',
+        saving: false, submitting: false, data: null, prefs: null, pool: null, group: initMode === 'pc' ? 'pc:B1' : null,
         view: [], livePct: Object.create(null), liveAt: '', livePhase: '', liveFrozen: false, liveApplied: false, poolSet: new Set(), sort: { key: null, dir: 1 },
         score: { state: 'idle', map: {}, asof: null, stale: false, reason: '' }, hints: { state: 'idle', map: {}, asof: null, stale: false, reason: '' },
         pc: { state: 'idle', map: {}, protos: {}, res: {}, asof: '' }, pcOnly: false, stratScores: Object.create(null), zgClean: true, mcap: { min: '', max: '' },
@@ -42,13 +44,14 @@ export default {
       const {
         P, maOf, gfOf, setGf, syncActiveGroup, applyPrefs, pickPrefs, groupOf,
         top30StrategyOptions, top30DefaultStrats, top30SelectedStrats, isTop30Custom, resolveTop30Meta,
-        activeFilterItems, computeView,
+        countGradeSliderHit, activeFilterItems, computeView,
       } = createPrefsAndFilter(S);
-      const prefsPayload = () => ({ pools: P.pools, ma: P.ma, pin: P.pin, boards: P.boards, boardOn: !!P.boardOn, sigs: P.sigs || {}, inds: P.inds, cons: P.cons, hot: { on: false }, maBy: P.maBy || {}, ntype: P.ntype || { on: false }, mcap: P.mcap || null, mainline: P.mainline || 'off', zgClean: P.zgClean !== false, top30Strats: Array.isArray(P.top30Strats) ? P.top30Strats.slice() : null, byGroup: P.byGroup || {}, liveGroups: (S.liveScope || []).slice() });
+      const prefsPayload = () => ({ pools: P.pools, ma: P.ma, pin: P.pin, boards: P.boards, boardOn: false, sigs: P.sigs || {}, inds: P.inds, cons: P.cons, hot: { on: false }, maBy: P.maBy || {}, ntype: P.ntype || { on: false }, mcap: P.mcap || null, mainline: P.mainline || 'off', zgClean: P.zgClean !== false, top30Strats: Array.isArray(P.top30Strats) ? P.top30Strats.slice() : null, byGroup: P.byGroup || {}, liveGroups: (S.liveScope || []).slice() });
       let etfCtl = null, pcCtl = null;
       const top30Api = { top30StrategyOptions, top30DefaultStrats, top30SelectedStrats, isTop30Custom, resolveTop30Meta };
       const isEtf = () => S.mode === 'etf', isPc = () => S.mode === 'pc';
-      const tb = createToolbarRenderer({ S, P, maOf, gfOf, groupOf, ...top30Api, activeFilterItems, setStatus, setSrc, isEtf, isTradingNow }), pr = createPanelRenderer({ S, P, maOf, gfOf, groupOf, ...top30Api });
+      const tb = createToolbarRenderer({ S, P, maOf, gfOf, groupOf, ...top30Api, activeFilterItems, setStatus, setSrc, isEtf, isTradingNow });
+      const pr = createPanelRenderer({ S, P, maOf, gfOf, groupOf, countGradeSliderHit, ...top30Api });
 
       const rowHtmlStock = (r, top) => {
         const inPool = S.poolSet.has(r.code), vetoList = ((r.score || {}).veto_reason || []).filter((x) => /^(V1|V2)/.test(String(x))), trap = isPcTrap(r, S);
@@ -59,6 +62,7 @@ export default {
           + `<div class="c c-sec">${sectorCell(r.sector, r.mainline, r.concept, r.true_cluster)}</div>`
           + `<div class="c num" data-k="pct"${pctTip ? ` title="${esc(pctTip)}"` : ''}>${numCell(pctVal, 2, true)}${gapWarnBadge(r, pctVal)}</div>`
           + `<div class="c num" data-k="pct_5m"${p5Val != null ? ` title="近5分钟涨速${S.liveAt ? ` · ${esc(S.liveAt)}` : ''}"` : ''}>${numCell(p5Val, 2, true)}</div>`
+          + `${entryCellHtml(r, S)}${sinceCellHtml(r, S)}`
           + `<div class="c num" data-k="vr"${vrTip ? ` title="${esc(vrTip)}"` : ''}>${numCell(vrVal, 2, false)}</div><div class="c num">${numCell(r.j, 1, false)}</div>`
           + `<div class="c num c-ds" title="${esc(dsTip(S, code6Of(r)))}">${dsCell(r, S)}</div><div class="c num" title="${r.mcap_src === 'snapshot' ? '快照口径（非 PIT）' : ''}">${numCell(r.mcap_yi, 1, false)}</div>`
           + `<div class="c num">${numCell(r.flow_yi, 2, true)}</div><div class="c c-sp">${sparkSvg(r)}</div><div class="c c-df" title="${esc(hintTip(r, S))}">${hintCell(r, S)}</div>`
@@ -119,9 +123,9 @@ export default {
         if (isPc()) return pcCtl.repaintPc(keepPanel);
         syncActiveGroup(); ensureStratScore(S.group); tb.paintFilterBar(); tb.paintTabs();
         if (!keepPanel) { S.html.panels = null; pr.paintPanels(); }
+        else if (pr.syncActiveSliderPanel) pr.syncActiveSliderPanel();
         tb.paintRegimeBanner(); computeView(); tb.paintSortBar(); tb.paintStat(); S.html.range = null; paintRowsAndEmpty();
       };
-      const repaintSearchOnly = () => { tb.syncSearchClear(); computeView(); tb.paintSortBar(); tb.paintStat(); S.html.range = null; paintRowsAndEmpty(); };
       const loadPool = async () => {
         const p = await api.get('/api/selection_pool').catch((e) => ({ __error: errText(e) }));
         if (p && !p.__error) { S.pool = p; S.poolSet = new Set((p.items || []).map((x) => x.code)); }
@@ -132,12 +136,16 @@ export default {
         if (!S.alive || S.loading) return;
         S.loading = true;
         try {
-          const selReq = (S.slot && S.slot !== 'default') ? api.get('/api/selection?slot=' + encodeURIComponent(S.slot)) : api.get('/api/selection');
-          const [sel, prefs, pool, opts, sc, hm, pc, sl] = await Promise.all([
+          if (S.slot && S.slot !== 'default') S.periodDate = '';
+          const selReq = (S.slot && S.slot !== 'default')
+            ? api.get('/api/selection?slot=' + encodeURIComponent(S.slot))
+            : (S.periodDate
+              ? api.get('/api/selection?date=' + encodeURIComponent(S.periodDate))
+              : api.get('/api/selection'));
+          const [sel, prefs, pool, sc, hm, pc, sl] = await Promise.all([
             selReq.catch((e) => ({ __error: errText(e) })),
             api.get('/api/selection_prefs').catch((e) => ({ __error: errText(e) })),
             api.get('/api/selection_pool').catch((e) => ({ __error: errText(e) })),
-            api.get('/api/selection_board_options').catch((e) => ({ __error: errText(e) })),
             api.get('/api/p/score/map').catch((e) => ({ __error: errText(e), __status: e && e.status })),
             api.get('/api/p/score/hints_map').catch((e) => ({ __error: errText(e), __status: e && e.status })),
             api.get('/api/p/perfect_chart/map').catch(() => null),
@@ -147,12 +155,15 @@ export default {
           if (S.slotsCtl && sl) S.slotsCtl.applySlotsPayload(sl);
           S.score = readScore(sc); S.hints = readHints(hm); S.pc = readPerfectChart(pc);
           S.data = sel && !sel.__error ? sel : { __error: (sel || {}).__error || '空响应', groups: [] };
+          const actDate = activePeriodDateOf(S), pList = periodsOf(S);
+          if (S.periodDate && actDate && actDate !== S.periodDate) {
+            S.periodDate = (pList[0] && actDate === pList[0].date) ? '' : actDate;
+          }
           S.livePct = Object.create(null); S.html = Object.create(null);
           if (!isEtf()) syncLiveMeta(S, S.data);
           attachScoreRows(S.data, S.score);
           S.prefs = prefs && !prefs.__error ? prefs : null; applyPrefs(S.prefs);
           S.pool = pool && !pool.__error ? pool : { items: [], count: 0 }; S.poolSet = new Set((S.pool.items || []).map((x) => x.code));
-          S.opts = opts && !opts.__error ? opts : { favorites: [], catalog: [] };
           const gs = S.data.groups || [], f = (S.data || {}).filters || {};
           if (!S.stockGroup || !gs.some((g) => g.key === S.stockGroup)) S.stockGroup = (gs[0] || {}).key || 'B1';
           if (isPc()) S.group = `pc:${S.pcTab || 'B1'}`;
@@ -219,11 +230,13 @@ export default {
 
       etfCtl = createEtfController({ S, api, setStatus, paintTop: tb.paintTop, paintHead: tb.paintHead, paintSortBar: tb.paintSortBar, syncFilterToggle: tb.syncFilterToggle, paintRows, isTradingNow, renderAll, load });
       pcCtl = createPcController({ S, api, setStatus, showToast, dispatchToast, tb, pr, syncActiveGroup, ensureStratScore, computeView, paintRowsAndEmpty });
+      const histCtl = createHistoryController({ S, div, mountAnchoredMenu, load });
+      S.histCtl = histCtl; S.syncPeriodBtn = histCtl.syncPeriodBtn;
       const liveCtl = createLiveController({ S, api, div, showToast, setStatus, prefsPayload, load, paintStat: tb.paintStat, armAction, loadEtf: etfCtl.loadEtf, loadPc: pcCtl.loadPc });
       Object.assign(S, { openLiveMenu: liveCtl.openLiveMenu, closeLiveMenu: liveCtl.closeLiveMenu, liveRefresh: liveCtl.liveRefresh, liveQuotes: liveCtl.liveQuotes, kickLive: liveCtl.kickLive, syncLiveBtn: liveCtl.syncLiveBtn, onSimClockChange: liveCtl.onSimClockChange });
       const slotsCtl = createSlotsController({ S, api, div, showToast, setStatus, load, armAction, pr, tb });
       S.slotsCtl = slotsCtl; S.syncSlotBtn = slotsCtl.syncSlotBtn;
-      const pa = createPanelActions({ S, P, maOf, gfOf, setGf, pr, tb, ...top30Api, savePrefs, writeMa, armAction, showToast, repaint, repaintSearchOnly, setPanel });
+      const pa = createPanelActions({ S, P, maOf, gfOf, setGf, pr, ...top30Api, savePrefs, writeMa, showToast, repaint, setPanel });
 
       const switchMode = (rawMode) => {
         const next = (rawMode === 'etf' || rawMode === 'pc') ? rawMode : 'stock';
@@ -231,6 +244,7 @@ export default {
         if (S.mode === 'stock' && S.group && !String(S.group).startsWith('pc:')) S.stockGroup = S.group;
         S.mode = next; try { localStorage.setItem(LS_MODE, next); } catch (e) { /* ignore */ }
         if (typeof S.closeLiveMenu === 'function') S.closeLiveMenu();
+        if (S.histCtl) S.histCtl.closeMenu();
         if (S.slotsCtl) S.slotsCtl.closeMenu();
         S.html = Object.create(null); S.sort = { key: null, dir: 1 }; S.panel = ''; S.view = [];
         S.el.fbar.textContent = ''; S.el.panels.textContent = ''; S.el.panels.hidden = true;
@@ -294,7 +308,7 @@ export default {
           armAction(pb, pb.closest('.sel-pitem') ? '×' : (inPool ? '★' : '☆'), inPool ? '确认移出？' : '确认入池？', `sel-star${inPool ? ' on' : ''}`, () => poolToggle(code, pb));
           return;
         }
-        if (slotsCtl.handleSlotClick(t) || pa.handleFilterClick(t)) return;
+        if (histCtl.handlePeriodClick(t) || slotsCtl.handleSlotClick(t) || pa.handleFilterClick(t)) return;
         const act = t.closest('[data-act]');
         if (act) {
           const a = act.getAttribute('data-act');
@@ -325,8 +339,7 @@ export default {
         if (!t || !t.getAttribute) return;
         if (isEtf()) { if (etfCtl.handleEtfInput) etfCtl.handleEtfInput(t); return; }
         if (pcCtl.handlePcInput(t, false)) return;
-        if (t.hasAttribute('data-search')) { S.query = t.value; S.el.vp.scrollTop = 0; repaintSearchOnly(); return; }
-        if (t.hasAttribute('data-boardadd-inp')) pr.paintBoardSuggestions(t.value);
+        pa.handleFilterInput(t);
       });
       wrap.addEventListener('change', (ev) => {
         const t = ev.target;
@@ -340,6 +353,7 @@ export default {
       S.onKeydown = (ev) => {
         if (!S.alive || root.hidden || ev.key !== 'Escape') return;
         if (S.liveMenu) liveCtl.closeLiveMenu();
+        if (S.periodMenu) histCtl.closeMenu();
         if (S.slotsCtl) S.slotsCtl.closeMenu();
         if (S.sortOpen) { S.sortOpen = false; tb.paintSortBar(isEtf() ? COLS_ETF : undefined); }
         if (S.regimeOpen) { S.regimeOpen = false; tb.paintRegimeBanner(); }
@@ -357,6 +371,7 @@ export default {
       if (!S) return;
       S.alive = false;
       if (S.closeLiveMenu) S.closeLiveMenu();
+      if (S.histCtl) S.histCtl.destroy();
       if (S.slotsCtl) S.slotsCtl.destroy();
       if (S.pcDestroy) S.pcDestroy();
       if (S.liveTimer) { clearInterval(S.liveTimer); S.liveTimer = null; }

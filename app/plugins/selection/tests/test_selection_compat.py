@@ -833,7 +833,7 @@ def test_no_http_or_file_write() -> None:
             imported.add(node.module.split(".")[0])
     assert not (imported & {"sqlite3", "requests", "httpx", "urllib", "subprocess",
                             "socket", "json", "os", "eltdx", "xtquant"}), imported
-    assert imported <= {"__future__", "app", "contextlib", "copy", "datetime", "typing",
+    assert imported <= {"__future__", "app", "contextlib", "copy", "datetime", "threading", "typing",
                         "fastapi", "pydantic"}, imported
     for node in tree.body:
         if isinstance(node, ast.ImportFrom) and node.module and node.module.startswith("app."):
