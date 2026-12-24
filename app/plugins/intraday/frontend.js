@@ -143,7 +143,8 @@ export default {
         if (tabOn('sector')) renderSectorPanel();
       };
 
-      const penJump = (ctx?.args?.tab === 'penetration') ? ctx.args : null;
+      const args = ctx?.card?.args || ctx?.args || {};
+      const penJump = (args.tab === 'penetration') ? args : null;
       S.wb = workbench.createState(workbenchHost, {
         defaultTab: penJump ? 'penetration' : 'index',
         panels: { index: [macroTop, secHero, secQuotes, secHold], sector: [sectorTopSplit, secResearch], penetration: [secPenetration] },

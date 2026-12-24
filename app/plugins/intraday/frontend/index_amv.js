@@ -102,7 +102,7 @@ function renderContribHtml(ct) {
     + `<div class="iamv-st-cell">广度<b>${s.breadth == null ? '—' : num(s.breadth, 1) + '%'}</b></div>`
     + `<div class="iamv-st-cell">Top1贡献<b>${s.top1 == null ? '—' : num(s.top1, 1) + '%'}</b></div>`
     + `<div class="iamv-st-cell">有效股数<b>${s.eff_n == null ? '—' : num(s.eff_n, 1) + '只'}</b></div>`
-    + `<div class="iamv-st-cell">参与计算<b>${s.n_calc}只</b></div></div>`;
+    + `<div class="iamv-st-cell">参与计算<b>${esc(s.n_calc)}只</b></div></div>`;
   const top = Array.isArray(ct.top) ? ct.top : [];
   const topHtml = !top.length ? '' : `<div class="iamv-top-hd">Top 贡献成分股（Δpp · 区间涨幅）</div><div class="iamv-top-list">`
     + top.map((r) => `<div class="iamv-top-row" data-ctx="stock" data-code="${esc(r.code)}" data-name="${esc(r.name || r.code)}">`

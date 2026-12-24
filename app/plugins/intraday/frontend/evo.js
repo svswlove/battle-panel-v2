@@ -166,6 +166,7 @@ export function paint(st) {
 export const repaint = paint;
 
 function bfMark(st, s, ms) {
+  if (!st.alive) return;
   st.bfState = s; paint(st);
   if (!ms) return;
   const id = setTimeout(() => {

@@ -69,7 +69,7 @@ function mkDailyBars(n) {
   return bars;
 }
 
-export async function run() {
+async function boot(cardArgs, cardId) {
   const dom = new JSDOM('<!doctype html><html><head></head><body><div id="host"></div></body></html>',
     { pretendToBeVisual: true, url: 'http://127.0.0.1:8810/' });
   const doc = dom.window.document;
@@ -172,9 +172,14 @@ export async function run() {
   const mod = await import(new URL('../frontend.js?v=' + Date.now(), import.meta.url).href);
   const card = mod.default.cards[0];
   const root = doc.getElementById('host');
-  await card.mount(root, { api, card: { id: 'intraday.main', args: null }, plugin: { id: 'intraday' } });
+  await card.mount(root, { api, card: { id: cardId, args: cardArgs }, plugin: { id: 'intraday' } });
 
   const wrap = root.querySelector('.it-card');
+  return { dom, doc, calls, api, card, root, wrap };
+}
+
+export async function run() {
+  const { dom, doc, calls, api, card, root, wrap } = await boot(null, 'intraday.main');
   const researchCallsBeforeOpen = calls.filter((x) => x.indexOf('/api/p/amv/research') === 0).length;
   const penetrationCallsBeforeOpen = calls.filter((x) => x.indexOf('/api/p/intraday/penetration') === 0).length;
   const trackCallsBeforeSector = calls.filter((x) => x.indexOf('/api/p/sector/track') === 0).length;
@@ -268,6 +273,49 @@ export async function run() {
   return out;
 }
 
+export async function runDeepLink() {
+  const h = await boot({ tab: 'penetration', jumpIdx: '000300.SH', jumpSlot: 30 }, 'intraday::intraday.main');
+  const { dom, wrap, calls, card } = h;
+  const S = card._it;
+  const penReq = (arr) => arr.filter((x) => x.indexOf('/api/p/intraday/penetration-intraday') === 0).length;
+  const activeTab = (w) => { const b = w.querySelector('[data-wb-tab][aria-selected="true"]'); return b ? b.getAttribute('data-wb-tab') : ''; };
+  await new Promise((r) => setTimeout(r, 40));
+  const penPanel = wrap.querySelector('[data-wb-panel="penetration"]');
+  const deepMount = {
+    activeTab: activeTab(wrap),
+    panelShown: !!penPanel && !penPanel.hidden,
+    penRequests: penReq(calls),
+    penJumpDone: !!(S && S.penJumpDone),
+    idxPills: wrap.querySelectorAll('.dp-idx-pill').length,
+  };
+
+  let refocus = 0;
+  if (S?.penetration) {
+    const orig = S.penetration.focusIntraday.bind(S.penetration);
+    S.penetration.focusIntraday = (...a) => { refocus += 1; return orig(...a); };
+  }
+  const idxBtn = wrap.querySelector('[data-wb-tab="index"]'); if (idxBtn) idxBtn.click();
+  await new Promise((r) => setTimeout(r, 30));
+  const penBtn = wrap.querySelector('[data-wb-tab="penetration"]'); if (penBtn) penBtn.click();
+  await new Promise((r) => setTimeout(r, 30));
+  const afterSwitch = { refocus, penRequests: penReq(calls), activeTab: activeTab(wrap) };
+  if (penBtn) penBtn.click();
+  await new Promise((r) => setTimeout(r, 30));
+  const afterSameTab = { refocus, penRequests: penReq(calls) };
+  await card.unmount(); wrap.remove(); dom.window.close();
+
+  const p = await boot(null, 'intraday::intraday.main');
+  const S2 = p.card._it;
+  const normal = {
+    activeTab: activeTab(p.wrap),
+    penRequests: penReq(p.calls),
+    penJumpDone: !!(S2 && S2.penJumpDone),
+  };
+  await p.card.unmount(); p.wrap.remove(); p.dom.window.close();
+  return { deepMount, afterSwitch, afterSameTab, normal };
+}
+
 if (process.argv[1] && path.resolve(process.argv[1]) === path.resolve(fileURLToPath(import.meta.url))) {
-  console.log(JSON.stringify(await run()));
+  const which = process.argv[2] || 'run';
+  console.log(JSON.stringify(which === 'deepLink' ? await runDeepLink() : await run()));
 }
