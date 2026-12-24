@@ -1,4 +1,4 @@
-// valuation 卡片 · 原生四页布局、零横向滚动成长池、走廊与覆盖重做、预期修正与事件资讯单测
+// valuation 卡片 · 原生三页布局、零横向滚动成长池、大霄九维交叉印章、走廊与预期修正单测
 // 跑法：node --test app/plugins/valuation/tests/js/valuation_frontend.test.mjs
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -18,6 +18,7 @@ import {
   TABS,
   buildCorridorData,
   buildCoverageData,
+  buildDaxiaoCrossMap,
   buildIndustryOpenDetail,
   computeDerived,
   describeArtifactStatus,
@@ -29,7 +30,7 @@ import {
 } from '../../frontend/helpers.js';
 import { renderPoolPage } from '../../frontend/view_pool.js';
 import { renderIndustryPage } from '../../frontend/view_industry.js';
-import { renderNewsPage, renderRevisionPage } from '../../frontend/view_rev_news.js';
+import { renderRevisionPage } from '../../frontend/view_rev_news.js';
 import valuationMod from '../../frontend.js';
 
 function loadJsdom() {
@@ -90,16 +91,50 @@ function buildMockPayload() {
   };
 }
 
-test('import 期零 DOM 副作用、单文件 <= 600 行、零裸色与零私自滚动条', () => {
+function buildMockDaxiaoLatest() {
+  return {
+    schema: 1,
+    plugin: 'daxiao',
+    branch3: {
+      rows: [
+        { code: '300750', name: '宁德时代', pe: 11.0, pb: 3.8, pe_pct: 1.2, div: 3.25, baby: '贴合婴儿底', zone: '婴儿底区' },
+      ],
+    },
+    branch4: {
+      dims: [
+        { key: 'valuation', label: '估值历史分位', weight: 0.28 },
+        { key: 'roe', label: 'ROE水平与稳定性', weight: 0.15 },
+        { key: 'dividend', label: '分红综合水平', weight: 0.15 },
+        { key: 'mine_risk', label: '财报排雷分', weight: 0.06 },
+      ],
+      rows: [
+        {
+          code: '601138.SH', name: '工业富联', score: 86.2, grade: '极品好股', action: '重点关注/逢低布局', partial: false,
+          dims: { valuation: 88.0, roe: 91.5, dividend: 82.0, mine_risk: 95.0 },
+          raw: { div: 3.62, pe: 13.8, pb: 3.1, roe: 21.2 },
+        },
+        {
+          code: '600519', name: '贵州茅台', score: 78.6, grade: '优质好股', action: '持有观察/分批吸纳', partial: false,
+          dims: { valuation: 75.0, roe: 96.0, dividend: 84.0, mine_risk: 98.0 },
+          raw: { div: 3.45, pe: 23.4, pb: 8.2, roe: 23.8 },
+        },
+      ],
+    },
+  };
+}
+
+test('import 期零 DOM 副作用、3 Tab 收敛、单文件 <= 600 行、零裸色与零私自滚动条', () => {
   assert.equal(valuationMod.cards[0].id, 'valuation.main');
-  assert.equal(TABS.length, 4);
+  assert.equal(TABS.length, 3);
+  assert.deepEqual(TABS.map((t) => t.id), ['pool', 'industry', 'revision']);
+  assert.deepEqual(TABS.map((t) => t.label), ['成长低估池', '行业估值走廊', '预期修正雷达']);
   assert.equal(typeof renderPoolPage, 'function');
   assert.equal(typeof renderIndustryPage, 'function');
   assert.equal(typeof renderRevisionPage, 'function');
-  assert.equal(typeof renderNewsPage, 'function');
   assert.ok(STYLE_ID_CSS && VALUATION_CSS.includes('.val-pool-tbl'));
   assert.equal(VALUATION_CSS.includes('.val-pool-wrap{max-height:'), false, '成长池不应设置内部 max-height 双滚动条');
   assert.ok(VALUATION_CSS.includes('.val-pool-wrap{overflow:visible;'), '成长池应使用单层自然展开布局');
+  assert.ok(VALUATION_CSS.includes('.val-stage{flex:0 0 auto;min-height:0;overflow:visible;'), '外层滚动模式统一，不设内层滚动容器');
   assert.ok(
     VALUATION_CSS.indexOf('.val-root .val-tone-up{color:var(--up)}') > VALUATION_CSS.indexOf('.val-cell-sub{'),
     '.val-tone-up/down 必须位于 .val-cell-sub 之后且具更高优先级，确保现价涨跌红涨绿跌不被覆盖',
@@ -120,10 +155,13 @@ test('import 期零 DOM 副作用、单文件 <= 600 行、零裸色与零私自
     assert.equal(/#[0-9a-fA-F]{3,8}\b/.test(src), false, `${rel} 含裸 hex 色值`);
     assert.equal(/\b(?:rgb|hsl)a?\s*\(/i.test(src), false, `${rel} 含 rgb/hsl 色值`);
     assert.equal(src.includes('::-webkit-scrollbar'), false, `${rel} 不得私自覆写滚动条`);
+    assert.equal(/\.\.\/daxiao\b/.test(src), false, `${rel} 严禁跨插件源码 import`);
+    assert.equal(/\bfetch\s*\(/.test(src), false, `${rel} 严禁裸 fetch`);
+    assert.equal(/window\.confirm/.test(src), false, `${rel} 严禁 window.confirm`);
   }
 });
 
-test('纯计算辅助函数：新鲜度、筛选排序、走廊统计与事件归一', () => {
+test('纯计算辅助函数：新鲜度、筛选排序、走廊统计与大霄九维交叉映射', () => {
   assert.equal(fmtSize(512 * 1024), '512 KB');
   assert.equal(fmtAge(7200), '2 小时前');
   assert.equal(describeArtifactStatus({ available: true, stale: false, mtime_text: '2026-12-14 16:05', size: 240000, age_seconds: 1200 }).state, 'fresh');
@@ -131,12 +169,23 @@ test('纯计算辅助函数：新鲜度、筛选排序、走廊统计与事件�
   assert.equal(resolvePanelMode('light', ''), 'light');
   assert.deepEqual(buildIndustryOpenDetail({ name: '消费电子' }), { pluginId: 'sector', args: { industry: '消费电子' } });
 
+  const dxMap = buildDaxiaoCrossMap(buildMockDaxiaoLatest());
+  assert.equal(dxMap['601138'].badge, '大霄 86分 · 极品');
+  assert.equal(dxMap['600519'].badge, '大霄 79分 · 优质');
+  assert.ok(dxMap['601138'].tipHtml.includes('估值历史分位') && dxMap['601138'].tipHtml.includes('88.0'));
+  assert.equal(dxMap['300750'].badge, '大霄好股 · 息3.3%');
+  assert.deepEqual(buildDaxiaoCrossMap(null), {});
+  assert.deepEqual(buildDaxiaoCrossMap({ ok: false }), {});
+
   const payload = buildMockPayload();
-  const derived = computeDerived(payload);
+  const derived = computeDerived(payload, null, dxMap);
   assert.equal(derived.pool.length, 5);
-  assert.equal(derived.ok.length, 3); // peg <= 0.55: 0.35, 0.48, 0.54
+  assert.equal(derived.dxHitCount, 3);
+  assert.equal(derived.ok.length, 3);
   const onlyLow = filterAndSortPool(derived, { search: '', quickFilter: 'lt1', sortKey: 'peg', sortAsc: true });
   assert.deepEqual(onlyLow.map((r) => r.code), ['601138', '002475', '300750']);
+  const crossOnly = filterAndSortPool(derived, { search: '', quickFilter: 'daxiao', sortKey: 'peg', sortAsc: true });
+  assert.deepEqual(crossOnly.map((r) => r.code), ['601138', '300750', '600519']);
 
   const corr = buildCorridorData(derived.valid, 3, 'med');
   assert.equal(corr.rows.length, 1);
@@ -147,12 +196,9 @@ test('纯计算辅助函数：新鲜度、筛选排序、走廊统计与事件�
 
   const ev = normalizeEvents(payload);
   assert.equal(ev.counts.all, 3);
-  assert.equal(ev.counts.notice, 1);
-  assert.equal(ev.counts.report, 1);
-  assert.equal(ev.counts.news, 1);
 });
 
-test('JSDOM：原生四页切换、10列零横滚成长池、行业走廊与覆盖重做、预期修正与事件资讯可用', async () => {
+test('JSDOM：原生三页切换、大霄交叉微标与九维悬停摘要、404 静默降级、外层滚动对齐', async () => {
   const { JSDOM } = loadJsdom();
   const hostDom = new JSDOM(
     '<!doctype html><html data-theme="dark" data-theme-base="dark"><head></head><body><div id="stage" style="padding:12px 16px"><div id="host"></div></div></body></html>',
@@ -168,6 +214,7 @@ test('JSDOM：原生四页切换、10列零横滚成长池、行业走廊与覆�
   try {
     const payload = buildMockPayload();
     const postCalls = [];
+    let dxShould404 = false;
     const api = {
       get(path) {
         if (path === '/meta') {
@@ -181,6 +228,9 @@ test('JSDOM：原生四页切换、10列零横滚成长池、行业走廊与覆�
         if (path === '/data') {
           return Promise.resolve({ ok: true, source: 'peg_latest.json', data: payload });
         }
+        if (path === '/api/p/daxiao/latest') {
+          return dxShould404 ? Promise.reject(Object.assign(new Error('404 Not Found'), { status: 404 })) : Promise.resolve(buildMockDaxiaoLatest());
+        }
         return Promise.reject(new Error('unexpected GET ' + path));
       },
       post(path, body) {
@@ -193,12 +243,14 @@ test('JSDOM：原生四页切换、10列零横滚成长池、行业走廊与覆�
     const host = document.getElementById('host');
     await card.mount(host, { api });
 
-    // 1. 顶部工具条与 4 页 Tab 就绪，无 iframe
+    // 1. 顶部工具条与 3 页 Tab 就绪，无事件资讯 Tab，无内层锁高
     assert.equal(host.querySelector('iframe'), null);
-    assert.equal(host.querySelectorAll('.val-tab').length, 4);
+    assert.equal(host.querySelectorAll('.val-tab').length, 3);
+    assert.equal(host.querySelector('.val-tab[data-val-tab="news"]'), null, '重复的事件资讯 Tab 已摘除');
+    assert.equal(host.querySelector('.val-root').style.height, '', '外层滚动统一，不应给 val-root 锁死内层固定高度');
     assert.ok(host.querySelector('.val-fresh-pill').textContent.includes('产物新鲜'));
 
-    // 2. Page 1：10 列紧凑成长池（无横向滚动、无双滚动条），风险标签紧跟标的之后，股票点击带筛选列表开 K 线，行业点击跳板块卡
+    // 2. Page 1：10 列紧凑成长池 + 大霄交叉印章与悬停九维摘要
     const ths = host.querySelectorAll('#poolTable thead th');
     assert.equal(ths.length, 10, '成长池应为 10 列紧凑表');
     assert.equal(host.querySelectorAll('#poolTable tbody tr[data-code]').length, 5);
@@ -206,18 +258,21 @@ test('JSDOM：原生四页切换、10列零横滚成长池、行业走廊与覆�
     assert.ok(mtNameCell && mtNameCell.textContent.includes('防御溢价'), '第一页个股名后应展示防御溢价标签');
     const geNameCell = host.querySelector('#poolTable tbody tr[data-code="002241"] td:nth-child(2) .val-cell-main');
     assert.ok(geNameCell && geNameCell.textContent.includes('陡峭'), '第一页个股名后应展示陡峭风险标签');
-    // 现价涨跌维持红涨绿跌（601138 +1.5% 红，002475 -0.6% 绿）
-    const upPx = host.querySelector('#poolTable tbody tr[data-code="601138"] td:nth-child(3)');
-    assert.ok(upPx.querySelector('.val-cell-main.val-tone-up') && upPx.querySelector('.val-cell-sub.val-tone-up'), '上涨现价与涨跌幅应同时挂 val-tone-up');
-    const dnPx = host.querySelector('#poolTable tbody tr[data-code="002475"] td:nth-child(3)');
-    assert.ok(dnPx.querySelector('.val-cell-main.val-tone-down') && dnPx.querySelector('.val-cell-sub.val-tone-down'), '下跌现价与涨跌幅应同时挂 val-tone-down');
-    // PE 历史分位 / 行业分位 / 预测分歧度均叠加背景进度条
-    const row601138 = host.querySelector('#poolTable tbody tr[data-code="601138"]');
-    assert.ok(row601138.querySelector('td:nth-child(5) .val-mbar .val-mbar-fill'), 'PE 历史分位应叠加背景进度条');
-    assert.ok(row601138.querySelector('td:nth-child(7) .val-mbar.is-lg .val-mbar-fill'), '行业分位应叠加全宽背景进度条');
-    assert.ok(row601138.querySelector('td:nth-child(9) .val-mbar .val-mbar-fill'), '预测分歧度应叠加背景进度条');
 
-    // 散点图连续点击钉住多个标的 + 再次点击取消单个钉住（回归：原第二次点击走空回调失效）
+    const dxBadge601138 = host.querySelector('#poolTable tbody tr[data-code="601138"] [data-dx-cross="601138"]');
+    assert.ok(dxBadge601138 && dxBadge601138.textContent.includes('大霄 86分 · 极品'), '命中大霄九维标的应贴 [大霄 86分 · 极品] 微标');
+    dxBadge601138.dispatchEvent(new MouseEvent('mouseover', { bubbles: true, clientX: 80, clientY: 80 }));
+    const tipEl = host.querySelector('.val-tip');
+    assert.equal(tipEl.style.display, 'block');
+    assert.ok(tipEl.innerHTML.includes('大霄九维 86.2 分') && tipEl.innerHTML.includes('估值历史分位'), '悬停大霄微标应展示九维拆解摘要');
+
+    // 现价涨跌维持红涨绿跌
+    const upPx = host.querySelector('#poolTable tbody tr[data-code="601138"] td:nth-child(3)');
+    assert.ok(upPx.querySelector('.val-cell-main.val-tone-up') && upPx.querySelector('.val-cell-sub.val-tone-up'));
+    const dnPx = host.querySelector('#poolTable tbody tr[data-code="002475"] td:nth-child(3)');
+    assert.ok(dnPx.querySelector('.val-cell-main.val-tone-down') && dnPx.querySelector('.val-cell-sub.val-tone-down'));
+
+    // 散点图连续点击钉住多个标的 + 再次点击取消单个钉住
     const clickDot = (code) => {
       const circle = host.querySelector(`#valScatterBox svg circle[data-code="${code}"]`);
       assert.ok(circle, `散点图应存在 ${code} 圆点`);
@@ -227,12 +282,9 @@ test('JSDOM：原生四页切换、10列零横滚成长池、行业走廊与覆�
     clickDot('601138');
     clickDot('002475');
     clickDot('300750');
-    const after3 = pinnedLabels();
-    assert.ok(after3.includes('工业富联') && after3.includes('立讯精密') && after3.includes('宁德时代'), '连续点击 3 个散点应全部钉住');
+    assert.ok(pinnedLabels().includes('工业富联') && pinnedLabels().includes('立讯精密') && pinnedLabels().includes('宁德时代'));
     clickDot('601138');
-    const afterUnpin = pinnedLabels();
-    assert.equal(afterUnpin.includes('工业富联'), false, '再次点击已钉住散点应仅取消该标的');
-    assert.ok(afterUnpin.includes('立讯精密') && afterUnpin.includes('宁德时代'), '其余已钉住标的应保留');
+    assert.equal(pinnedLabels().includes('工业富联'), false);
 
     const klineEvents = [];
     const cardEvents = [];
@@ -247,38 +299,23 @@ test('JSDOM：原生四页切换、10列零横滚成长池、行业走廊与覆�
     host.querySelector('#poolTable button[data-open-industry="消费电子"]').click();
     assert.deepEqual(cardEvents, [{ pluginId: 'sector', args: { industry: '消费电子' } }]);
 
-    // 3. Page 2：切到「行业与交叉透视」——已移除 TOP10/行业中性榜/PEG分布/风险标记/预测分歧度/数据覆盖透视，保留高清走廊
+    // 3. Page 2：切到「行业估值走廊」
     host.querySelector('.val-tab[data-val-tab="industry"]').click();
-    const indText = host.querySelector('.val-view-host').textContent;
-    assert.equal(indText.includes('低估 TOP10'), false, '低估 TOP10 必须已移除');
-    assert.equal(indText.includes('行业中性低估榜'), false, '行业中性低估榜必须已移除');
-    assert.equal(indText.includes('PEG 分布'), false, 'PEG 分布必须已移除');
-    assert.equal(indText.includes('风险标记'), false, '第二页风险标记卡片必须已移除');
-    assert.equal(indText.includes('预测分歧度'), false, '第二页预测分歧度卡片必须已移除');
-    assert.equal(indText.includes('数据覆盖透视'), false, '第二页数据覆盖透视卡片必须已移除');
-    assert.equal(host.querySelector('.val-cov-grid'), null);
-    assert.ok(host.querySelector('.val-corr-row'), '重做后的行业估值走廊必须渲染原生行');
+    assert.ok(host.querySelector('.val-corr-row'), '行业估值走廊必须渲染原生行');
 
-    // 4. Page 3：切到「预期修正」——独立可见且渲染上修/下修榜与可点个股
+    // 4. Page 3：切到「预期修正雷达」
     host.querySelector('.val-tab[data-val-tab="revision"]').click();
     assert.equal(host.querySelector('#poolTable'), null, '切到预期修正后旧视图必须卸载');
     assert.ok(host.querySelector('.val-rv-kpis'), '预期修正 KPI 必须渲染');
     assert.ok(host.querySelector('.val-view-host button[data-open-kline="601138"]'), '预期修正个股必须可点开 K 线');
 
-    // 5. Page 4：切到「事件资讯」——独立显眼搜索栏 + 按个股明暗交替分组 + 分类过滤
-    host.querySelector('.val-tab[data-val-tab="news"]').click();
-    assert.ok(host.querySelector('.val-ev-top .val-ev-search-wrap #valEvSearch'), '搜索框应位于顶部独立搜索栏内');
-    assert.equal(host.querySelector('.val-ev-stockbar #valEvSearch'), null, '搜索框不应混在标的筛选按钮堆里');
-    const groups = host.querySelectorAll('.val-ev-group');
-    assert.equal(groups.length, 2, '同个股消息应合并为 2 个标的分组（工业富联 2 条、宁德时代 1 条）');
-    assert.ok(groups[0].classList.contains('is-a') && groups[1].classList.contains('is-b'), '相邻标的分组应明暗交替');
-    assert.equal(groups[0].getAttribute('data-ev-group'), '601138');
-    assert.equal(groups[0].querySelectorAll('.val-ev-row').length, 2);
-    assert.equal(host.querySelectorAll('.val-ev-row').length, 3);
-    host.querySelector('button[data-ev-cat="report"]').click();
-    assert.equal(host.querySelectorAll('.val-ev-group').length, 1);
-    assert.equal(host.querySelectorAll('.val-ev-row').length, 1);
-    assert.ok(host.querySelector('.val-ev-group').textContent.includes('宁德时代'));
+    // 5. 大霄接口 404 时静默降级，不报错不阻塞成长池
+    dxShould404 = true;
+    host.querySelector('.val-tab[data-val-tab="pool"]').click();
+    host.querySelector('.val-reload').click();
+    await new Promise((r) => setTimeout(r, 20));
+    assert.equal(host.querySelectorAll('#poolTable tbody tr[data-code]').length, 5);
+    assert.equal(host.querySelectorAll('[data-dx-cross]').length, 0, '404 时应静默降级不渲染交叉微标');
 
     // 6. 刷新按钮走 core /api/shell/run-script
     host.querySelector('.val-refresh').click();

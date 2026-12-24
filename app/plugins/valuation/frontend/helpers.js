@@ -3,7 +3,7 @@ const STOCK_CODE_RE = /^\d{6}$/;
 const isNum = (v) => v != null && Number.isFinite(Number(v));
 const avgOf = (arr, fn) => (arr.length ? arr.reduce((s, x) => s + Number(fn(x)), 0) / arr.length : null);
 
-export const TABS = [{ id: 'pool', label: '总览与成长池' }, { id: 'industry', label: '行业与交叉透视' }, { id: 'revision', label: '预期修正' }, { id: 'news', label: '事件资讯' }];
+export const TABS = [{ id: 'pool', label: '成长低估池' }, { id: 'industry', label: '行业估值走廊' }, { id: 'revision', label: '预期修正雷达' }];
 export const THRESHOLDS = { pegLow: 1, pegMid: 1.5, steep: 10, defG: 8, defPeg: 3 };
 export const toneCls = (tone) => 'val-tone-' + (tone || 'dim');
 export const panelHtml = (title, sub, body, right = '') => `<div class="val-panel"><div class="val-panel-hd"><h2>${title}<small>${sub}</small></h2>${right}</div>${body}</div>`;
@@ -16,6 +16,55 @@ export const fmtAge = (s) => { const n = +s || 0; return n < 3600 ? `${Math.max(
 export const pegTone = (v) => (!isNum(v) ? 'dim' : (+v < THRESHOLDS.pegLow ? 'down' : (+v <= THRESHOLDS.pegMid ? 'warn' : 'up')));
 export const spreadOf = (r) => (r?.eps_min != null && r.eps_max != null && r.eps_cur > 0 ? (r.eps_max - r.eps_min) / r.eps_cur * 100 : null);
 export const growthDiff = (r) => (r?.g_pct != null && r.cagr_fwd2y_pct != null ? Number(r.g_pct) - Number(r.cagr_fwd2y_pct) : null);
+export const normCode6 = (c) => String(c ?? '').trim().replace(/\..*$/, '');
+
+const DX_DEFAULT_DIMS = [
+  ['valuation', '估值历史分位'], ['roe', 'ROE稳定性'], ['profit', '盈利能力'],
+  ['margin', '盈利边际'], ['financial_health', '财务健康'], ['mine_risk', '财报排雷'],
+  ['dividend', '分红水平'], ['stability', '经营稳定'], ['lowpoint', '距年内低点'],
+];
+const DX_GRADE_SHORT = { '极品好股': '极品', '优质好股': '优质', '一般好股': '一般', '谨慎观察': '观察', '回避': '回避' };
+
+export function buildDaxiaoCrossMap(dxDoc) {
+  const out = {};
+  if (!dxDoc || typeof dxDoc !== 'object' || dxDoc.ok === false) return out;
+  const b3Rows = Array.isArray(dxDoc.branch3?.rows) ? dxDoc.branch3.rows : [];
+  const b4Rows = Array.isArray(dxDoc.branch4?.rows) ? dxDoc.branch4.rows : [];
+  const dimsDef = Array.isArray(dxDoc.branch4?.dims) && dxDoc.branch4.dims.length
+    ? dxDoc.branch4.dims.map((d) => [d.key, d.label || d.key])
+    : DX_DEFAULT_DIMS;
+  const b3ByCode = Object.create(null);
+  for (const r of b3Rows) { const c = normCode6(r?.code); if (STOCK_CODE_RE.test(c)) b3ByCode[c] = r; }
+
+  for (const r of b4Rows) {
+    const c = normCode6(r?.code);
+    if (!STOCK_CODE_RE.test(c) || !isNum(r?.score)) continue;
+    const gFull = r.partial ? '部分分' : (r.grade || '观察'), gShort = r.partial ? '部分' : (DX_GRADE_SHORT[r.grade] || String(r.grade || '观察').slice(0, 2));
+    const tone = !r.partial && (r.grade === '极品好股' || r.grade === '优质好股') ? 'is-ok' : (!r.partial && r.grade === '一般好股' ? 'is-accent' : 'is-warn');
+    const raw = r.raw || {}, b3 = b3ByCode[c] || {};
+    const div = raw.div ?? b3.div, pe = raw.pe ?? b3.pe, pb = raw.pb ?? b3.pb, roe = raw.roe;
+    const dimPlain = dimsDef.map(([k, lab]) => `${lab.slice(0, 4)} ${isNum(r.dims?.[k]) ? Number(r.dims[k]).toFixed(1) : '—'}`).join(' · ');
+    const dimHtml = dimsDef.map(([k, lab]) => `<span class="val-tone-dim">${esc(lab)}</span> <b>${isNum(r.dims?.[k]) ? Number(r.dims[k]).toFixed(1) : '—'}</b>`).join(' · ');
+    const scoreTxt = Math.round(Number(r.score));
+    out[c] = {
+      code: c, kind: 'b4', score: Number(r.score), grade: gFull, gradeShort: gShort, tone,
+      badge: `大霄 ${scoreTxt}分 · ${gShort}`,
+      tipText: `大霄九维 ${fmtNum(r.score, 1)}分 · ${gFull}（${r.action || '综合评估'}）｜股息 ${fmtNum(div, 2)}% · PE ${fmtNum(pe, 1)} · PB ${fmtNum(pb, 2)}${isNum(roe) ? ` · ROE ${fmtNum(roe, 1)}%` : ''}｜${dimPlain}`,
+      tipHtml: `<b>大霄九维 ${fmtNum(r.score, 1)} 分 · ${esc(gFull)}</b><br><span class="val-tone-dim">${esc(r.action || '九维价值防守评估')}</span><br>股息率 <b>${fmtNum(div, 2)}%</b> · PE ${fmtNum(pe, 1)} · PB ${fmtNum(pb, 2)}${isNum(roe) ? ` · ROE ${fmtNum(roe, 1)}%` : ''}<br>${dimHtml}`,
+    };
+  }
+  for (const [c, b3] of Object.entries(b3ByCode)) {
+    if (out[c]) continue;
+    const divTxt = isNum(b3.div) ? `息${Number(b3.div).toFixed(1)}%` : (b3.baby || '防守池');
+    out[c] = {
+      code: c, kind: 'b3', score: null, grade: '好股池', gradeShort: '好股', tone: 'is-accent',
+      badge: `大霄好股 · ${divTxt}`,
+      tipText: `大霄规则好股池｜股息率 ${fmtNum(b3.div, 2)}% · PE ${fmtNum(b3.pe, 1)}（分位 ${fmtNum(b3.pe_pct, 1)}%）· PB ${fmtNum(b3.pb, 2)}｜${b3.baby || b3.zone || '价值防守'}（未入80只九维深度池）`,
+      tipHtml: `<b>大霄规则好股池</b> <span class="val-tone-dim">${esc(b3.baby || b3.zone || '')}</span><br>股息率 <b>${fmtNum(b3.div, 2)}%</b> · PE ${fmtNum(b3.pe, 1)}（分位 ${fmtNum(b3.pe_pct, 1)}%）· PB ${fmtNum(b3.pb, 2)}<br><span class="val-tone-dim">满足大霄市值/低PE/高股息筛选（未入九维深度池）</span>`,
+    };
+  }
+  return out;
+}
 
 export function describeArtifactStatus(meta) {
   if (!meta?.available) return { state: 'missing', badge: '产物缺失', detail: '尚未生成，请先刷新数据', title: meta?.reason || '估值产物不存在' };
@@ -71,8 +120,9 @@ export function buildMarketLineText(market) {
   return parts.length ? parts.join(' · ') : '市场背景暂不可用';
 }
 
-export function computeDerived(data, indFilter = null) {
+export function computeDerived(data, indFilter = null, dxMap = null) {
   const rawPool = Array.isArray(data?.pool) ? data.pool : [], meta = data?.meta || {}, quant = meta.quantile || { q: 0.2, threshold: null, n_valid: 0, n_selected: 0 };
+  const safeDx = dxMap && typeof dxMap === 'object' ? dxMap : Object.create(null);
   const buckets = Object.create(null), indPctMap = Object.create(null);
   for (const r of rawPool) if (r?.data_ok && r.peg != null) (buckets[r.industry || '未知'] ||= []).push(Number(r.peg));
   for (const arr of Object.values(buckets)) arr.sort((a, b) => a - b);
@@ -91,8 +141,9 @@ export function computeDerived(data, indFilter = null) {
   const defList = valid.filter((r) => r.g_pct != null && r.g_pct < THRESHOLDS.defG && r.peg >= THRESHOLDS.defPeg).sort((a, b) => (b.peg || 0) - (a.peg || 0));
   const peLowList = pool.filter((r) => r.pe3y_pct != null && r.pe3y_pct < 25).sort((a, b) => (a.pe3y_pct || 0) - (b.pe3y_pct || 0));
   const okPegs = ok.map((r) => Number(r.peg)).sort((a, b) => a - b);
+  const dxHitCount = pool.filter((r) => Boolean(safeDx[normCode6(r?.code)])).length;
   return {
-    rawPool, pool, valid, ok, okHard, mid, hi, noData, steepList, defList, peLowList, indPctMap, quant,
+    rawPool, pool, valid, ok, okHard, mid, hi, noData, steepList, defList, peLowList, indPctMap, quant, dxMap: safeDx, dxHitCount,
     pm: meta.peg_metrics || {}, neu: meta.neutral || {}, score: meta.score || {},
     okMed: okPegs.length ? okPegs[Math.floor(okPegs.length / 2)] : null,
     peFwdAvg: avgOf(valid, (r) => r.pe_fwd || 0), gAvg: avgOf(valid, (r) => r.g_pct || 0),
@@ -107,6 +158,7 @@ const QUICK_FILTER_FNS = {
   lt1: (r) => r.peg != null && r.peg < 1, lt15: (r) => r.peg != null && r.peg >= 1 && r.peg <= 1.5, gt15: (r) => r.peg != null && r.peg > 1.5,
   na: (r) => r.peg == null, consistent: (r) => r.peg_consistent === true,
   ind25: (r, d) => d.indPctMap[r.code] != null && d.indPctMap[r.code] < 25, pe25: (r) => r.pe3y_pct != null && r.pe3y_pct < 25,
+  daxiao: (r, d) => Boolean(d.dxMap?.[normCode6(r?.code)]),
 };
 
 export function filterAndSortPool(derived, state) {

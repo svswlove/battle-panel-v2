@@ -1,4 +1,4 @@
-// 大霄观测纯函数、格式化与常量表（Node 单测安全：顶层不触碰 document / window / localStorage）
+// 大霄观测纯函数、格式化、跨体系 PEG 交叉映射与常量表（Node 单测安全：顶层不触碰 document / window / localStorage）
 import { esc, num as _toNum, fmtNum } from '../../../web/shared/format.js';
 
 export const LS_FAVS = 'panel_daxiao_favs_v1';
@@ -12,12 +12,18 @@ export const MARKETS = ['沪市主板', '深市主板', '创业板', '科创板'
 export const ACTS = ['买入·重仓播种', '买入·分批接筹', '观望·持有不追', '卖出·摘熟苹果止盈'];
 export const BABIES = ['贴合婴儿底', '已脱离底部', '已反弹'];
 
-export const TABS = [['1', '🌡️', '底部区间看板'], ['2', '📈', '指数相对位置'], ['3', '🏆', '全市场好股票'], ['4', '⭐', '股票评分卡'], ['5', '🌐', '宏观经济']].map(([key, icon, label]) => ({ key, icon, label }));
+export const TABS = [
+  ['1', '底部区间'],
+  ['2', '指数位置'],
+  ['3', '价值好股池'],
+  ['4', '宏观经济'],
+].map(([key, label]) => ({ key, label }));
 export const MACRO_CAT_META = [['景气前瞻', '景气前瞻类 · 领先指标', '🧭', 'cat-lead'], ['宏观基本面', '宏观基本面类 · 总量验证', '🏛️', 'cat-base'], ['价格与通胀', '价格与通胀类 · 周期与政策', '🌡️', 'cat-price'], ['行业细分', '行业细分景气类 · 板块轮动', '🏭', 'cat-ind']].map(([key, title, icon, cls]) => ({ key, title, icon, cls }));
 export const MACRO_SPANS = [['1y', '近1年', 12, 4], ['3y', '近3年', 36, 12], ['5y', '近5年', 60, 20], ['10y', '近10年', 120, 40], ['all', '全部（最久）', 99999, 99999]].map(([key, label, months, quarters]) => ({ key, label, months, quarters }));
 
 export { esc };
 export const escAttr = (s) => esc(s);
+export const normCode6 = (c) => String(c ?? '').trim().replace(/\..*$/, '');
 export const clampPct = (v) => Math.max(0, Math.min(100, v ?? 0));
 export const num = (v, d = 1) => fmtNum(v, d, '—');
 export const sgn = (v, d = 2) => { const n = _toNum(v); return n === null ? '—' : (n > 0 ? '+' : '') + n.toFixed(d); };
@@ -38,7 +44,9 @@ export const levelColor = (v) => (v == null ? 'var(--dim)' : _band(v)[6]);
 export const tempOf = (pePct, emo, cap) => (pePct == null || emo == null || cap == null ? null : Math.round((0.5 * pePct + 0.3 * emo + 0.2 * cap) * 10) / 10);
 
 const _GRADE_CLS = { '极品好股': 'diamond', '优质好股': 'baby', '一般好股': 'fair' };
+const _GRADE_SHORT = { '极品好股': '极品', '优质好股': '优质', '一般好股': '一般', '谨慎观察': '观察', '回避': '回避' };
 export const gradePillCls = (r) => (!r || r.partial ? 'neutral' : (_GRADE_CLS[r.grade] || 'top'));
+export const gradeShortOf = (r) => (!r ? '缺失' : (r.partial ? '部分' : (_GRADE_SHORT[r.grade] || r.grade || '观察')));
 export const scoreColor = (s) => (s == null ? 'var(--dim)' : s >= 80 ? 'var(--down-ink,var(--down))' : s >= 65 ? 'color-mix(in srgb,var(--down) 75%,var(--warn))' : s >= 50 ? 'var(--warn-ink,var(--warn))' : 'var(--up-ink,var(--up))');
 export const distColor = (v) => (v == null ? 'var(--dim)' : v <= 10 ? 'var(--down-ink,var(--down))' : v <= 20 ? 'var(--warn-ink,var(--warn))' : 'var(--up-ink,var(--up))');
 export const miniBar = (v, suffix = '') => v == null ? '<span class="miss">缺失</span>'
@@ -47,6 +55,75 @@ export const starsHtml = (stars) => stars == null ? '<span class="dx-muted">[缺
   : `<span class="dx-stars" title="${num(stars, 1)} / 5★"><span>★★★★★</span><span class="dx-stars-fg" style="width:${clampPct(stars * 20).toFixed(1)}%">★★★★★</span></span>`;
 export const detailsBox = (summary, lines, cls = 'dx-details', style = '') =>
   `<details class="${cls}"${style ? ` style="${style}"` : ''}><summary>${summary}</summary><div class="dx-details-body">${lines.filter(Boolean).map((l) => (l.startsWith('<div') ? l : `<div>${l}</div>`)).join('')}</div></details>`;
+
+export function describeDxFreshness(meta, data) {
+  const b1 = data?.branch1 || {}, b3 = data?.branch3 || {}, macro = data?.macro || {};
+  const gen = String(data?.generated_at || meta?.generated_at || '').trim();
+  const qTime = String(b3.as_of || b3.quote_date || '—').replace('T', ' ').slice(0, 16);
+  const br = meta?.branches || {};
+  const isStale = Boolean(br.branch1?.stale || br.branch3?.stale);
+  const detail = `${b1.as_of || '—'}${gen ? ' · ' + gen.slice(5, 16) : ''}`;
+  const tip = `看板 ${b1.as_of || '—'} · 行情 ${qTime} · 宏观 ${macro.as_of || '—'}${gen ? ' · 生成 ' + gen : ''}`;
+  return isStale ? { state: 'stale', badge: '偏旧警示', detail, tip } : { state: 'fresh', badge: '产物新鲜', detail, tip };
+}
+
+export function buildValuationCrossMap(valResp) {
+  const map = new Map();
+  if (!valResp || typeof valResp !== 'object' || valResp.ok === false) return map;
+  const payload = valResp.data && typeof valResp.data === 'object' ? valResp.data : valResp;
+  const pool = Array.isArray(payload.pool) ? payload.pool : [];
+  const rev = payload.revision && typeof payload.revision === 'object' ? payload.revision : null;
+  if (!pool.length && !rev) return map;
+
+  const thr = Number(rev?.dist?.move_thr_pct) > 0 ? Number(rev.dist.move_thr_pct) : 0.5;
+  const revMap = new Map();
+  const collectRev = (arr, fallbackDir) => {
+    for (const it of Array.isArray(arr) ? arr : []) {
+      const c = normCode6(it?.code);
+      if (!/^\d{6}$/.test(c) || revMap.has(c)) continue;
+      const pct = _toNum(it.chg_pct ?? it.raw_pct ?? it.neutral_pct);
+      const dir = it.cls === 'up' || (pct !== null && pct > thr) ? 'up'
+        : (it.cls === 'down' || (pct !== null && pct < -thr) ? 'down' : (fallbackDir || 'flat'));
+      const label = dir === 'up' ? '预期上修' : (dir === 'down' ? '预期下修' : '预期持平');
+      revMap.set(c, { dir, label, pct });
+    }
+  };
+  if (rev) {
+    collectRev(rev.items || rev.rows, null);
+    collectRev(rev.up_top, 'up');
+    collectRev(rev.down_top, 'down');
+    collectRev(rev.neutral?.revealed_list, null);
+    collectRev(rev.neutral?.camouflage_list, null);
+  }
+
+  const poolMap = new Map();
+  for (const r of pool) { const c = normCode6(r?.code); if (/^\d{6}$/.test(c)) poolMap.set(c, r); }
+  const allCodes = new Set([...poolMap.keys(), ...revMap.keys()]);
+
+  for (const c of allCodes) {
+    const r = poolMap.get(c) || {}, rv = revMap.get(c) || null;
+    const peg = _toNum(r.peg), pegCagr = _toNum(r.peg_cagr), peFwd = _toNum(r.pe_fwd), gPct = _toNum(r.g_pct), cagr = _toNum(r.cagr_fwd2y_pct);
+    if (peg === null && !rv && gPct === null && peFwd === null) continue;
+    const isNegG = gPct !== null && gPct < 0;
+    const revDir = rv ? rv.dir : 'flat';
+    const revLabel = rv ? rv.label : (isNegG ? '预期负增' : (rev?.ok ? '未上榜' : (gPct !== null ? `G${sgn(gPct, 0)}%` : '待观测')));
+    const isTrap = revDir === 'down';
+    const pegTxt = peg !== null ? `PEG ${peg.toFixed(2)}` : (peFwd !== null ? `前PE ${peFwd.toFixed(1)}` : 'PEG —');
+    const badge = `${isTrap ? '⚠ ' : ''}${pegTxt} · ${revLabel}`;
+    const cls = isTrap ? 'trap' : (peg !== null && peg <= 1 && revDir === 'up' ? 'prime' : ((peg !== null && peg <= 1.2) || revDir === 'up' ? 'good' : 'neutral'));
+    const tipParts = [
+      `前向 ${pegTxt}${pegCagr !== null ? `（2Y口径 ${pegCagr.toFixed(2)}）` : ''}`,
+      peFwd !== null ? `前向PE ${peFwd.toFixed(1)}x` : '',
+      gPct !== null ? `明年预期G ${sgn(gPct, 1)}%` : '',
+      cagr !== null ? `2Y CAGR ${sgn(cagr, 1)}%` : '',
+      rv ? `${rv.label}${rv.pct !== null ? ` ${sgn(rv.pct, 2)}%` : ''}` : revLabel,
+      r.analyst_count != null ? `机构 ${r.analyst_count} 家` : '',
+      isTrap ? '警惕低PE高股息但盈利预期下修的价值陷阱' : (isNegG ? '一致预期负增长但未命中预期下修雷达榜，请待核实' : ''),
+    ].filter(Boolean);
+    map.set(c, { code: c, peg, pegCagr, peFwd, gPct, revDir, revLabel, revPct: rv?.pct ?? null, isTrap, cls, badge, tip: tipParts.join(' ｜ ') });
+  }
+  return map;
+}
 
 export function mktTag(code, market) {
   const c = String(code || '');

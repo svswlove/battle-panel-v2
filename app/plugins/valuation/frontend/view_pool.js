@@ -1,5 +1,5 @@
-// Page 1 · 总览与成长池（紧凑 KPI + 可折叠 PE-G 散点图 + 零横向滚动 10 列成长池）
-import { THRESHOLDS, esc, filterAndSortPool, fmtNum, fmtPct, fmtYi, growthDiff, panelHtml, pegTone, spreadOf, toneCls } from './helpers.js';
+// Page 1 · 成长低估池（紧凑 KPI + 可折叠 PE-G 散点图 + 零横向滚动 10 列成长池 + 大霄九维交叉印章）
+import { THRESHOLDS, esc, filterAndSortPool, fmtNum, fmtPct, fmtYi, growthDiff, normCode6, panelHtml, pegTone, spreadOf, toneCls } from './helpers.js';
 
 const QUICK_FILTERS = [['all', '全部'], ['quantile', '本期低估名单'], ['lt1', 'PEG<1'], ['lt15', '1~1.5'], ['gt15', '>1.5'], ['consistent', '三口径一致'], ['ind25', '行业低估<25%'], ['pe25', 'PE低位<25%'], ['na', '不可用']];
 const SORT_OPTIONS = [['peg', 'PEG(1年G)'], ['peg_cagr', 'PEG(CAGR)'], ['peg_cons', 'PEG(保守)'], ['ind_pct', '行业分位%'], ['pe_fwd', '前向PE'], ['pe_ttm', 'PE(TTM)'], ['pe3y_pct', 'PE历史分位%'], ['g_pct', '预期增速G'], ['cagr_fwd2y_pct', '2年CAGR'], ['roe_pct', 'ROE%'], ['np_yoy_pct', '净利同比%'], ['mcap_yi', '总市值'], ['change_pct', '涨跌幅'], ['spread_pct', '预测分歧%'], ['analyst_count', '机构数'], ['score_total', '六维总分']];
@@ -75,8 +75,8 @@ export function renderScatterSvg(el, derived, state, tipApi, onPinChange) {
   svg.addEventListener('mousemove', (ev) => {
     const t = ev.target?.closest?.('[data-sc-idx]'), r = t ? pts[Number(t.getAttribute('data-sc-idx'))] : null;
     if (!r) return tipApi.hide();
-    const ip = derived.indPctMap[r.code];
-    tipApi.show(ev.clientX, ev.clientY, `<b>${esc(r.name)}</b> <span class="val-tone-dim">${esc(r.code)}</span><br>行业：${esc(r.industry || '—')} · 行业分位：${ip == null ? '—' : ip + '%'}<br>前向PE：${fmtNum(r.pe_fwd, 1)}x · 增速G：${fmtPct(r.g_pct, 1, false)}<br>PEG：<b>${fmtNum(r.peg, 2)}</b> · 市值：${fmtYi(r.mcap_yi)}<br><span class="val-tone-dim">单击钉住名称 · 右键开菜单</span>`);
+    const ip = derived.indPctMap[r.code], dxHit = derived.dxMap?.[normCode6(r.code)];
+    tipApi.show(ev.clientX, ev.clientY, `<b>${esc(r.name)}</b> <span class="val-tone-dim">${esc(r.code)}</span><br>行业：${esc(r.industry || '—')} · 行业分位：${ip == null ? '—' : ip + '%'}<br>前向PE：${fmtNum(r.pe_fwd, 1)}x · 增速G：${fmtPct(r.g_pct, 1, false)}<br>PEG：<b>${fmtNum(r.peg, 2)}</b> · 市值：${fmtYi(r.mcap_yi)}${dxHit ? `<br>${esc(dxHit.badge)}` : ''}<br><span class="val-tone-dim">单击钉住名称 · 右键开菜单</span>`);
   });
   svg.addEventListener('mouseleave', () => tipApi.hide());
   const rerender = typeof onPinChange === 'function' ? onPinChange : () => renderScatterSvg(el, derived, state, tipApi);
@@ -104,7 +104,7 @@ function buildMetaBundleHtml(data, derived) {
   const scoreTxt = sc.ok ? `六维打分 ${esc(sc.asof || '—')}（全A ${esc(sc.universe || '')} 只口径，匹配 ${sc.n_matched || 0}/${sc.n_pool || 0} 只），只并列展示不参与 PEG 排序。` : `六维打分当前不可用（${esc(sc.reason || '缺产物')}），PEG 数据不受影响。`;
   return `<details class="val-meta-bundle"><summary><span>ⓘ 说明与口径 · 读法声明 / 六维打分 / 本期诊断（低估阈值 PEG ≤ ${thr}）</span><span>展开 ▾</span></summary><div class="val-meta-cols">`
     + '<div class="val-meta-col"><div class="val-meta-title">读法声明</div>本页为当期横截面画像，描述候选池在估值、增速与质量上的分布事实，<b>不构成预测或买卖建议</b>；数据缺失均标「—」不填补。</div>'
-    + `<div class="val-meta-col"><div class="val-meta-title">六维打分口径</div>${scoreTxt}</div>`
+    + `<div class="val-meta-col"><div class="val-meta-title">六维打分与大霄交叉</div>${scoreTxt}${derived.dxHitCount ? ` 另交叉命中大霄价值池 ${derived.dxHitCount} 只（悬停微标看九维摘要）。` : ''}</div>`
     + `<div class="val-meta-col"><div class="val-meta-title">本期诊断（${esc(data?.meta?.report_period_short || '最新报告期')}）</div>${esc(diag)}；本期低估名单取最低 ${Math.round((quant.q || 0.2) * 100)}% 分位（PEG ≤ ${thr}，共 ${derived.ok.length} 只）。</div></div></details>`;
 }
 
@@ -140,13 +140,15 @@ export function renderPoolPage(container, ctx) {
     const consTag = r.peg_consistent == null ? '' : `<span class="val-tag ${r.peg_consistent ? 'is-ok' : 'is-warn'}">${r.peg_consistent ? '一致' : '分歧'}</span>`;
     const riskTags = (gd != null && gd > THRESHOLDS.steep ? `<span class="val-tag is-warn" title="增速陡峭：明年G ${fmtNum(r.g_pct, 1)}% 比 2Y CAGR ${fmtNum(r.cagr_fwd2y_pct, 1)}% 高 +${gd.toFixed(0)}pct">陡峭</span>` : '')
       + (r.g_pct != null && r.g_pct < THRESHOLDS.defG && r.peg != null && r.peg >= THRESHOLDS.defPeg ? `<span class="val-tag is-accent" title="防御溢价：增速G ${fmtNum(r.g_pct, 1)}% &lt; 8% 且 PEG ${fmtNum(r.peg, 1)}x ≥ 3">防御溢价</span>` : '');
+    const dxHit = derived.dxMap?.[normCode6(r.code)];
+    const dxTag = dxHit ? `<span class="val-tag val-dx-tag ${dxHit.tone}" data-dx-cross="${esc(dxHit.code)}" title="${esc(dxHit.tipText)}">${esc(dxHit.badge)}</span>` : '';
     const peMeter = renderMeter(r.pe3y_pct == null ? '分位—' : `分位${Math.round(r.pe3y_pct)}%`, r.pe3y_pct, rangeTone(r.pe3y_pct), 'PE 历史分位（越低越便宜）');
     const indMeter = renderMeter(ip == null ? '—' : `${ip}%`, ip, rangeTone(ip), '行业内 PEG 分位（越低越便宜）', true);
     const spMeter = renderMeter(sp == null ? '歧—' : `歧${Math.round(sp)}%`, sp, sp > 40 ? 'is-hi' : (sp > 20 ? 'is-warn' : 'is-low'), '机构 EPS 预测分歧度 (max−min)/mean');
     const gradeTag = r.score_grade ? `<span class="val-tag ${r.score_grade === 'S' || r.score_grade === 'A' ? 'is-accent' : ''}">${esc(r.score_grade)}</span>` : '';
     return `<tr data-code="${esc(r.code)}" data-name="${esc(r.name)}" data-ctx="stock"${isSel ? ' class="is-sel"' : ''}>`
       + `<td class="l"><div class="val-sel-cell"><input type="checkbox" data-sel-code="${esc(r.code)}"${isSel ? ' checked' : ''} aria-label="对比 ${esc(r.name)}"><span class="val-rank${isTop ? ' is-top' : ''}">${idx + 1}</span></div></td>`
-      + dual(`<button type="button" class="val-link-btn" data-open-kline="${esc(r.code)}" data-open-name="${esc(r.name)}" title="左键开 K 线 · 右键菜单">${esc(r.name)}</button>${riskTags}`, `<span class="val-code-mono">${esc(r.code)}</span><span>·</span><button type="button" class="val-ind-btn" data-open-industry="${esc(r.industry || '')}" title="点击跳板块卡 · Shift点击过滤本页">${esc(r.industry || '—')}</button>`, '', '', true)
+      + dual(`<button type="button" class="val-link-btn" data-open-kline="${esc(r.code)}" data-open-name="${esc(r.name)}" title="左键开 K 线 · 右键菜单">${esc(r.name)}</button>${riskTags}`, `<span class="val-code-mono">${esc(r.code)}</span><span>·</span><button type="button" class="val-ind-btn" data-open-industry="${esc(r.industry || '')}" title="点击跳板块卡 · Shift点击过滤本页">${esc(r.industry || '—')}</button>${dxTag}`, '', '', true)
       + dual(fmtNum(r.price, 2), fmtPct(r.change_pct, 2), chgCls, chgCls)
       + dual(`${fmtNum(r.peg, 2)} ${consTag}`, `C ${fmtNum(r.peg_cagr, 2)} · 保 ${fmtNum(r.peg_cons, 2)}`, ' ' + toneCls(pegTone(r.peg)))
       + dual(r.pe_fwd == null ? '—' : fmtNum(r.pe_fwd, 1) + 'x', `<span>TTM ${fmtNum(r.pe_ttm, 1)}</span>${peMeter}`)
@@ -160,8 +162,9 @@ export function renderPoolPage(container, ctx) {
     ['c-sel', null, '选/#', true], ['c-stk', 'name', '标的 / 行业', true], ['c-px', 'change_pct', '现价/涨跌'], ['c-peg', 'peg', 'PEG(三口径)'], ['c-pe', 'pe_fwd', '前向PE/分位'],
     ['c-g', 'g_pct', '增速G/2Y'], ['c-indp', 'ind_pct', '行业分位'], ['c-qual', 'roe_pct', `ROE/净利${rpShort ? '·' + esc(rpShort.slice(-3)) : ''}`], ['c-cap', 'mcap_yi', '市值/机构'], ['c-sc', 'score_total', '六维/明细'],
   ];
+  const qFilters = derived.dxHitCount > 0 ? [...QUICK_FILTERS, ['daxiao', `攻守共振 ${derived.dxHitCount}`]] : QUICK_FILTERS;
   const scTools = `<div class="val-panel-tools"><button type="button" class="val-chip${state.scColorMode === 'ind' ? ' on' : ''}" data-sc-toggle="color">${state.scColorMode === 'ind' ? '按行业分位' : '按PEG区间'}</button><button type="button" class="val-chip${state.scLogAxis ? ' on' : ''}" data-sc-toggle="axis">${state.scLogAxis ? '对数刻度' : '线性刻度'}</button><button type="button" class="val-chip" data-sc-toggle="collapse">${state.scCollapsed ? '展开散点图 ▾' : '收起散点图 ▴'}</button></div>`;
-  const poolBody = `<div class="val-toolbar"><input id="valSearchInput" class="val-input" type="text" value="${esc(state.search)}" placeholder="搜索代码 / 名称 / 行业">${QUICK_FILTERS.map(([id, lab]) => `<button type="button" class="val-chip${state.quickFilter === id ? ' on' : ''}" data-qf="${id}">${lab}</button>`).join('')}<select id="valSortSelect" class="val-select" aria-label="排序字段">${SORT_OPTIONS.map(([k, lab]) => `<option value="${k}"${state.sortKey === k ? ' selected' : ''}>排序: ${lab}</option>`).join('')}</select><button type="button" class="val-chip" data-sort-dir="1">${state.sortAsc ? '升序 ▲' : '降序 ▼'}</button></div>`
+  const poolBody = `<div class="val-toolbar"><input id="valSearchInput" class="val-input" type="text" value="${esc(state.search)}" placeholder="搜索代码 / 名称 / 行业">${qFilters.map(([id, lab]) => `<button type="button" class="val-chip${state.quickFilter === id ? ' on' : ''}" data-qf="${id}">${lab}</button>`).join('')}<select id="valSortSelect" class="val-select" aria-label="排序字段">${SORT_OPTIONS.map(([k, lab]) => `<option value="${k}"${state.sortKey === k ? ' selected' : ''}>排序: ${lab}</option>`).join('')}</select><button type="button" class="val-chip" data-sort-dir="1">${state.sortAsc ? '升序 ▲' : '降序 ▼'}</button></div>`
     + `<div class="val-pool-wrap"><table id="poolTable" class="val-pool-tbl"><colgroup>${cols.map(([c]) => `<col class="${c}">`).join('')}</colgroup><thead><tr>${cols.map(([, k, lab, l]) => `<th${l ? ' class="l"' : ''}${k ? ` data-sort="${k}"` : ''}>${lab}${k ? arrow(k) : ''}</th>`).join('')}</tr></thead><tbody id="tbody">${rowsHtml}</tbody></table></div>${buildCompareDockHtml(state.selectedCodes, derived.rawPool)}`;
 
   container.innerHTML =
@@ -170,13 +173,22 @@ export function renderPoolPage(container, ctx) {
     + `<div class="val-tier-wrap" title="点击色段按 PEG 分档筛选成长池"><div class="val-tier-bar"><button type="button" class="val-tier-seg is-low" style="width:${pctW(derived.okHard.length)}%" data-tier-filter="lt1" aria-label="PEG小于1"></button><button type="button" class="val-tier-seg is-mid" style="width:${pctW(derived.mid.length)}%" data-tier-filter="lt15" aria-label="PEG1到1.5"></button><button type="button" class="val-tier-seg is-hi" style="width:${pctW(derived.hi.length)}%" data-tier-filter="gt15" aria-label="PEG大于1.5"></button></div><span class="val-tier-leg">低${derived.okHard.length} · 合${derived.mid.length} · 贵${derived.hi.length}</span></div></div>`
     + buildMetaBundleHtml(data, derived)
     + panelHtml('PE-G 散点象限图', 'PEG = 前向PE ÷ (G×100) · 单击散点钉住名称 · 右键开菜单', `<div id="valScatterBox" class="val-svg-box"${state.scCollapsed ? ' hidden' : ''}></div>`, scTools)
-    + panelHtml('估值成长池', `零横向滚动紧凑 10 列 · 全指标同屏直读 · 报告期 ${esc(rpShort || '最新')}`, poolBody, `<div class="val-panel-tools"><span class="val-tone-dim">${filtered.length} / ${derived.pool.length} 只</span></div>`);
+    + panelHtml('估值成长池', `零横向滚动紧凑 10 列 · 攻守交叉印章 · 报告期 ${esc(rpShort || '最新')}`, poolBody, `<div class="val-panel-tools"><span class="val-tone-dim">${filtered.length} / ${derived.pool.length} 只</span></div>`);
 
   if (!state.scCollapsed) renderScatterSvg(container.querySelector('#valScatterBox'), derived, state, tipApi);
 
   let searchTimer = null;
   container.querySelector('#valSearchInput')?.addEventListener('input', (ev) => { clearTimeout(searchTimer); searchTimer = setTimeout(() => { state.search = ev.target.value; onStateChange(); }, 100); });
   container.querySelector('#valSortSelect')?.addEventListener('change', (ev) => { state.sortKey = ev.target.value; onStateChange(); });
+  container.addEventListener('mouseover', (ev) => {
+    const badge = ev.target?.closest?.('[data-dx-cross]'), hit = badge && derived.dxMap?.[badge.getAttribute('data-dx-cross')];
+    if (hit) tipApi.show(ev.clientX || 24, ev.clientY || 24, hit.tipHtml);
+  });
+  container.addEventListener('mousemove', (ev) => {
+    const badge = ev.target?.closest?.('[data-dx-cross]'), hit = badge && derived.dxMap?.[badge.getAttribute('data-dx-cross')];
+    if (hit) tipApi.show(ev.clientX || 24, ev.clientY || 24, hit.tipHtml);
+  });
+  container.addEventListener('mouseout', (ev) => { if (ev.target?.closest?.('[data-dx-cross]')) tipApi.hide(); });
   container.addEventListener('click', (ev) => {
     const t = ev.target;
     if (!t?.closest) return;

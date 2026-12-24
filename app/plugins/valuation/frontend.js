@@ -1,12 +1,12 @@
-// 估值卡 · 原生四页前端（总览与成长池 / 行业与交叉透视 / 预期修正 / 事件资讯）
+// 估值卡 · 原生三页前端（成长低估池 / 行业估值走廊 / 预期修正雷达 + 大霄九维交叉印章）
 import { STYLE_ID_CSS, VALUATION_CSS } from './frontend/css.js';
-import { TABS, buildIndustryOpenDetail, buildMarketLineText, collectFrameStockList, computeDerived, describeArtifactStatus, esc } from './frontend/helpers.js';
+import { TABS, buildDaxiaoCrossMap, buildIndustryOpenDetail, buildMarketLineText, collectFrameStockList, computeDerived, describeArtifactStatus, esc, normCode6 } from './frontend/helpers.js';
 import { renderPoolPage, renderScatterSvg } from './frontend/view_pool.js';
 import { drawCrossCharts, renderIndustryPage } from './frontend/view_industry.js';
-import { buildStockListTableHtml, openCalcModal, openKpiModal, renderNewsPage, renderRevisionPage } from './frontend/view_rev_news.js';
+import { buildStockListTableHtml, openCalcModal, openKpiModal, renderRevisionPage } from './frontend/view_rev_news.js';
 
 const REFRESH_TIMEOUT_S = 300, STOCK_CODE_RE = /^\d{6}$/;
-const TAB_RENDERERS = { pool: renderPoolPage, industry: renderIndustryPage, revision: renderRevisionPage, news: renderNewsPage };
+const TAB_RENDERERS = { pool: renderPoolPage, industry: renderIndustryPage, revision: renderRevisionPage };
 const SHELL_HTML =
   '<div class="val-bar card pv-card"><div class="val-bar-left"><span class="val-title">估值雷达</span>'
   + '<span class="val-fresh-pill" data-fresh="loading"><span class="val-dot" aria-hidden="true"></span><b>产物状态</b><span> · 读取中…</span></span>'
@@ -23,11 +23,9 @@ const injectStyle = () => {
     document.head.append(Object.assign(document.createElement('style'), { id: STYLE_ID_CSS, textContent: VALUATION_CSS }));
   }
 };
-const fitToStage = (root, stage) => {
-  if (!stage) return;
-  const cs = getComputedStyle(stage);
-  root.style.margin = '0';
-  root.style.height = `${Math.max(360, stage.clientHeight - (parseFloat(cs.paddingTop) || 0) - (parseFloat(cs.paddingBottom) || 0))}px`;
+const silentGet = (api, url) => {
+  const run = () => api.get(url, { timeoutMs: 1800 }).catch(() => null);
+  return (typeof window !== 'undefined' && typeof window.__v2ShellRunSilent === 'function') ? window.__v2ShellRunSilent(run) : run();
 };
 const dispatch = (name, detail, extra = {}) => { try { document.dispatchEvent(new CustomEvent(name, { detail, ...extra })); } catch {} };
 
@@ -45,10 +43,10 @@ export default {
       const $ = (s) => root.querySelector(s), stamp = $('.val-fresh-pill');
       const [stampBadge, stampText] = [stamp.querySelector('b'), stamp.querySelector('b + span')];
       const [tabsNav, refreshBtn, reloadBtn, stageBody, marketBar, veil, tipEl, modalMask] = ['.val-tabs', '.val-refresh', '.val-reload', '.val-frame-box .val-stage', '.val-market-bar', '.val-loading', '.val-tip', '.val-modal-mask'].map($);
-      let viewHostRef = $('.val-view-host'), currentMeta = null, currentData = null, currentDerived = null;
+      let viewHostRef = $('.val-view-host'), currentMeta = null, currentData = null, currentDerived = null, currentDxMap = Object.create(null);
       const state = {
         tab: 'pool', search: '', quickFilter: 'all', indFilter: null, sortKey: 'peg', sortAsc: true, selectedCodes: [],
-        scColorMode: 'peg', scLogAxis: false, scCollapsed: false, pinned: {}, corrMinN: 3, corrSort: 'med', evCat: 'all', evCode: '', evSearch: '',
+        scColorMode: 'peg', scLogAxis: false, scCollapsed: false, pinned: {}, corrMinN: 3, corrSort: 'med',
       };
 
       const tipApi = {
@@ -74,6 +72,7 @@ export default {
 
       const setFreshPill = (st, badge, detail, tipText) => { stamp.dataset.fresh = st; stamp.title = tipText || ''; stampBadge.textContent = badge; stampText.textContent = detail ? ' · ' + detail : ''; };
       const renderTabs = () => {
+        if (!TAB_RENDERERS[state.tab]) state.tab = 'pool';
         tabsNav.innerHTML = TABS.map((t) => `<button type="button" role="tab" aria-selected="${state.tab === t.id}" class="val-tab${state.tab === t.id ? ' on' : ''}" data-val-tab="${t.id}">${t.label}</button>`).join('');
       };
 
@@ -82,10 +81,10 @@ export default {
         if (!currentData) return;
         const indChip = state.indFilter ? `<button type="button" class="val-ind-pill" data-clear-ind="1">行业过滤：${esc(state.indFilter)} ✕</button>` : '';
         marketBar.innerHTML = `<span><b>市场背景</b> · ${esc(buildMarketLineText(currentData.market))}</span>${indChip}`;
-        currentDerived = computeDerived(currentData, state.indFilter);
+        currentDerived = computeDerived(currentData, state.indFilter, currentDxMap);
 
         const act = document.activeElement;
-        const focus = act && viewHostRef.contains(act) && (act.id === 'valSearchInput' || act.id === 'valEvSearch') ? [act.id, act.selectionStart, act.selectionEnd] : null;
+        const focus = act && viewHostRef.contains(act) && act.id === 'valSearchInput' ? [act.id, act.selectionStart, act.selectionEnd] : null;
         const nextHost = Object.assign(document.createElement('div'), { className: 'val-view-host' });
         nextHost.dataset.activeTab = state.tab;
         viewHostRef.replaceWith(nextHost); viewHostRef = nextHost;
@@ -93,7 +92,7 @@ export default {
         TAB_RENDERERS[state.tab]?.(nextHost, {
           data: currentData, derived: currentDerived, state, tipApi, onStateChange: renderActiveView,
           onOpenKpi: (id) => openKpiModal(modalApi, id, currentDerived, currentData),
-          onOpenCalc: (code) => openCalcModal(modalApi, (currentData.pool || []).find((x) => x.code === code), currentData),
+          onOpenCalc: (code) => openCalcModal(modalApi, (currentData.pool || []).find((x) => x.code === code), currentData, currentDxMap[normCode6(code)]),
           onOpenStockList: (t, sub, list, foot) => modalApi.open(t, sub, buildStockListTableHtml(list), foot),
         });
         if (focus) {
@@ -104,7 +103,15 @@ export default {
       }
 
       renderTabs();
-      tabsNav.onclick = (ev) => { const next = ev.target?.closest?.('[data-val-tab]')?.getAttribute('data-val-tab'); if (next && next !== state.tab) { state.tab = next; stageBody.scrollTop = 0; renderActiveView(); } };
+      tabsNav.onclick = (ev) => {
+        const next = ev.target?.closest?.('[data-val-tab]')?.getAttribute('data-val-tab');
+        if (next && TAB_RENDERERS[next] && next !== state.tab) {
+          state.tab = next; stageBody.scrollTop = 0;
+          const outer = el.closest?.('#stage') || el.parentElement;
+          if (outer) outer.scrollTop = 0;
+          renderActiveView();
+        }
+      };
       marketBar.onclick = (ev) => { if (ev.target?.closest?.('[data-clear-ind]')) { state.indFilter = null; renderActiveView(); } };
       root.addEventListener('click', (ev) => {
         const kBtn = ev.target?.closest?.('[data-open-kline]');
@@ -133,7 +140,12 @@ export default {
       async function loadData() {
         const veilTimer = setTimeout(() => veil.classList.remove('is-gone'), 260);
         try {
-          const [meta, resp] = await Promise.all([ctx.api.get('/meta').catch((err) => ({ _err: err })), ctx.api.get('/data').catch((err) => ({ _err: err }))]);
+          const [meta, resp, dxDoc] = await Promise.all([
+            ctx.api.get('/meta').catch((err) => ({ _err: err })),
+            ctx.api.get('/data').catch((err) => ({ _err: err })),
+            silentGet(ctx.api, '/api/p/daxiao/latest'),
+          ]);
+          currentDxMap = buildDaxiaoCrossMap(dxDoc);
           if (meta?._err) { setFreshPill('error', '读取失败', meta._err.message || String(meta._err), ''); return showMissing('读取产物元信息失败：' + (meta._err.message || meta._err)); }
           currentMeta = meta;
           const st = describeArtifactStatus(meta);
@@ -179,9 +191,8 @@ export default {
         else if (state.tab === 'industry') drawCrossCharts(viewHostRef, currentDerived, tipApi);
       };
       const stage = el.parentElement;
-      fitToStage(root, stage);
       let resizeTimer = null;
-      const ro = stage && typeof ResizeObserver === 'function' ? new ResizeObserver(() => { fitToStage(root, stage); clearTimeout(resizeTimer); resizeTimer = setTimeout(redrawCharts, 160); }) : null;
+      const ro = stage && typeof ResizeObserver === 'function' ? new ResizeObserver(() => { clearTimeout(resizeTimer); resizeTimer = setTimeout(redrawCharts, 160); }) : null;
       ro?.observe(stage);
       document.addEventListener('keydown', onKeyDown);
       document.addEventListener('panel:theme-change', redrawCharts);

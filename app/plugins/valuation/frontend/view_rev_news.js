@@ -1,5 +1,5 @@
-// Page 3 (预期修正) + Page 4 (事件资讯) + 共用明细弹窗构造器
-import { esc, fmtNum, fmtPct, fmtYi, normalizeEvents, panelHtml as panel, pegTone, toneCls } from './helpers.js';
+// Page 3 (预期修正雷达) + 共用明细弹窗构造器（已摘除重复的事件资讯 Tab）
+import { esc, fmtNum, fmtPct, fmtYi, panelHtml as panel, pegTone, toneCls } from './helpers.js';
 
 const divBarHtml = (v, mx, up = v >= 0) => {
   const half = Math.abs(v) / mx * 48;
@@ -49,66 +49,19 @@ export function renderRevisionPage(container, ctx) {
     + `<div class="val-grid-2">${panel('上修榜', '预期上调幅度最大 · 点击开 K 线', stockRowsHtml(R.up_top, true))}${panel('下修榜', '预期下调幅度最大 · 点击开 K 线', stockRowsHtml(R.down_top, false))}</div>`;
 }
 
-export function renderNewsPage(container, ctx) {
-  const { data, state, onStateChange } = ctx, evData = normalizeEvents(data);
-  if (!evData.items.length) {
-    container.innerHTML = panel('事件资讯', '低估池核心标的公告 / 机构研报 / 新闻', '<div class="val-empty">当前快照暂无事件资讯记录，请点击右上角「刷新数据」通过 ELTDX F10 拉取最新公告、研报与个股新闻。</div>');
-    return;
-  }
-  const poolByCode = Object.fromEntries((data?.pool || []).filter((r) => r?.code).map((r) => [r.code, r])), q = String(state.evSearch || '').trim().toLowerCase();
-  const list = evData.items.filter((it) => (state.evCat === 'all' || it.kind === state.evCat) && (!state.evCode || it.code === state.evCode) && (!q || `${it.name} ${it.code} ${it.title} ${it.source} ${it.rating}`.toLowerCase().includes(q)));
-  const groupOrder = [], groupMap = Object.create(null);
-  for (const it of list) {
-    const key = it.code || it.name || 'other';
-    if (!groupMap[key]) { groupMap[key] = { code: it.code, name: it.name, items: [], counts: { notice: 0, report: 0, news: 0 } }; groupOrder.push(groupMap[key]); }
-    groupMap[key].items.push(it);
-    if (groupMap[key].counts[it.kind] != null) groupMap[key].counts[it.kind] += 1;
-  }
-  const kindMeta = { notice: ['is-accent', '公告'], report: ['is-up', '研报'], news: ['is-ok', '新闻'] };
-  const cats = [['all', '全部'], ['notice', '公告'], ['report', '研报'], ['news', '新闻']];
-  const groupsHtml = groupOrder.length ? '<div class="val-ev-groups">' + groupOrder.map((g, gIdx) => {
-    const st = poolByCode[g.code];
-    const subParts = [g.code && `<span class="val-code-mono">${esc(g.code)}</span>`, st?.industry && `<span>${esc(st.industry)}</span>`, st?.peg != null && `<span class="${toneCls(pegTone(st.peg))}">PEG ${fmtNum(st.peg, 2)}</span>`].filter(Boolean);
-    const cntTags = Object.entries(kindMeta).filter(([k]) => g.counts[k]).map(([k, [cls, lab]]) => `<span class="val-tag ${cls}">${lab} ${g.counts[k]}</span>`);
-    const rowsHtml = g.items.map((it) => {
-      const [cls, lab] = kindMeta[it.kind] || kindMeta.news, tagTxt = it.kind === 'report' && it.rating ? `研报·${it.rating}` : lab, metaText = [it.source, it.date].filter(Boolean).join(' · ');
-      const titleNode = it.url ? `<a class="val-ev-title" href="${esc(it.url)}" target="_blank" rel="noopener">${esc(it.title)}</a>` : `<span class="val-ev-title">${esc(it.title)}</span>`;
-      return `<div class="val-ev-row" data-ctx="stock" data-code="${esc(it.code)}" data-name="${esc(it.name)}"><div><span class="val-tag ${cls}">${esc(tagTxt)}</span></div><div>${titleNode}</div><div class="val-ev-meta" title="${esc(metaText)}">${esc(metaText)}</div></div>`;
-    }).join('');
-    return `<section class="val-ev-group ${gIdx % 2 === 0 ? 'is-a' : 'is-b'}" data-ev-group="${esc(g.code)}"><div class="val-ev-group-hd" data-ctx="stock" data-code="${esc(g.code)}" data-name="${esc(g.name)}"><div class="val-ev-group-name"><button type="button" class="val-link-btn" data-open-kline="${esc(g.code)}" data-open-name="${esc(g.name)}">${esc(g.name)}</button><span class="val-tone-dim" style="font-size:0.68rem">${g.items.length}条</span></div><div class="val-ev-group-sub">${subParts.join('<span>·</span>')}</div><div class="val-ev-group-counts">${cntTags.join('')}</div></div><div class="val-ev-group-items">${rowsHtml}</div></section>`;
-  }).join('') + '</div>' : '<div class="val-empty">当前筛选条件下无匹配资讯</div>';
-
-  container.innerHTML = panel('事件资讯', '按个股合并分组 · 明暗交替区分 · 点击标的开 K 线',
-    `<div class="val-ev-top"><div class="val-ev-search-wrap"><span class="val-ev-search-ic" aria-hidden="true">🔍</span><input id="valEvSearch" class="val-ev-search" type="text" value="${esc(state.evSearch)}" placeholder="搜索股票名称 / 代码 / 公告研报标题 / 评级…">${state.evSearch ? '<button type="button" class="val-ev-search-clear" data-ev-clear-search="1" title="清空搜索" aria-label="清空搜索">✕</button>' : ''}</div>`
-    + `<div class="val-tabs" role="tablist">${cats.map(([id, lab]) => `<button type="button" role="tab" aria-selected="${state.evCat === id}" class="val-tab${state.evCat === id ? ' on' : ''}" data-ev-cat="${id}">${lab} ${evData.counts[id]}</button>`).join('')}</div></div>`
-    + `<div class="val-ev-stockbar"><span class="val-ev-stockbar-lab">标的筛选：</span><button type="button" class="val-chip${!state.evCode ? ' on' : ''}" data-ev-code="">全部标的</button>${evData.stocks.slice(0, 15).map((s) => `<button type="button" class="val-chip${state.evCode === s.code ? ' on' : ''}" data-ev-code="${esc(s.code)}">${esc(s.name)} (${s.n})</button>`).join('')}</div>${groupsHtml}`,
-    `<span class="val-tone-dim">共 ${groupOrder.length} 只标的 · ${list.length} 条</span>`);
-
-  let timer = null;
-  container.querySelector('#valEvSearch')?.addEventListener('input', (ev) => { clearTimeout(timer); timer = setTimeout(() => { state.evSearch = ev.target.value; onStateChange(); }, 100); });
-  container.addEventListener('click', (ev) => {
-    const t = ev.target;
-    if (!t?.closest) return;
-    if (t.closest('[data-ev-clear-search]')) state.evSearch = '';
-    else if (t.closest('[data-ev-cat]')) state.evCat = t.closest('[data-ev-cat]').getAttribute('data-ev-cat');
-    else if (t.closest('[data-ev-code]')) state.evCode = t.closest('[data-ev-code]').getAttribute('data-ev-code');
-    else return;
-    onStateChange();
-  });
-}
-
 export function buildStockListTableHtml(list) {
   if (!list?.length) return '<div class="val-empty">无匹配标的</div>';
   const trs = list.slice(0, 150).map((r, i) => `<tr data-ctx="stock" data-code="${esc(r.code)}" data-name="${esc(r.name)}"><td class="l">${i + 1}</td><td class="l"><button type="button" class="val-link-btn" data-open-kline="${esc(r.code)}" data-open-name="${esc(r.name)}">${esc(r.name)}</button> <span class="val-code-mono">${esc(r.code)}</span></td><td class="l val-tone-dim">${esc(r.industry || '—')}</td><td>${fmtNum(r.price, 2)}</td><td>${fmtNum(r.pe_fwd, 1)}x</td><td>${fmtPct(r.g_pct, 1, false)}</td><td class="${toneCls(pegTone(r.peg))}">${fmtNum(r.peg, 2)}</td><td>${fmtNum(r.peg_cagr, 2)}</td><td>${fmtNum(r.peg_cons, 2)}</td><td>${fmtYi(r.mcap_yi)}</td></tr>`).join('');
   return `<table class="val-cmp-tbl"><thead><tr><th class="l">#</th><th class="l">标的</th><th class="l">行业</th><th>现价</th><th>前向PE</th><th>增速G</th><th>PEG(1Y)</th><th>PEG(CAGR)</th><th>PEG(保守)</th><th>市值</th></tr></thead><tbody>${trs}</tbody></table>`;
 }
 
-export function openCalcModal(modalApi, r, data) {
+export function openCalcModal(modalApi, r, data, dxHit = null) {
   if (!r) return;
   const meta = data?.meta || {}, pm = meta.peg_metrics || {};
   const cell = ([k, v, cls, note]) => `<div class="val-calc-cell"><div class="k">${k}</div><div class="v ${cls || ''}">${v}</div>${note ? `<div class="val-tone-dim" style="font-size:0.65rem;margin-top:2px">${note}</div>` : ''}</div>`;
   const row1 = [['现价（ELTDX）', fmtNum(r.price, 2)], ['今年一致预期 EPS', fmtNum(r.eps_cur, 3)], ['预测区间 min~max', `${fmtNum(r.eps_min, 2)} ~ ${fmtNum(r.eps_max, 2)}`], ['预测机构数', r.analyst_count == null ? '—' : `${r.analyst_count} 家`], ['前向 PE', r.pe_fwd == null ? '—' : fmtNum(r.pe_fwd, 1) + 'x'], ['明年增速 G', fmtPct(r.g_pct, 1, false), 'val-tone-cyan'], ['未来2年 CAGR', fmtPct(r.cagr_fwd2y_pct, 1, false)], ['PE 历史分位', r.pe3y_pct == null ? '—' : Math.round(r.pe3y_pct) + '%']];
   const row2 = [['PEG · 1年G', fmtNum(r.peg, 2), toneCls(pegTone(r.peg))], ['PEG · 2年CAGR', fmtNum(r.peg_cagr, 2), toneCls(pegTone(r.peg_cagr))], ['PEG · 保守', fmtNum(r.peg_cons, 2), toneCls(pegTone(r.peg_cons)), '分母取更慢增速'], ['六维打分', r.score_total == null ? '—' : `${fmtNum(r.score_total, 1)} (${esc(r.score_grade || '—')})`, 'val-tone-accent', '全A口径，不参与PEG排序']];
+  if (dxHit) row2.push(['大霄价值交叉', esc(dxHit.badge), dxHit.tone === 'is-ok' ? 'val-tone-down' : 'val-tone-accent', esc(dxHit.grade)]);
   modalApi.open(`PEG 计算明细 · ${r.name}`, `${r.code} · ${r.industry || '未知行业'}`,
     `<div class="val-formula">PEG = 前向PE ÷ (增速 × 100) · 三口径共用分子，分母分别为 明年增速G / 2年CAGR / 保守取更慢者</div><div class="val-calc-grid">${row1.map(cell).join('')}</div><div class="val-calc-grid">${row2.map(cell).join('')}</div><div class="val-tone-dim" style="font-size:0.71rem">口径一致性：${r.peg_consistent == null ? '—' : (r.peg_consistent ? '一致' : '分歧')}${r.rank_spread != null ? `（名次离散度 ${r.rank_spread} / 容差 ${pm.rank_tol || '—'}）` : ''} · 报告期：${esc(meta.report_period_short || '—')}</div>`);
 }

@@ -241,14 +241,19 @@ def test_valuation_frontend_zero_raw_colors_and_line_budget():
         assert not re.search(r"#[0-9a-fA-F]{3,8}\b", src), f"{p.name} 含裸 hex"
         assert not re.search(r"\b(?:rgb|hsl)a?\(", src, flags=re.I), f"{p.name} 含裸 rgb/hsl"
         assert "::-webkit-scrollbar" not in src, f"{p.name} 不得私自覆写滚动条"
+        assert "../daxiao" not in src, f"{p.name} 严禁跨插件源码 import"
+        assert not re.search(r"\bfetch\s*\(", src), f"{p.name} 严禁裸 fetch"
+        assert "window.confirm" not in src, f"{p.name} 严禁 window.confirm"
 
 
 def test_frontend_native_architecture_and_refresh_contract():
     src = _read(FRONTEND)
+    helpers_src = _read(FRONTEND_DIR / "helpers.js")
     for marker in (
         "valuation.main",
         "ctx.api.get('/meta')",
         "ctx.api.get('/data')",
+        "/api/p/daxiao/latest",
         "ctx.api.post('/api/shell/run-script'",
         "baseMtime",
         "meta.mtime !== baseMtime",
@@ -261,6 +266,8 @@ def test_frontend_native_architecture_and_refresh_contract():
         "val-loading",
     ):
         assert marker in src, f"frontend.js 缺 {marker}"
+    assert "成长低估池" in helpers_src and "行业估值走廊" in helpers_src and "预期修正雷达" in helpers_src
+    assert "{ id: 'news'" not in helpers_src, "事件资讯 Tab 应已摘除"
     assert "<iframe" not in src.lower(), "原生四页估值面板不应再使用 iframe"
     be = _read(PLUGIN_DIR / "backend.py")
     assert "subprocess" not in be and "Popen(" not in be and "requests.post" not in be
