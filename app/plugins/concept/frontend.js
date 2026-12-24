@@ -1,6 +1,9 @@
-// 概念追踪卡片 · 现代主从工作台（./frontend/{css,helpers,list,detail}.js）
+// 题材图谱 · 产业链追踪卡片 · 现代主从工作台（./frontend/{css,helpers,list,detail}.js）
 import { ensureConceptCss } from './frontend/css.js';
-import { buildConceptStockPool, conceptKeyOf, errText, esc, filterPoolItems, guideHtml } from './frontend/helpers.js';
+import {
+  CONCEPT_HERO_TITLE, CONCEPT_SCOPE_TIP, buildConceptStockPool, conceptKeyOf,
+  errText, esc, filterPoolItems, guideHtml, resolveIncomingConceptArgs,
+} from './frontend/helpers.js';
 import { masterListHtml, tabsHtml, toolbarHtml } from './frontend/list.js';
 import { detailPaneHtml, resolveSelectedSlug, syncConceptKlineLists } from './frontend/detail.js';
 
@@ -12,14 +15,14 @@ function fitToStage(wrap, stage) {
 }
 
 const SHELL_HTML = '<header class="cp-hero pv-card card">'
-  + '<div class="cp-hero-l"><span class="cp-hero-title">概念追踪</span><div class="cp-pool-tabs" role="tablist" aria-label="概念池视图" data-k="tabs"></div></div>'
+  + `<div class="cp-hero-l"><span class="cp-hero-title">${CONCEPT_HERO_TITLE}</span><span class="cp-upd" data-k="scope" title="${CONCEPT_SCOPE_TIP}" hidden><b>${CONCEPT_HERO_TITLE}</b></span><div class="cp-pool-tabs" role="tablist" aria-label="题材图谱池视图" data-k="tabs"></div></div>`
   + '<div class="cp-hero-r"><div class="cp-layout-seg" role="group" aria-label="布局模式" data-k="layoutSeg"><button type="button" class="cp-seg-btn active" data-cplayout="split" aria-pressed="true">分栏</button><button type="button" class="cp-seg-btn" data-cplayout="grid" aria-pressed="false">网格</button></div>'
   + '<span class="cp-upd" data-k="upd">总表更新 <b>—</b></span>'
-  + '<div class="cp-search"><input type="search" data-k="input" placeholder="检索概念 / 标的 / 板块…" aria-label="检索概念或标的" autocomplete="off" /><button type="button" class="cp-search-clr" data-cpact="clear-q" title="清空搜索" hidden>×</button></div>'
+  + '<div class="cp-search"><input type="search" data-k="input" placeholder="检索题材 / 产业链 / 标的 / 板块…" aria-label="检索题材图谱、产业链或标的" autocomplete="off" /><button type="button" class="cp-search-clr" data-cpact="clear-q" title="清空搜索" hidden>×</button></div>'
   + '<button type="button" class="cp-btn" data-cpact="reload">刷新</button></div></header>'
   + '<div class="cp-err" data-k="status" hidden></div><div class="cp-toolbar pv-card card" data-k="toolbar"></div>'
-  + '<div class="cp-body" data-k="body"><div class="cp-split" data-k="split"><div class="cp-master" data-k="master" role="listbox" aria-label="概念列表"></div><section class="cp-detail pv-card card" data-k="detail" aria-live="polite"></section></div></div>'
-  + '<div class="cp-src">数据源：/api/concept.json（总表索引）· /api/concept.json?slug=（概念跟踪笔记，服务端 MD 渲染）。只读访问，成分股点击直达 K 线并透传同概念多股并列；板块点击直达板块详情。</div>';
+  + '<div class="cp-body" data-k="body"><div class="cp-split" data-k="split"><div class="cp-master" data-k="master" role="listbox" aria-label="题材图谱列表"></div><section class="cp-detail pv-card card" data-k="detail" aria-live="polite"></section></div></div>'
+  + '<div class="cp-src">定位：题材图谱 · 产业链追踪（聚焦核心题材催化演进、上游→中游→下游产业链映射与多股并列看盘；区分于「板块 → 概念」层的同花顺 390 概念资金异动榜）。数据源：/api/concept.json（总表索引与 ?slug= 跟踪笔记，只读），点成分股直达 K 线多股并列，点板块直达板块详情。</div>';
 
 export default {
   cards: [{
@@ -27,9 +30,10 @@ export default {
     async mount(root, ctx) {
       ensureConceptCss(); root.textContent = '';
       const api = ctx.api, initArgs = (ctx && ctx.card && ctx.card.args) || {};
+      const hasInitArgs = !!(initArgs && typeof initArgs === 'object' && Object.keys(initArgs).length);
       const S = {
-        alive: true, loading: false, view: 'active', layout: 'split', filter: 'all', q: '',
-        data: null, selectedKey: '', pendingSlug: initArgs.slug ? String(initArgs.slug).trim() : '',
+        alive: true, loading: false, view: 'active', layout: 'split', filter: 'all', q: '', jumpNote: '',
+        data: null, selectedKey: '', pendingArgs: hasInitArgs ? { ...initArgs } : null,
         detailCache: new Map(), detailSeq: 0, detailPool: [], html: Object.create(null), el: {}, ro: null,
       };
       this._cp = S;
@@ -102,8 +106,30 @@ export default {
       };
       const renderMissingMaster = (title, detailText) => {
         el.toolbar.hidden = true;
-        const html = guideHtml(title, detailText, '概念页只读 夏天-activity/概念追踪/，不写文件；补好后点右上「刷新」。');
+        const html = guideHtml(title, detailText, '题材图谱 · 产业链追踪只读 夏天-activity/概念追踪/（区分于「板块 → 概念」层的同花顺 390 概念资金异动榜），不写文件；补好后点右上「刷新」。');
         if (S.html.err !== html) { S.html.err = html; el.body.innerHTML = html; }
+      };
+      const applyIncomingArgs = (rawArgs, data) => {
+        const nav = resolveIncomingConceptArgs(rawArgs, data);
+        if (!nav) return false;
+        S.layout = 'split'; S.filter = 'all'; S.jumpNote = '';
+        if (nav.matched) {
+          S.view = nav.view; S.q = ''; el.input.value = ''; S.selectedKey = nav.selectedKey;
+          if (nav.fromSector && nav.item && nav.fromSector !== nav.item.name && nav.fromSector !== nav.item.slug) {
+            S.jumpNote = `由「${nav.fromSector}」直达`;
+          }
+          return true;
+        }
+        if (nav.queryFallback) {
+          S.view = nav.view || 'active'; S.q = nav.queryFallback; el.input.value = nav.queryFallback; S.selectedKey = '';
+          S.jumpNote = `检索「${nav.queryFallback}」`;
+        }
+        return false;
+      };
+      const scrollActiveIntoView = () => {
+        const selCard = el.master?.querySelector?.('.cp-mcard.is-selected');
+        if (selCard && typeof selCard.scrollIntoView === 'function') { try { selCard.scrollIntoView({ block: 'nearest' }); } catch { /* ignore */ } }
+        if (el.detail) el.detail.scrollTop = 0;
       };
       const load = async ({ resetDetail = false } = {}) => {
         if (!S.alive || S.loading) return;
@@ -113,38 +139,43 @@ export default {
           const data = await api.get('/api/concept.json');
           if (!S.alive) return;
           if (!data || data.ok === false) {
-            S.data = null; setStatus('概念数据不可用：' + ((data && data.error) || '未知')); setHtml(el.tabs, tabsHtml(S), 'tabs');
-            return renderMissingMaster('概念总表没找到', (data && (data.guide || data.error)) || '概念数据不可用');
+            S.data = null; setStatus('题材图谱数据不可用：' + ((data && data.error) || '未知')); setHtml(el.tabs, tabsHtml(S), 'tabs');
+            return renderMissingMaster('题材图谱总表没找到', (data && (data.guide || data.error)) || '题材图谱数据不可用');
           }
           S.data = data; setStatus(''); el.upd.innerHTML = '总表更新 <b>' + esc(data.updated || '—') + '</b>';
-          if (S.pendingSlug) {
-            const want = S.pendingSlug; S.pendingSlug = '';
-            for (const vKey of ['active', 'archived']) {
-              const arr = Array.isArray(data[vKey]) ? data[vKey] : [], hitIdx = arr.findIndex((x) => x && (x.slug === want || x.name === want));
-              if (hitIdx >= 0) { S.view = vKey; S.filter = 'all'; S.selectedKey = conceptKeyOf(vKey, arr[hitIdx], hitIdx); break; }
-            }
-          }
+          let jumped = false;
+          if (S.pendingArgs) { const pa = S.pendingArgs; S.pendingArgs = null; jumped = applyIncomingArgs(pa, data); }
           S.html = Object.create(null); render();
+          if (jumped) scrollActiveIntoView();
         } catch (e) {
           if (!S.alive) return;
-          S.data = null; setStatus('概念数据加载失败：' + errText(e)); setHtml(el.tabs, tabsHtml(S), 'tabs');
-          if (e && e.payload && e.payload.detail) renderMissingMaster('概念总表没找到', e.payload.detail);
-          else { el.toolbar.hidden = true; el.body.innerHTML = `<div class="cp-state-box pv-card card"><div class="cp-empty">概念数据加载失败：${esc(errText(e))}</div></div>`; }
+          S.data = null; setStatus('题材图谱数据加载失败：' + errText(e)); setHtml(el.tabs, tabsHtml(S), 'tabs');
+          if (e && e.payload && e.payload.detail) renderMissingMaster('题材图谱总表没找到', e.payload.detail);
+          else { el.toolbar.hidden = true; el.body.innerHTML = `<div class="cp-state-box pv-card card"><div class="cp-empty">题材图谱数据加载失败：${esc(errText(e))}</div></div>`; }
         } finally { S.loading = false; if (S.alive) { el.reload.disabled = false; el.reload.textContent = '刷新'; } }
       };
       S.load = load;
+      S.applyArgs = (nextArgs) => {
+        if (!nextArgs || typeof nextArgs !== 'object') return false;
+        if (!S.data) { S.pendingArgs = { ...nextArgs }; return true; }
+        const hit = applyIncomingArgs(nextArgs, S.data);
+        S.html = Object.create(null); render();
+        if (hit) scrollActiveIntoView();
+        return hit;
+      };
 
       const selectByKey = (key, cardEl) => {
         if (!key) return;
         const wasGrid = S.layout === 'grid';
         if (wasGrid) { S.layout = 'split'; syncLayoutUi(); }
+        if (S.jumpNote) { S.jumpNote = ''; if (S.data) setHtml(el.toolbar, toolbarHtml(S, filterPoolItems(S.view, S.data, { q: S.q, filter: S.filter })), 'toolbar:' + S.view); }
         if (key !== S.selectedKey || wasGrid) { S.selectedKey = key; syncMasterSelection(); el.detail.scrollTop = 0; renderDetailOnly(); }
         if (wasGrid && cardEl && typeof cardEl.scrollIntoView === 'function') { try { cardEl.scrollIntoView({ block: 'nearest', behavior: 'smooth' }); } catch { /* ignore */ } }
       };
       const actions = {
         reload: () => load({ resetDetail: true }),
-        'clear-q': () => { S.q = ''; el.input.value = ''; render(); el.input.focus(); },
-        'clear-filter': () => { S.q = ''; S.filter = 'all'; el.input.value = ''; render(); },
+        'clear-q': () => { S.q = ''; S.jumpNote = ''; el.input.value = ''; render(); el.input.focus(); },
+        'clear-filter': () => { S.q = ''; S.filter = 'all'; S.jumpNote = ''; el.input.value = ''; render(); },
         'retry-detail': (actEl) => { const slug = actEl.getAttribute('data-slug'); if (slug) ensureDetailLoaded(slug, { force: true }); },
         'open-kline-pool': () => {
           const pool = Array.isArray(S.detailPool) ? S.detailPool : [];

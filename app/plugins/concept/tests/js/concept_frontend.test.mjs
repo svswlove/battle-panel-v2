@@ -16,6 +16,7 @@ assert.equal(typeof globalThis.document, 'undefined', 'import 前不应存在全
 import { CONCEPT_CSS, CONCEPT_STYLE_ID, ensureConceptCss } from '../../frontend/css.js';
 import {
   VIEWS,
+  CONCEPT_HERO_TITLE,
   buildConceptStockPool,
   chainStatusMap,
   conceptKeyOf,
@@ -25,6 +26,7 @@ import {
   isIndexCode,
   isPlayableStockCode,
   normalizeStockCode,
+  resolveIncomingConceptArgs,
   splitWatchTitle,
 } from '../../frontend/helpers.js';
 import { masterListHtml, tabsHtml, toolbarHtml } from '../../frontend/list.js';
@@ -226,7 +228,13 @@ test('纯函数：代码归一化、热度分层、观察标题拆分、链位�
   const html = masterListHtml({ view: 'active', data: d }, d.active, conceptKeyOf('active', d.active[0], 0));
   assert.ok(html.includes('pv-card') && html.includes('cp-heat-track') && html.includes('4 成分股'));
   const detHtml = detailPaneHtml({ view: 'active', data: d }, d.active[0], { status: 'ok', html: '<p>正文</p>' });
-  assert.ok(detHtml.includes('多股并列看盘 (4)') && detHtml.includes('cp-md'));
+  assert.ok(detHtml.includes('多股并列看盘 (4)') && detHtml.includes('cp-md') && detHtml.includes('data-k="chain-flow"'));
+  assert.ok(detHtml.indexOf('data-k="chain-flow"') < detHtml.indexOf('data-cpact="open-kline-pool"'), '产业链映射应置于成分股之前便于直达同屏浏览');
+  assert.equal(CONCEPT_HERO_TITLE, '题材图谱 · 产业链追踪');
+  assert.equal(resolveIncomingConceptArgs({ slug: 'AI应用数据要素' }, d).selectedKey, 'active:AI应用数据要素');
+  assert.equal(resolveIncomingConceptArgs({ sectorCode: '886108.TI', sectorName: 'AI应用' }, d).selectedKey, 'active:AI应用数据要素');
+  assert.equal(resolveIncomingConceptArgs({ slug: 'watch:半导体设备/材料' }, d).view, 'watch');
+  assert.equal(resolveIncomingConceptArgs({ slug: '国产DUV光刻机量产' }, d).view, 'archived');
   assert.ok(tabsHtml({ view: 'active', data: d }).includes('data-cptab="watch"'));
   assert.ok(toolbarHtml({ view: 'active', filter: 'all', data: d }, d.active).includes('阶段光谱'));
   assert.equal(resolveSelectedSlug('chain', d.chain[2], d), '国产DUV光刻机量产');
@@ -533,11 +541,18 @@ test('concept 卡片支持 ctx.card.args.slug 预选与 data-open-event 跳事�
     });
     await new Promise((r) => setTimeout(r, 20));
     assert.ok(host.querySelector('.cp-det-title').textContent.includes('AI应用'), '应自动预选 args.slug 对应概念');
+    assert.ok(host.querySelector('[data-k="scope"]').textContent.includes('题材图谱 · 产业链追踪'), '顶栏应常驻显示题材图谱消歧徽标');
+    assert.ok(host.querySelector('[data-k="chain-flow"]'), '直达详情应渲染上游/中游/下游产业链映射');
+    assert.ok(host.querySelector('[data-cpact="open-kline-pool"]'), '直达详情应就绪多股并列看盘按钮');
     const evBtn = host.querySelector('[data-open-event="wuli_ai"]');
     assert.ok(evBtn, '应渲染事件时间轴跳转按钮');
     evBtn.click();
     assert.equal(opened.length, 1);
     assert.deepEqual(opened[0], { cardId: 'event.main', args: { tab: 'timeline', eventId: 'wuli_ai' } });
+    // 验证来自 sector 概念层按 sectorCode + sectorName 二次定位与来源提示
+    card._cp.applyArgs({ slug: '机器人概念', sectorCode: '881167.TI', sectorName: '机器人概念', focusChain: true });
+    assert.ok(host.querySelector('.cp-det-title').textContent.includes('物理AI'));
+    assert.ok(host.querySelector('[data-k="jump-note"]').textContent.includes('机器人概念'));
     await card.unmount();
   } finally {
     delete globalThis.window;

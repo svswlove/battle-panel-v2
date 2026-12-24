@@ -195,6 +195,10 @@ def test_views_and_master_detail_markers() -> None:
         "_klineList",
         "data-open-kline",
         "data-open-amv",
+        "题材图谱 · 产业链追踪",
+        'data-k="scope"',
+        'data-k="chain-flow"',
+        "resolveIncomingConceptArgs",
     ):
         assert marker in all_src, "缺少主从视图/交互契约标识：%s" % marker
 

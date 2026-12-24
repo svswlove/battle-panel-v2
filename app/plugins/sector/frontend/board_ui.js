@@ -3,8 +3,9 @@ import { el, seg, buildPanel, renderDirectory, esc } from './board.js';
 import { LEVEL_NAME } from './compute.js';
 import { vizRows, renderGrid, renderQuad } from './views.js';
 import { renderMainlineView } from './mainline_view.js';
+import { ensureConceptMap, syncConceptCatalog, conceptMatchesFor } from './detail_render.js';
 
-const FOOT_HTML = '<b>口径</b>：板块 = 同花顺 THS 行业（二级 / 三级）+ 概念；活跃市值涨跌幅 = 0AMV 引擎（<b>不复权</b>）环比；真实涨跌幅 = THS 板块指数环比（<b>沪深全A 例外</b>：走通达信 <b>880008 全A等权</b>日线，与实时卡/同花顺一致）。<b>权重</b> = 板块活跃市值 ÷ 大盘活跃市值；<b>权重变化</b> 单位 <b>pp</b>（百分点，非 %）；<b>活跃涨跌</b> = 活跃市值区间涨跌幅（%）。<br><b>读法</b>：<b>权重变化</b> = 板块在活跃市值总量里的<b>份额迁移</b>（<b>相对</b>量：正 = 比大盘强，<b>不等于上涨</b>，也不等于钱流入）；<b>活跃涨跌</b> 答「该板块自己涨跌多少」（<b>绝对</b>）。<b>方向由同一个数决定</b>：权重变化为正 ⇔ 活跃涨跌 > 大盘活跃涨跌，所以「权重涨 + 活跃跌」只在<b>大盘活跃市值下跌</b>时出现，不是独立结构信号。　<b>在榜</b> = 近 30 交易日进过同侧榜（前 / 后 10%）的天数。<br><b>主线徽标</b>：基于 0AMV 主线状态机（<b>主升</b> / <b>回调</b> / <b>观察</b> / <b>走坏</b>；非主线不标），悬停可看分级、在池天数与入出池依据；点顶部「主线池」可看全市场主线与龙头/中军明细。';
+const FOOT_HTML = '<b>口径</b>：板块 = 同花顺 THS 行业（二级 / 三级）+ 概念；活跃市值涨跌幅 = 0AMV 引擎（<b>不复权</b>）环比；真实涨跌幅 = THS 板块指数环比（<b>沪深全A 例外</b>：走通达信 <b>880008 全A等权</b>日线，与实时卡/同花顺一致）。<b>权重</b> = 板块活跃市值 ÷ 大盘活跃市值；<b>权重变化</b> 单位 <b>pp</b>（百分点，非 %）；<b>活跃涨跌</b> = 活跃市值区间涨跌幅（%）。<br><b>读法</b>：<b>权重变化</b> = 板块在活跃市值总量里的<b>份额迁移</b>（<b>相对</b>量：正 = 比大盘强，<b>不等于上涨</b>，也不等于钱流入）；<b>活跃涨跌</b> 答「该板块自己涨跌多少」（<b>绝对</b>）。<b>方向由同一个数决定</b>：权重变化为正 ⇔ 活跃涨跌 > 大盘活跃涨跌，所以「权重涨 + 活跃跌」只在<b>大盘活跃市值下跌</b>时出现，不是独立结构信号。　<b>在榜</b> = 近 30 交易日进过同侧榜（前 / 后 10%）的天数。<br><b>主线徽标</b>：基于 0AMV 主线状态机（<b>主升</b> / <b>回调</b> / <b>观察</b> / <b>走坏</b>；非主线不标），悬停可看分级、在池天数与入出池依据；点顶部「主线池」可看全市场主线与龙头/中军明细。<br><b>概念口径区分</b>：本页「概念」层为<b>同花顺概念板块活跃市值迁移与主力资金异动榜</b>（含 999 自建映射）；若需查看核心题材催化演进、<b>上游→中游→下游产业链映射</b>与题材多股并列看盘，请点行内/详情卡「题材图谱 / 图谱 ›」徽标或顶部子标签前往「题材图谱 · 产业链追踪」。';
 const LV_TAG = { L1: '一级', L2: '二级', L3: '三级', CONCEPT: '概念' };
 const GROUP_ORDER = ['题材', '风格', '政策区域', '自建'];
 
@@ -113,26 +114,97 @@ export function syncSliders(c) {
   c.btnPrev.disabled = c.dayB <= lo; c.btnNext.disabled = c.dayB >= hi; c.btnFirst.disabled = c.dayB === lo && c.dayA === lo; c.btnLast.disabled = c.dayB === hi;
 }
 
+export function openConceptJump(args) {
+  if (typeof document === 'undefined' || typeof CustomEvent !== 'function') return false;
+  return document.dispatchEvent(new CustomEvent('panel:open-card', {
+    detail: { cardId: 'concept.main', args: args || {} },
+    bubbles: true, cancelable: true,
+  }));
+}
+
+function primeConceptLinks(c) {
+  if (c?.catalog) syncConceptCatalog(c.catalog);
+  if (!c?.ctx?.api || typeof c.ctx.api.get !== 'function' || c._cpPrimed) return;
+  c._cpPrimed = true;
+  ensureConceptMap(c.ctx.api).then(() => {
+    if (c.destroyed) return;
+    if (c.catalog) syncConceptCatalog(c.catalog);
+    if (c.level === 'CONCEPT') c._renderDir?.();
+    c._render?.();
+  }).catch(() => {});
+}
+
+function decorateConceptJumps(c) {
+  const host = c?.body;
+  if (!host?.querySelectorAll) return;
+  const makeJumpArgs = (hit, code, name) => ({ slug: hit.slug, name: hit.name, sectorCode: code, sectorName: name, focusChain: true });
+  const makeTip = (hit) => `直达题材图谱 · 产业链追踪：${hit.name}${hit.stage ? `（${hit.stage}）` : ''}${hit.chainTip ? ` ｜ ${hit.chainTip}` : ' ｜ 查看上游/中游/下游映射与多股并列看盘'}`;
+  for (const li of host.querySelectorAll('li.row[data-code]')) {
+    if (li.querySelector('[data-sec-concept]')) continue;
+    const code = li.dataset.code || '', name = li.dataset.name || '', hit = conceptMatchesFor(code, name)[0];
+    const nm = hit && li.querySelector('.nm');
+    if (!nm) continue;
+    const trigger = (ev) => { ev.preventDefault(); ev.stopPropagation(); c._tipHide?.(); openConceptJump(makeJumpArgs(hit, code, name)); };
+    nm.append(el('span', {
+      class: 'sec-cp-pill', role: 'button', tabindex: '0', 'data-sec-concept': hit.slug,
+      style: 'padding:0 5px;font-size:10px;line-height:1.4', title: makeTip(hit),
+      onclick: trigger, onkeydown: (ev) => { if (ev.key === 'Enter' || ev.key === ' ') trigger(ev); },
+    }, '图谱 ›'));
+  }
+  for (const card of host.querySelectorAll('.ml-item[data-code]')) {
+    if (card.querySelector('[data-sec-concept]')) continue;
+    const code = card.dataset.code || '', name = card.dataset.name || '', hit = conceptMatchesFor(code, name)[0];
+    const hd = hit && card.querySelector('.ml-hd');
+    if (!hd) continue;
+    const btn = el('button', {
+      type: 'button', class: 'sec-cp-pill', 'data-sec-concept': hit.slug,
+      style: 'padding:0 6px;font-size:10px;line-height:1.45', title: makeTip(hit),
+      onclick: (ev) => { ev.stopPropagation(); c._tipHide?.(); openConceptJump(makeJumpArgs(hit, code, name)); },
+    }, '图谱·产业链 ›');
+    const scWrap = hd.querySelector('.ml-sc-wrap');
+    if (scWrap) hd.insertBefore(btn, scWrap); else hd.append(btn);
+  }
+}
+
 export function renderDir(c) {
   if (!c._hasL1()) { c.l1Box.hidden = true; return; }
   c.l1Box.hidden = false;
+  primeConceptLinks(c);
   const isConcept = c.level === 'CONCEPT';
   const l1s = [...new Set((c.catalog?.[c._catKey()] || []).filter((m) => m?.l1 && !m.exclude).map((m) => m.l1))]
     .sort((a, b) => (isConcept ? (GROUP_ORDER.indexOf(a) + 1 || 99) - (GROUP_ORDER.indexOf(b) + 1 || 99) : a.localeCompare(b, 'zh')));
   renderDirectory(c.l1Dir, l1s, c.drillL1, (val) => { c.drillL1 = val; c._renderDir(); c._setStatus(); c._render(); });
+  if (isConcept) {
+    c.l1Dir.append(
+      el('span', { class: 'sec-meta-inline', style: 'margin-left:auto' }, '同花顺概念资金异动榜'),
+      el('button', {
+        type: 'button', class: 'sec-cp-pill', 'data-sec-concept': '__all__',
+        title: '切换到「题材图谱 · 产业链追踪」，查看手工维护的核心题材催化阶段、上游→中游→下游产业链映射与多股并列看盘',
+        onclick: (ev) => { ev.stopPropagation(); c._tipHide?.(); openConceptJump({ view: 'active', from: 'sector.concept' }); },
+      }, '题材图谱 · 产业链追踪 ›'),
+    );
+  }
 }
 
 export function onSearch(c) {
   const kw = (c.searchInput.value || '').trim();
   if (!kw) { c.searchDrop.hidden = true; c.searchDrop.innerHTML = ''; return; }
+  primeConceptLinks(c);
   const cat = c.catalog || {};
   const hit = [].concat(cat.l2 || [], cat.l3 || [], cat.concept || [])
     .filter((m) => m && (String(m.name || '').includes(kw) || String(m.code || '').includes(kw))).slice(0, 12);
-  c.searchDrop.innerHTML = hit.length ? hit.map((x) =>
-    `<button class="sd-item" data-lv="${esc(x.level)}" data-code="${esc(x.code)}" data-name="${esc(x.name)}"><span class="sd-lv lv-${esc(String(x.level).toLowerCase())}">${LV_TAG[x.level] || x.level}</span><span class="sd-nm">${esc(x.name)}</span><span class="sd-extra">${x.l1 ? esc(x.l1) : ''}${x.n_members != null ? ` · ${x.n_members}只` : ''}</span></button>`,
-  ).join('') : '<div class="sd-empty">无匹配板块</div>';
+  c.searchDrop.innerHTML = hit.length ? hit.map((x) => {
+    const cp = conceptMatchesFor(x.code, x.name)[0];
+    const cpTag = cp ? `<span class="sec-cp-pill" role="button" tabindex="0" data-sec-concept="${esc(cp.slug)}" style="padding:0 5px;font-size:10px" title="${esc(`直达题材图谱 · 产业链追踪：${cp.name}${cp.stage ? `（${cp.stage}）` : ''}`)}">图谱 ›</span>` : '';
+    return `<button class="sd-item" data-lv="${esc(x.level)}" data-code="${esc(x.code)}" data-name="${esc(x.name)}"><span class="sd-lv lv-${esc(String(x.level).toLowerCase())}">${LV_TAG[x.level] || x.level}</span><span class="sd-nm">${esc(x.name)}</span>${cpTag}<span class="sd-extra">${x.l1 ? esc(x.l1) : ''}${x.n_members != null ? ` · ${x.n_members}只` : ''}</span></button>`;
+  }).join('') : '<div class="sd-empty">无匹配板块</div>';
   c.searchDrop.querySelectorAll('.sd-item').forEach((b) => {
     b.addEventListener('mousedown', (ev) => ev.preventDefault());
+    b.querySelector('[data-sec-concept]')?.addEventListener('click', (ev) => {
+      ev.preventDefault(); ev.stopPropagation();
+      c.searchDrop.hidden = true;
+      openConceptJump({ slug: ev.currentTarget.dataset.secConcept, sectorCode: b.dataset.code, sectorName: b.dataset.name, focusChain: true });
+    });
     b.addEventListener('click', () => { c.searchDrop.hidden = true; c.searchInput.value = b.dataset.name; c._openDetail(b.dataset.code, b.dataset.name, b.dataset.lv); });
   });
   c.searchDrop.hidden = false;
@@ -146,6 +218,7 @@ const panelBase = (c, C, extra) => ({
 
 export function renderMain(c) {
   if (c.destroyed || !c.rankRecent) return;
+  primeConceptLinks(c);
   c.body.textContent = '';
   if (c.view === 'mainline') {
     paintStFilter(c, null); syncTopAux(c);
@@ -155,7 +228,7 @@ export function renderMain(c) {
         el('button', { type: 'button', class: 'sec-qbtn on', style: 'margin-top:8px', onclick: () => { c.view = 'table'; c._paintControls(); c._render(); } }, '前往「资金异动」'));
       c.body.append(box); return;
     }
-    c.body.append(renderMainlineView(c)); return;
+    c.body.append(renderMainlineView(c)); decorateConceptJumps(c); return;
   }
   const C = c._buildCompute(), name = LEVEL_NAME[c.level] || c.level, lists = C.computeBoardLists(c.dayB);
   if (c.view === 'table') {
@@ -163,7 +236,7 @@ export function renderMain(c) {
     const wrap = el('div', { class: 'panels' });
     const common = panelBase(c, C, { idxMode: false, mainlineMap: c.mainline?.by_code || {}, onOpen: (code, nm) => c._openDetail(code, nm, c.level), mlTableFilter: c.mlTableFilter });
     wrap.append(buildPanel({ ...common, side: 'in', title: name + ' · 活跃市值变化 前10%' }), buildPanel({ ...common, side: 'out', title: name + ' · 活跃市值变化 后10%' }));
-    c.body.append(wrap); return;
+    c.body.append(wrap); decorateConceptJumps(c); return;
   }
   if (lists.warmup) { c.body.append(el('div', { class: 'rb-empty' }, `该日历史不足 ${c._effectiveWin()} 天（窗口未填满），请往后选日期`)); return; }
   let scope = lists;

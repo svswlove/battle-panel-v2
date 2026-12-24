@@ -34,7 +34,7 @@ export const CARD_COLS = [
 
 const SCORE = { state: 'idle', map: {}, secMap: {}, secOk: false, asof: null, stale: false, reason: '', promise: null };
 const PC_STATE = { state: 'idle', badges: {}, protos: {}, res: {}, asof: null, promise: null };
-const CONCEPT_REF = { map: {}, promise: null };
+const CONCEPT_REF = { state: 'idle', raw: null, map: {}, byToken: {}, catalogNames: {}, hasCatalog: false, lastCat: null, promise: null };
 const code6Of = (code) => String(code ?? '').split('.')[0];
 
 export function ensureScore(api) {
@@ -93,21 +93,146 @@ export function buildRoleAndPcFilterBar(rows0, state) {
   return `<div class="sec-role-filter" role="group" aria-label="龙头中军与完美图筛选">${parts.join('')}</div>`;
 }
 
-export function ensureConceptMap(api) {
-  if (CONCEPT_REF.promise) return CONCEPT_REF.promise;
-  return (CONCEPT_REF.promise = api.get('/api/concept.json').then((d) => {
-    const out = {}, add = (code, item) => { if (!code || !item?.slug) return; const arr = out[code] || (out[code] = []); if (!arr.some((x) => x.slug === item.slug)) arr.push(item); };
-    if (d && d.ok !== false) {
-      for (const a of (d.active || [])) { const meta = { name: a.name, slug: a.slug, stage: a.stage_short || a.stage || '' }; for (const s of (a.sectors_list || [])) add(s?.code, meta); }
-      for (const x of (d.archived || [])) if (x?.mainline?.code) add(x.mainline.code, { name: x.name, slug: x.slug, stage: '已归档' });
+const normSecCode = (code) => {
+  const s = String(code || '').trim().toUpperCase();
+  if (!s) return '';
+  return /^(?:88\d|999)\d{3}$/.test(s) ? s + '.TI' : s;
+};
+const splitTopicTitle = (raw) => {
+  const s = String(raw || '').trim(), idx = s.search(/[（(]/);
+  return idx > 0 ? (s.slice(0, idx).trim() || s) : s;
+};
+const normTopicKey = (raw) => {
+  const s = String(raw || '').trim().toLowerCase().replace(/[\s\u3000]+/g, '')
+    .replace(/\uff08/g, '(').replace(/\uff09/g, ')').replace(/[\u2160-\u216b]+$/g, '');
+  return s.length > 2 && (s.endsWith('概念') || s.endsWith('板块')) ? s.slice(0, -2) : s;
+};
+const normLooseKey = (raw) => String(raw || '').trim().toLowerCase().replace(/[\s\u3000·・/、]+/g, '');
+const topicPartsOf = (name, slug) => {
+  const base = splitTopicTitle(name || '');
+  return [...new Set([slug, name, base, ...String(base || '').split(/[/、·・]/)].map(normTopicKey).filter((t) => t.length >= 2))];
+};
+
+function rebuildConceptIndex() {
+  const d = CONCEPT_REF.raw, out = {}, byTok = {}, allMetas = [];
+  if (!d || d.ok === false) { CONCEPT_REF.map = out; CONCEPT_REF.byToken = byTok; return; }
+  const chainByLoose = Object.create(null);
+  for (const ch of (d.chain || [])) {
+    if (!ch?.name) continue;
+    const rec = { name: ch.name, tip: `上游：${ch.up || '—'} → 中游：${ch.mid || '—'} → 下游：${ch.down || '—'}` };
+    const k1 = normLooseKey(ch.name), k2 = normLooseKey(splitTopicTitle(ch.name));
+    if (k1) chainByLoose[k1] = rec;
+    if (k2 && !chainByLoose[k2]) chainByLoose[k2] = rec;
+  }
+  const addCode = (code, meta) => {
+    const c = normSecCode(code);
+    if (!c || !meta?.slug) return;
+    const arr = out[c] || (out[c] = []);
+    if (!arr.some((x) => x.slug === meta.slug)) arr.push(meta);
+  };
+  const regMeta = (meta) => {
+    allMetas.push(meta);
+    for (const tk of (meta.tokens || [])) {
+      const arr = byTok[tk] || (byTok[tk] = []);
+      if (!arr.some((x) => x.slug === meta.slug)) arr.push(meta);
     }
-    CONCEPT_REF.map = out; return CONCEPT_REF;
-  }).catch(() => CONCEPT_REF));
+  };
+  const coveredLoose = new Set();
+  for (const a of (d.active || [])) {
+    if (!a?.name && !a?.slug) continue;
+    const k1 = normLooseKey(a.name), k2 = normLooseKey(splitTopicTitle(a.name)), ch = chainByLoose[k1] || chainByLoose[k2] || null;
+    if (k1) coveredLoose.add(k1); if (k2) coveredLoose.add(k2);
+    const meta = { name: a.name || a.slug, slug: a.slug || a.name, stage: a.stage_short || a.stage || '', kind: 'active', hasChain: !!ch, chainTip: ch ? ch.tip : '', tokens: topicPartsOf(a.name, a.slug) };
+    regMeta(meta);
+    for (const s of (a.sectors_list || [])) addCode(s?.code, meta);
+    if (a.mainline?.code) addCode(a.mainline.code, meta);
+  }
+  for (const x of (d.archived || [])) {
+    if (!x?.name && !x?.slug) continue;
+    const k1 = normLooseKey(x.name), k2 = normLooseKey(splitTopicTitle(x.name)), ch = chainByLoose[k1] || chainByLoose[k2] || null;
+    if (k1) coveredLoose.add(k1); if (k2) coveredLoose.add(k2);
+    const meta = { name: x.name || x.slug, slug: x.slug || x.name, stage: '已归档', kind: 'archived', hasChain: !!ch, chainTip: ch ? ch.tip : '', tokens: topicPartsOf(x.name, x.slug) };
+    regMeta(meta);
+    for (const s of (x.sectors_list || [])) addCode(s?.code, meta);
+    if (x.mainline?.code) addCode(x.mainline.code, meta);
+  }
+  for (const ch of (d.chain || [])) {
+    const k1 = normLooseKey(ch?.name);
+    if (!k1 || coveredLoose.has(k1)) continue;
+    coveredLoose.add(k1);
+    regMeta({ name: ch.name, slug: 'chain:' + ch.name, stage: '产业链', kind: 'chain', hasChain: true, chainTip: `上游：${ch.up || '—'} → 中游：${ch.mid || '—'} → 下游：${ch.down || '—'}`, tokens: topicPartsOf(ch.name, '') });
+  }
+  for (const w of (d.watch || [])) {
+    const wTitle = splitTopicTitle(w?.name);
+    if (!wTitle) continue;
+    const ch = chainByLoose[normLooseKey(w.name)] || chainByLoose[normLooseKey(wTitle)] || null;
+    const stage = w.kind === 'bull' ? '观察·偏多' : (w.kind === 'bear' ? '观察·偏空' : '观察池');
+    const meta = { name: wTitle, slug: 'watch:' + wTitle, stage, kind: 'watch', hasChain: !!ch, chainTip: ch ? ch.tip : (w.question || ''), tokens: topicPartsOf(wTitle, '') };
+    regMeta(meta);
+    for (const c of (w.codes || [])) addCode(c, meta);
+    for (const s of (w.sectors_list || [])) addCode(s?.code, meta);
+    for (const m of String(w.sectors || '').matchAll(/\b((?:88\d|999)\d{3})(?:\.TI)?\b/gi)) addCode(m[1] + '.TI', meta);
+  }
+  for (const [rawCode, cname] of Object.entries(d.sector_map?.codes || {})) {
+    const lk = normLooseKey(splitTopicTitle(cname));
+    const hit = lk && allMetas.find((m) => normLooseKey(m.name) === lk || normLooseKey(splitTopicTitle(m.name)) === lk);
+    if (hit) addCode(rawCode, hit);
+  }
+  for (const [cCode, bName] of Object.entries(CONCEPT_REF.catalogNames)) {
+    for (const tk of topicPartsOf(bName, '')) for (const meta of (byTok[tk] || [])) addCode(cCode, meta);
+    const arr = out[cCode], bTk = normTopicKey(bName);
+    if (arr && arr.length > 1 && bTk) arr.sort((p, q) => Number(q.tokens.includes(bTk)) - Number(p.tokens.includes(bTk)));
+  }
+  CONCEPT_REF.map = out; CONCEPT_REF.byToken = byTok;
 }
 
-export const conceptBadgesHtml = (code) => ((code && CONCEPT_REF.map[code]) || []).slice(0, 2).map((c) =>
-  `<button type="button" class="sec-cp-pill" data-sec-concept="${esc(c.slug)}" title="打开概念追踪：${esc(c.name)}${c.stage ? `（${esc(c.stage)}）` : ''}">概念：${esc(c.name)}${c.stage ? ` · ${esc(c.stage)}` : ''}</button>`,
-).join('');
+export function syncConceptCatalog(catalog) {
+  if (!catalog || CONCEPT_REF.lastCat === catalog) return CONCEPT_REF;
+  CONCEPT_REF.lastCat = catalog;
+  for (const m of [...(catalog.l2 || []), ...(catalog.l3 || []), ...(catalog.concept || [])]) {
+    const c = normSecCode(m?.code);
+    if (c && m?.name) CONCEPT_REF.catalogNames[c] = String(m.name);
+  }
+  CONCEPT_REF.hasCatalog = Object.keys(CONCEPT_REF.catalogNames).length > 0;
+  if (CONCEPT_REF.raw) rebuildConceptIndex();
+  return CONCEPT_REF;
+}
+
+export function ensureConceptMap(api) {
+  if (CONCEPT_REF.promise) return CONCEPT_REF.promise;
+  if (!api || typeof api.get !== 'function') return Promise.resolve(CONCEPT_REF);
+  const pConcept = api.get('/api/concept.json').catch(() => null);
+  const pCat = CONCEPT_REF.hasCatalog ? Promise.resolve(null) : api.get('/catalog').catch(() => null);
+  return (CONCEPT_REF.promise = Promise.all([pConcept, pCat]).then(([d, cat]) => {
+    if (cat && !CONCEPT_REF.hasCatalog) syncConceptCatalog(cat);
+    if (d && d.ok !== false) { CONCEPT_REF.raw = d; CONCEPT_REF.state = 'ok'; rebuildConceptIndex(); }
+    else { CONCEPT_REF.state = 'none'; CONCEPT_REF.promise = null; }
+    return CONCEPT_REF;
+  }).catch(() => { CONCEPT_REF.promise = null; return CONCEPT_REF; }));
+}
+
+export function resetConceptMapForTest() {
+  return Object.assign(CONCEPT_REF, { state: 'idle', raw: null, map: {}, byToken: {}, catalogNames: {}, hasCatalog: false, lastCat: null, promise: null });
+}
+
+export function conceptMatchesFor(code, name) {
+  const c = normSecCode(code), nm = String(name || (c && CONCEPT_REF.catalogNames[c]) || '').trim();
+  const out = (c && CONCEPT_REF.map[c]) ? CONCEPT_REF.map[c].slice() : [];
+  if (nm) {
+    for (const tk of topicPartsOf(nm, '')) {
+      for (const meta of (CONCEPT_REF.byToken[tk] || [])) if (!out.some((x) => x.slug === meta.slug)) out.push(meta);
+    }
+    const bTk = normTopicKey(nm);
+    if (out.length > 1 && bTk) out.sort((p, q) => Number(q.tokens.includes(bTk)) - Number(p.tokens.includes(bTk)));
+  }
+  return out;
+}
+
+export const conceptBadgesHtml = (code, name) => conceptMatchesFor(code, name).slice(0, 2).map((c) => {
+  const chainTag = c.hasChain ? ' · 产业链' : '';
+  const tip = `直达题材图谱 · 产业链追踪：${c.name}${c.stage ? `（${c.stage}）` : ''}${c.chainTip ? ` ｜ ${c.chainTip}` : ''}（一键查看上游/中游/下游映射与多股并列看盘）`;
+  return `<button type="button" class="sec-cp-pill" data-sec-concept="${esc(c.slug)}" title="${esc(tip)}">题材图谱：${esc(c.name)}${c.stage ? ` · ${esc(c.stage)}` : ''}${chainTag} ›</button>`;
+}).join('');
 
 export function liveBadgeHtml(live, phase, date, asof, prefix) {
   if (!live) return '';

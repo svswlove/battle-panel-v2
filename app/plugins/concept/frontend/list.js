@@ -1,4 +1,4 @@
-// 概念追踪 · 顶部视图胶囊、阶段光谱筛选条与左侧概念热度卡列表（import 期零 DOM 副作用）
+// 题材图谱 · 产业链追踪 · 顶部视图胶囊、阶段光谱筛选条与左侧题材热度卡列表（import 期零 DOM 副作用）
 import {
   CHAIN_FILTERS, HEAT_FILTERS, VIEWS, WATCH_FILTERS, buildConceptStockPool,
   chainStatusMap, conceptKeyOf, countConceptTargets, esc, findMatchingChain,
@@ -45,7 +45,7 @@ const fchipsHtml = (defs, cur, cnt, withCls = true) => defs.map(([k, l]) =>
 
 export function toolbarHtml(S, filtered) {
   const d = S.data || {}, view = S.view, list = Array.isArray(d[view]) ? d[view] : [];
-  let chipsHtml = '<span class="cp-cnt-stat">历史已归档概念 · 保留复检与产业链笔记</span>', specHtml = '';
+  let chipsHtml = '<span class="cp-cnt-stat">历史已归档题材 · 保留复检记录与产业链上下游图谱</span>', specHtml = '';
   if (view === 'active') {
     const c = d.counts || {};
     const cnt = { all: list.length, hot: c.hot || list.filter((x) => x.heat === 'hot').length, warm: c.warm || list.filter((x) => x.heat === 'warm').length, cool: c.cool || list.filter((x) => x.heat === 'cool').length };
@@ -58,8 +58,10 @@ export function toolbarHtml(S, filtered) {
   } else if (view === 'chain') {
     const st = chainStatusMap(d);
     chipsHtml = fchipsHtml(CHAIN_FILTERS, S.filter, { all: list.length, linked: list.filter((x) => st.has(String(x.name || '').trim())).length, stocked: list.filter((x) => buildConceptStockPool('chain', x, d).length > 0).length }, false);
+    specHtml = '<span class="cp-cnt-stat">上游 → 中游 → 下游 · 点标的直达 K 线并列</span>';
   }
-  return `<div class="cp-toolbar-l">${chipsHtml}</div><div class="cp-toolbar-r">${specHtml}<span class="cp-cnt-stat">显示 <b>${Array.isArray(filtered) ? filtered.length : 0}</b> / ${list.length} 项</span></div>`;
+  const jumpHtml = S.jumpNote ? `<span class="cp-cnt-pill" data-k="jump-note" title="由板块页一键联动定位">${esc(S.jumpNote)}</span>` : '';
+  return `<div class="cp-toolbar-l">${chipsHtml}${jumpHtml}</div><div class="cp-toolbar-r">${specHtml}<span class="cp-cnt-stat">显示 <b>${Array.isArray(filtered) ? filtered.length : 0}</b> / ${list.length} 项</span></div>`;
 }
 
 const cardShell = ({ cls, key, idx, slug, name, title, sub, badgeCls, badgeTxt, heatLbl, heatTip, fillCls, pct, extraPills, summaryHtml, footLeft, footRight, selected }) =>
@@ -77,7 +79,7 @@ function activeCard(a, idx, data, selectedKey) {
   return cardShell({
     cls: hi.cls, key, idx, slug: a.slug, name: a.name, title: a.name, badgeCls: hi.cls, badgeTxt: a.stage_short || a.stage || '—',
     heatLbl: hi.label, heatTip: `阶段热度指示：${hi.label}`, fillCls: hi.cls, pct: hi.pct,
-    extraPills: `<span class="cp-cnt-pill" title="共关联 ${cnt.playable} 只可看盘成分股">${cnt.total} 成分股</span>${a.mainline ? mainlineBadgeHtml(a.mainline) : (firstSec ? `<span class="cp-cnt-pill">▤ ${esc(firstSec.name)}</span>` : '')}${a.event ? eventBadgeHtml(a.event) : ''}`,
+    extraPills: `<span class="cp-cnt-pill" title="共关联 ${cnt.playable} 只可看盘成分股">${cnt.total} 成分股</span>${findMatchingChain(a, data) ? '<span class="cp-cnt-pill" title="已建档上游→中游→下游产业链映射">产业链</span>' : ''}${a.mainline ? mainlineBadgeHtml(a.mainline) : (firstSec ? `<span class="cp-cnt-pill">▤ ${esc(firstSec.name)}</span>` : '')}${a.event ? eventBadgeHtml(a.event) : ''}`,
     summaryHtml: a.next_node ? (top ? `${top} — ${esc(a.next_node)}` : esc(a.next_node)) : (top || '暂无最新跟踪摘要'),
     footLeft: `<div class="cp-mcard-chips">${preview || '<span class="cp-empty-chip">暂无核心标的</span>'}${det.length > 3 ? `<span class="cp-cnt-pill">+${det.length - 3}</span>` : ''}</div>`,
     footRight: `更新 ${esc(a.updated || '—')}${a.slug ? ' · 笔记 ›' : ''}`, selected: key === selectedKey,
@@ -119,7 +121,7 @@ function archivedCard(x, idx, data, selectedKey) {
 }
 export function masterListHtml(S, filtered, selectedKey) {
   const list = Array.isArray(filtered) ? filtered : [], d = S.data || {};
-  if (!list.length) return '<div class="cp-state-box pv-card card"><div class="cp-empty">当前筛选条件下暂无匹配的概念条目。</div><button type="button" class="cp-btn is-primary" data-cpact="clear-filter">清空筛选条件</button></div>';
+  if (!list.length) return '<div class="cp-state-box pv-card card"><div class="cp-empty">当前筛选条件下暂无匹配的题材图谱条目（若需查看同花顺 390 概念资金异动榜，请切至「板块 → 概念」层）。</div><button type="button" class="cp-btn is-primary" data-cpact="clear-filter">清空筛选条件</button></div>';
   if (S.view === 'active') return list.map((a, i) => activeCard(a, i, d, selectedKey)).join('');
   if (S.view === 'watch') return list.map((w, i) => watchCard(w, i, selectedKey)).join('');
   if (S.view === 'chain') { const st = chainStatusMap(d); return list.map((x, i) => chainCard(x, i, d, st, selectedKey)).join(''); }
