@@ -157,7 +157,7 @@ export function buildEvoHtml(st, cfg) {
     const clearBtn = (st.range && st.range.a != null && st.range.b != null)
       ? '<button class="evo-bf" data-act="evo-clear" title="清除时间区间框选">清除框选</button>' : '';
     return `${staleWarn}<div class="evo-split evo-board-only"><div class="evo-pane">`
-      + `<div class="evo-hd"><h3 class="evo-h">板块贡献演变${rightMeta}</h3><span class="evo-ctl">${seg('evo-dir', [['pos', '正向'], ['neg', '负向'], ['all', '正负对比']], st.dir)}<span class="evo-k">排序</span>${seg('evo-srt', [['contrib', '指数贡献'], ['amv', 'AMV涨跌']], st.srt)}${bfBtn}${clearBtn}</span></div>`
+      + `<div class="evo-hd">${rightMeta}<span class="evo-ctl">${seg('evo-dir', [['pos', '正向'], ['neg', '负向'], ['all', '正负对比']], st.dir)}<span class="evo-k">排序</span>${seg('evo-srt', [['contrib', '指数贡献'], ['amv', 'AMV涨跌']], st.srt)}${bfBtn}${clearBtn}</span></div>`
       + `<div class="evo-cw">${contribChart(st, cfg)}${rankHtml(st, sel, cfg)}</div><div class="evo-card" hidden></div></div></div>`;
   }
   const idxOn = idxOnList(st), sub = isAmv ? amvTxt : (idxOn.length ? idxOn.map((p) => p[1]).join(' / ') : '六指数待选');

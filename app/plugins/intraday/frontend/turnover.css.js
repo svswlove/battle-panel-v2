@@ -23,6 +23,17 @@ export const TURNOVER_CSS = `
 .it-card .to-kv .to-val{font-weight:700;font-size:0.92rem;text-align:right;font-family:var(--font-mono);font-variant-numeric:tabular-nums}
 .it-card .to-kv .up{color:var(--up)}
 .it-card .to-kv .down{color:var(--down)}
+.it-card .it-macro-top .it-turnover-host{flex:1 1 auto;justify-content:space-between;gap:4px}
+.it-card .it-macro-top .to-cards{grid-template-columns:minmax(0,1.05fr) minmax(0,1fr);gap:8px;flex:1 1 auto;align-items:stretch}
+.it-card .it-macro-top .to-cards > .it-to-card:nth-child(3){grid-column:2;grid-row:1 / span 2}
+.it-card .it-macro-top .it-to-card{padding:7px 9px}
+.it-card .it-macro-top .it-to-card .it-to-h{font-size:0.71rem;margin-bottom:3px}
+.it-card .it-macro-top .to-cards .to-chart{min-height:84px;max-height:112px}
+.it-card .it-macro-top .it-to-card .it-tbl-b{font-size:0.72rem}
+.it-card .it-macro-top .it-to-card .it-tbl-b th,.it-card .it-macro-top .it-to-card .it-tbl-b td{padding:2px 4px;line-height:1.3}
+.it-card .it-macro-top .to-kv{margin-top:3px}
+.it-card .it-macro-top .to-kv .to-val{font-size:0.86rem}
+@media (max-width:1180px){.it-card .it-macro-top .to-cards{grid-template-columns:minmax(0,1fr)}.it-card .it-macro-top .to-cards > .it-to-card:nth-child(3){grid-column:auto;grid-row:auto}}
 @media (max-width:1024px){.it-card .it-sector-split{grid-template-columns:minmax(0,1fr)}}
 `;
 

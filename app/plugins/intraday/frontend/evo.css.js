@@ -28,7 +28,7 @@ export const EVO_CSS = `
 .it-card .evo-breadth-dn, .it-card .evo-bar-fill.down { background:var(--down); }
 .it-card .evo-cw { flex:1 1 auto; display:flex; gap:10px; align-items:stretch; max-height:none; min-height:0; }
 .it-card .evo-cw .st-chart { flex:1 1 auto; min-width:0; height:100%; }
-.it-card .evo-rank { flex:0 0 222px; display:flex; flex-direction:column; justify-content:space-between; gap:3px; max-height:none; overflow-y:auto; padding-right:2px; }
+.it-card .evo-rank { flex:0 0 222px; display:flex; flex-direction:column; justify-content:space-between; gap:3px; max-height:none; overflow-x:hidden; overflow-y:auto; padding-right:2px; }
 .it-card .evo-rank-row { display:grid; grid-template-columns:7px minmax(52px,1fr) 64px 48px; align-items:center; gap:5px; padding:4px 6px; border-radius:var(--radius-sm); cursor:pointer; font-size:0.71rem; line-height:1.45; transition:background 140ms ease, opacity 140ms ease; }
 .it-card .evo-rank-row:hover, .it-card .evo-rank-row.hi { background:var(--card); }
 .it-card .evo-rank-row.sel { background:var(--accent-bg); outline:1px solid var(--accent); }
@@ -37,7 +37,13 @@ export const EVO_CSS = `
 .it-card .evo-bar-fill { position:absolute; top:0; bottom:0; border-radius:var(--radius-pill); transition:left 140ms ease, width 140ms ease; }
 .it-card .evo-rank-val { text-align:right; font-size:0.68rem; }
 .it-card .evo-split.evo-board-only { grid-template-columns:minmax(0,1fr); }
-.it-card .it-sector-top-split .evo-rank { flex:0 0 186px; }
+.it-card .it-sector-top-split .evo-split { flex:1 1 auto; min-height:0; }
+.it-card .it-sector-top-split .evo-pane { background:transparent; border:0; border-radius:0; padding:0; flex:1 1 auto; min-height:0; }
+.it-card .it-sector-top-split .evo-hd { margin-bottom:6px; gap:6px; }
+.it-card .it-sector-top-split .evo-hd > .evo-meta { margin-left:0; }
+.it-card .it-sector-top-split .evo-cw { gap:8px; }
+.it-card .it-sector-top-split .evo-rank { flex:0 0 210px; overflow-x:hidden; overflow-y:auto; padding-right:0; }
+.it-card .it-sector-top-split .evo-rank-row { grid-template-columns:7px minmax(0,1fr) 44px 44px; gap:5px; padding:2px 5px; font-size:0.7rem; line-height:1.35; }
 @media (max-width:1320px) { .it-card .it-sector-top-split .evo-cw { flex-direction:column; } .it-card .it-sector-top-split .evo-rank { flex:0 0 auto; } }
 @media (max-width:960px) { .it-card .evo-split { grid-template-columns:minmax(0,1fr); } .it-card .evo-cw { flex-direction:column; max-height:none; } .it-card .evo-rank { flex:0 0 auto; max-height:none; } }
 `;
