@@ -252,7 +252,7 @@ def test_sim_enabled_full_20_plugins_and_routes(
         nav_items = _run_node_nav_items(plugins)
         assert [it["key"] for it in nav_items] == FULL_14_NAV_KEYS
         dash_nav = next(it for it in nav_items if it["key"] == "dashboard::dashboard.main")
-        assert dash_nav["label"] == "模拟道场"
+        assert dash_nav["label"] == "账户 / 道场"
         assert [st["key"] for st in (dash_nav.get("subTabs") or [])] == [
             "dashboard::dashboard.main",
             "sim::sim.main",

@@ -14,10 +14,7 @@
   },
   "frontend": {
     "module": "frontend.js",
-    "cards": [
-      {"id": "amv.main", "title": "活跃市值", "slot": "main", "order": 30},
-      {"id": "amv.hcl", "title": "HCL 离散度", "slot": "main", "order": 35}
-    ]
+    "cards": []
   },
   "data": {
     "read": ["amv_board.db", "ths_board.db"],

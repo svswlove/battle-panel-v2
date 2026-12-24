@@ -147,7 +147,7 @@ EXPECTED_RAIL_LABELS = [
     "自选",
     "选股",
     "复盘",
-    "模拟道场",
+    "账户 / 道场",
     "伙伴",
     "预警",
     "后台",
@@ -160,14 +160,11 @@ EXPECTED_SUBTABS = {
     ],
     "sector::sector.board": [
         {"key": "sector::sector.board", "label": "板块"},
-        {"key": "concept::concept.main", "label": "概念"},
+        {"key": "concept::concept.main", "label": "题材图谱"},
     ],
     "daxiao::daxiao.main": [
         {"key": "daxiao::daxiao.main", "label": "大霄观测台"},
-        {"key": "valuation::valuation.main", "label": "个股估值"},
-    ],
-    "selection::selection.main": [
-        {"key": "selection::selection.main", "label": "选股"},
+        {"key": "valuation::valuation.main", "label": "PEG成长"},
     ],
     "dashboard::dashboard.main": [
         {"key": "dashboard::dashboard.main", "label": "仪表盘"},
@@ -191,6 +188,7 @@ def test_live_plugins_keep_exact_14_nav_tabs_in_order() -> None:
     for standalone_key in (
         "thermometer::thermometer.main",
         "watchlist::watchlist.main",
+        "selection::selection.main",
         "review::review.main",
         "agent_arena::agent_arena.main",
         "alert::alert.main",

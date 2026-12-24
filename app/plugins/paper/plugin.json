@@ -8,14 +8,7 @@
   "kind": "domain",
   "frontend": {
     "module": "frontend.js",
-    "cards": [
-      {
-        "id": "paper.main",
-        "title": "模拟交易",
-        "slot": "main",
-        "order": 45
-      }
-    ]
+    "cards": []
   },
   "backend": {
     "module": "backend",

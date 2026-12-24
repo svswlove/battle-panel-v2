@@ -404,10 +404,7 @@ def test_manifest_bumped_with_card() -> None:
     assert data["version"] == "0.2.2"
     assert data["frontend"]["module"] == "frontend.js"
     cards = data["frontend"]["cards"]
-    assert [c["id"] for c in cards] == ["paper.main"]
-    assert cards[0]["slot"] == "main"
-    assert cards[0]["order"] == 45
-    assert cards[0]["title"] == "模拟交易"   # 2026-11-07：纸面交易 → 模拟交易
+    assert cards == []  # 2026-12-24 第5单：无侧栏入口幽灵卡退居幕后，后端 100% 保留
 
 
 def test_manifest_backend_untouched() -> None:

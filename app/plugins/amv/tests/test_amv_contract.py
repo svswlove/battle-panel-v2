@@ -58,8 +58,7 @@ def test_manifest_valid():
     assert m.id == "amv"
     assert m.panel_read == ("amv_live", "amv_regime_latest", "position_cap_latest", "amv_breadth_latest", "all_a_latest")
     assert sorted(m.data_read) == ["amv_board.db", "ths_board.db"]
-    assert m.frontend.cards[0].id == "amv.main"
-    assert [c.id for c in m.frontend.cards] == ["amv.main", "amv.hcl"]
+    assert [c.id for c in m.frontend.cards] == []  # 2026-12-24 第5单：无侧栏入口幽灵卡退居幕后，后端 100% 保留
 
 class FakeCtx:
     def __init__(self, panels=None, db_path=None, jsons=None):
