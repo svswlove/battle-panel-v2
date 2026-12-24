@@ -1,6 +1,8 @@
 # Historical Bugs → Property-Based Tests Traceability Map
 
-Complete 100% traceability matrix mapping all **127 historical commits** matching `git log --grep=fix -i` in `panel-v2` to deterministic, zero-external-dependency property-based tests (powered by [`app/tests/_prop.py`](../app/tests/_prop.py)).
+Complete 100% traceability matrix mapping **127 active fix commits** to deterministic, zero-external-dependency property-based tests (powered by [`app/tests/_prop.py`](../app/tests/_prop.py)).
+
+Counting rule (aligned with `app/tests/test_historical_bugs_pbt.py`): the validator runs `git log --grep=fix -i` and excludes commit subjects whose leading type is metadata-only (`test|docs|chore|ci|style|refactor|perf:`, regex at `test_historical_bugs_pbt.py:224`). That leaves 127 active fix commits, all mapped below. One extra historical row (`0fc863c`, `test(mount): ...`) is retained in the table for reference even though the validator excludes it, so the table has 128 rows in total.
 
 ## Test Suite Layout
 
@@ -14,11 +16,12 @@ Complete 100% traceability matrix mapping all **127 historical commits** matchin
 | `app/tests/pbt_security_contracts.py` | Review/concept/alert/news XSS & SVG path containment, `check_panel_consistency` C1/C2, frontend ESM/STYLE_ID/theme/DOM contracts, ops freshness/off-hours, desktop workspace guard & CI hygiene |
 | `app/tests/test_historical_bugs_pbt.py` | Pytest entrypoint, framework self-tests, and 100% traceability gate against this document |
 
-## Complete 127/127 Commit Matrix
+## Complete 127/127 Active Fix Commits Matrix
 
 | Commit | Date | Root Cause | Property Invariant | Test Function |
 |---|---|---|---|---|
-| `b0ef1a2` | 2026-12-24 | `defaultTab=penetration` deep link already marked the tab activated so `onActivate`/`penJump` never ran, `index_amv.load` duplicated catalog/rank_recent/board_flow/summary on concurrent calls, SVG date label was unescaped, sector mainline view kept a dead `INDEX` button, and `bfTimers` grew without release | Deep-link focus fires once, inflight `load` dedups by params, SVG text escaped, dead `INDEX` entry removed, timer ids released | `test_pbt_frontend_esm_style_theme_and_dom_contracts` |
+| `34c5888` | 2026-12-24 | `intraday/frontend.js` read `ctx?.args?.tab`, but shell `makeCtx` only exposes `ctx.card.args`, so the `defaultTab=penetration` deep link left `penJump` null in production; `evo.bfMark` could still schedule timers after unbind; `index_amv` rendered `s.n_calc` unescaped | Mount-level test asserts deep-link mount via `ctx.card.args` activates the penetration tab and calls `focusIntraday` once, normal tab switches do not refocus, and a plain mount stays on index (`app/plugins/intraday/tests/test_deep_link.py`); the mapped PBT guards only the static frontend contracts | `test_pbt_frontend_esm_style_theme_and_dom_contracts` |
+| `b0ef1a2` | 2026-12-24 | `defaultTab=penetration` deep link already marked the tab activated so `onActivate`/`penJump` never ran, `index_amv.load` duplicated catalog/rank_recent/board_flow/summary on concurrent calls, SVG date label was unescaped, sector mainline view kept a dead `INDEX` button, and `bfTimers` grew without release | The mapped PBT only asserts static frontend ESM/style/DOM structural contracts; it does not assert deep-link focus-once, inflight load dedup, escaping of these fields, `INDEX` removal or timer release at runtime — deep-link focus-once is now covered separately by `app/plugins/intraday/tests/test_deep_link.py` | `test_pbt_frontend_esm_style_theme_and_dom_contracts` |
 | `6b981cd` | 2026-12-24 | `index_amv` ALL-row pinning, force refresh, and evo range sync polish regressions | Frontend ESM/DOM and style contracts preserved | `test_pbt_frontend_esm_style_theme_and_dom_contracts` |
 | `ace3dbe` | 2026-12-24 | Homework stock labels duplicated, action fallback unescaped, table unwrapped, `_handleChange` unguarded | Frontend ESM/DOM and style contracts preserved | `test_pbt_frontend_esm_style_theme_and_dom_contracts` |
 | `eab8b95` | 2026-12-24 | Replay future-date `/api/p/news/list` clamped the requested date to the replay day, leaking that day's rows instead of an empty set | Future-date news queries return an empty set under replay (fail-closed PIT veil) | `test_pbt_blind_synth_dates_and_alias_non_leakage` |
