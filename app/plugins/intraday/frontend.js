@@ -243,7 +243,7 @@ export default {
               const inReplay = isReplayNow();
               const pSummary = (sameDayTick && !inReplay) ? Promise.resolve(undefined) : safeGet('/summary');
               const pSector = needSector ? loadSector(force || (simTick && inReplay) || !!opts.dateChanged) : Promise.resolve();
-              await indexgrid.load(S.grid, S.intraday && S.intraday.market_quotes);
+              await indexgrid.load(S.grid, S.intraday && S.intraday.market_quotes, force);
               if (!S.alive || myBg !== bgSeq) return;
               syncHeroShared();
               const pHero = hero.load(S.hero, { force, sharedSeries: S.grid?.today, skipGlobal: sameDayTick && !inReplay });

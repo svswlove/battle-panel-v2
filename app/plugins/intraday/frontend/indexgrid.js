@@ -57,6 +57,7 @@ function applyMode(st) {
   st.dom.grid?.classList.toggle('ig-off', isKline || isAmv);
   if (st.dom.kgrid) { st.dom.kgrid.classList.toggle('ig-off', !isKline); st.dom.kgrid.setAttribute('data-cols', String(st.cols)); }
   st.dom.amvHost?.classList.toggle('ig-off', !isAmv);
+  st.dom.note?.classList.toggle('ig-off', isAmv || !st.note);
   st.compactEl?.classList.add('ig-off');
   if (st.dom.tool) {
     st.dom.colsGrp?.classList.toggle('ig-off', isAmv);
@@ -72,7 +73,7 @@ function applyMode(st) {
 
 function setNote(st, text) {
   const t = text || '';
-  if (st.dom.note && st.note !== t) { st.note = t; st.dom.note.textContent = t; st.dom.note.classList.toggle('ig-off', !t); }
+  if (st.dom.note && st.note !== t) { st.note = t; st.dom.note.textContent = t; st.dom.note.classList.toggle('ig-off', st.mode === 'amv' || !t); }
 }
 
 function ensureCells(st) {
@@ -253,13 +254,13 @@ async function loadBase(st, list) {
   } finally { if ((st.clockSeq || 0) === seq) st.baseLoading = false; }
 }
 
-export async function load(st, quotes) {
+export async function load(st, quotes, force = false) {
   if (!st?.alive || !st.api) return;
   st.codes = normalizeCodes(quotes, st.order); ensureCells(st);
   if (st.mode === 'kline') igKline.loadKline(st);
-  if (st.mode === 'amv' && st.amv) indexAmv.load(st.amv, false);
-  if (!st.codes.length) { paint(st); setNote(st, '行情未就绪（market_quotes 为空），暂无可对比的指数'); return; }
-  if (typeof document !== 'undefined' && document.hidden) return;
+  const pAmv = (st.mode === 'amv' && st.amv) ? indexAmv.load(st.amv, !!force) : null;
+  if (!st.codes.length) { paint(st); setNote(st, '行情未就绪（market_quotes 为空），暂无可对比的指数'); if (pAmv) await pAmv; return; }
+  if (typeof document !== 'undefined' && document.hidden) { if (pAmv) await pAmv; return; }
   const ac = new AbortController();
   if (st.inflight) st.inflight.abort();
   st.inflight = ac;
@@ -273,6 +274,7 @@ export async function load(st, quotes) {
   paint(st);
   setNote(st, errCount ? `${errCount} 个指数分时取数失败（保留上一拍，未编造）` : '');
   if (okCount) loadBase(st, list).then(() => { if (st.alive && !ac.signal.aborted) paint(st); }).catch(() => {});
+  if (pAmv) await pAmv;
 }
 
 export function unbind(st) {

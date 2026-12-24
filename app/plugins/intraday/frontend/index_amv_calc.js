@@ -99,6 +99,7 @@ export function sortIndexRows(rows, sortKey = 'dw', sortDir = -1) {
   const dir = sortDir === 1 ? 1 : -1;
   const fieldMap = { weight: 'weightPct', dw: 'dwPp', amv_pct: 'amvPct', real_pct: 'realPct', diverge: 'diverge' };
   arr.sort((a, b) => {
+    if ((a.code === 'ALL') !== (b.code === 'ALL')) return a.code === 'ALL' ? -1 : 1;
     if (sortKey === 'name') return dir * String(a.name || '').localeCompare(String(b.name || ''), 'zh');
     const fk = fieldMap[sortKey] || 'dwPp';
     const va = isFin(a[fk]) ? Number(a[fk]) : null;

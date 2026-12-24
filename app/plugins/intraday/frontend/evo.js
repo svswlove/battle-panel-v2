@@ -75,7 +75,7 @@ function drawCross(st, svg, gidx) {
   const N = +svg.dataset.n, idx = toLocal(svg, gidx);
   if (idx == null || idx < 0 || idx > N - 1) { g.setAttribute('display', 'none'); g.innerHTML = ''; return; }
   if (!(N > 0)) return;
-  const px = pxOf(st, svg, gidx).toFixed(1), H = svg.viewBox.baseVal.height;
+  const px = pxOf(st, svg, gidx).toFixed(1), H = svg.viewBox?.baseVal?.height || Number((svg.getAttribute('viewBox') || '').split(/\s+/)[3]) || EVO_CHART_H;
   g.innerHTML = `<line x1="${px}" y1="0" x2="${px}" y2="${H}" class="evo-cross-v"/>`;
   g.setAttribute('display', 'inline');
 }
@@ -86,7 +86,7 @@ function drawRange(st, svg, ga, gb) {
   const N = +svg.dataset.n, a = toLocal(svg, ga), b = toLocal(svg, gb);
   if (ga == null || !(N > 0) || (a < 0 && b < 0) || (a > N - 1 && b > N - 1)) { g.setAttribute('display', 'none'); g.innerHTML = ''; return; }
   const a2 = Math.max(0, Math.min(N - 1, a ?? 0)), b2 = Math.max(0, Math.min(N - 1, b ?? a2));
-  const X = (i) => pxOf(st, svg, toGlobal(svg, i)), H = svg.viewBox.baseVal.height;
+  const X = (i) => pxOf(st, svg, toGlobal(svg, i)), H = svg.viewBox?.baseVal?.height || Number((svg.getAttribute('viewBox') || '').split(/\s+/)[3]) || EVO_CHART_H;
   const x1 = Math.min(X(a2), X(b2)), x2 = Math.max(X(a2), X(b2)), s1 = x1.toFixed(1), s2 = x2.toFixed(1);
   g.innerHTML = `<rect class="evo-range-band" x="${s1}" y="0" width="${Math.max(1, x2 - x1).toFixed(1)}" height="${H}"/>`
     + `<line class="evo-range-edge" x1="${s1}" y1="0" x2="${s1}" y2="${H}"/><line class="evo-range-edge" x1="${s2}" y1="0" x2="${s2}" y2="${H}"/>`;
@@ -160,6 +160,7 @@ export function paint(st) {
     const t = st.el?.ownerDocument?.elementFromPoint(st.mouse.x, st.mouse.y) || null;
     if (hitCode(st, t) !== st.hover) st.hover = null;
   }
+  if (hasRange(st)) { applyRange(st); cardUpdate(st, null, null); rankSync(st, null); }
   applyHl(st); fitH();
 }
 export const repaint = paint;
@@ -214,7 +215,7 @@ export function bind(st) {
     const inside = inEvo(ev.target);
     if (st.rangeDrag && st.range) {
       const svg = findSvg(ev.target) || st.body?.querySelector('svg.st-chart[data-evo]'), i = svg ? idxAt(st, svg, ev.clientX) : null;
-      if (i != null) { st.range.b = i; applyRange(st); cardUpdate(st, null, ev); }
+      if (i != null) { st.range.b = i; applyRange(st); cardUpdate(st, null, ev); rankSync(st, null); }
     }
     if (!inside) return;
     st.mouse = { x: ev.clientX, y: ev.clientY };
@@ -266,12 +267,12 @@ export function bind(st) {
     if (ev.button === 2 && st.rangeDrag) {
       st.rangeDrag = false;
       if (hasRange(st) && Math.abs(st.range.b - st.range.a) < 1) { st.range = null; applyRange(st); emitRange(st); paint(st); }
-      else emitRange(st);
+      else { paint(st); emitRange(st); }
       return;
     }
     if (st.drag) st.drag = null;
   }, opt);
-  window.addEventListener('keydown', (ev) => { if (!st.wrap?.closest?.('[hidden]') && ev.key === 'Escape' && st.range) clearRange(st); }, opt);
+  window.addEventListener('keydown', (ev) => { if (!st.body?.closest?.('[hidden]') && ev.key === 'Escape' && st.range) clearRange(st); }, opt);
 }
 
 export function unbind(st) {

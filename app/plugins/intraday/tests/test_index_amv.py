@@ -42,6 +42,15 @@ def test_index_amv_dom_interactions_and_replay_reset() -> None:
     assert out["amvBarShownInAmv"] is True
     assert out["regimeText"] == "大盘多头 · 仓位上限 80%"
     assert out["rowsCount"] == 12
+    assert out["firstRowDefault"] == "ALL"
+    assert out["secondRowCode"] and out["secondRowCode"] != "ALL"
+    assert out["firstRowAmvDesc"] == "ALL"
+    assert out["firstRowAmvAsc"] == "ALL"
+    assert out["firstRowName"] == "ALL"
+    assert out["cachedNoRefetch"] is True
+    assert out["noteHiddenInAmv"] is True
+    assert out["forceRefetched"] is True
+    assert out["noteHiddenAfterForce"] is True
     assert out["hasDetailChart"] is True
     assert out["hasContribBars"] is True
     assert out["hasTopStock"] is True
@@ -51,3 +60,16 @@ def test_index_amv_dom_interactions_and_replay_reset() -> None:
     assert out["dpDetail"] == {"idxId": "000300.SH"}
     assert out["resetRefetched"] is True
     assert out["cssInjected"] is True
+    assert out["evoClearBtnImmediate"] is True
+    assert out["evoRangeDisplayAfterUp"] == "inline"
+    assert out["evoRangeHasRectAfterUp"] is True
+    assert out["evoRangeEventAfterUp"] is True
+    assert out["evoDragSynced"] is True
+    assert out["evoRangeValChanged"] is True
+    assert out["evoClearBtnAfterRepaint"] is True
+    assert out["evoRangeDisplayAfterRepaint"] == "inline"
+    assert out["evoRangeHasRectAfterRepaint"] is True
+    assert out["evoValPreservedAfterRepaint"] is True
+    assert out["evoRangeClearedByEsc"] is True
+    assert out["evoRangeCallbackNullOnEsc"] is True
+    assert out["evoValRestoredAfterEsc"] is True
