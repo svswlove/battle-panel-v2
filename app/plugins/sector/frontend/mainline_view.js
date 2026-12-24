@@ -199,7 +199,6 @@ export function renderMainlineView(c) {
       tbL.append(el('button', { type: 'button', class: 'sec-qbtn' + (dedupOn ? ' on-ml' : ''), title: `概念去重折叠：${nOrig} 概念 → ${rawClusters.length} 独立簇，点击切换平铺`, onclick: () => { c.mlDedup = !dedupOn; c._render(); } }, dedupOn ? `去重折叠 ${rawClusters.length}簇` : '原始平铺'));
     }
   }
-  tbL.append(el('button', { type: 'button', class: 'sec-qbtn', title: '跳转到各大指数双栏全景（上证/沪深全A/创业板等）', onclick: () => { c.level = 'INDEX'; c.view = 'table'; c.drillL1 = null; c._paintControls(); c._loadAll(); } }, '各大指数 ›'));
   const searchInp = el('input', { type: 'search', class: 'ml-search', placeholder: isThemesTab ? '搜赛道、行业概念或龙头/中军…' : '搜板块或龙头/中军个股…', 'aria-label': '筛选主线板块或龙头中军', value: c.mlQuery || '' });
   tbR.append(searchInp);
   const sortBtns = [];

@@ -167,7 +167,12 @@ export const repaint = paint;
 
 function bfMark(st, s, ms) {
   st.bfState = s; paint(st);
-  if (ms) st.bfTimers.push(setTimeout(() => { if (st.bfState === s) { st.bfState = ''; paint(st); } }, ms));
+  if (!ms) return;
+  const id = setTimeout(() => {
+    st.bfTimers = (st.bfTimers || []).filter((t) => t !== id);
+    if (st.bfState === s) { st.bfState = ''; paint(st); }
+  }, ms);
+  st.bfTimers.push(id);
 }
 async function reloadTrack(st) { if (st.hooks?.reloadTrack) await st.hooks.reloadTrack(); paint(st); }
 

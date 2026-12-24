@@ -166,6 +166,9 @@ export default {
         },
       });
       workbench.bind(S.wb);
+      // 深链 defaultTab=penetration：createState 已把该 tab 记入 activated，首次切换不会触发 onActivate；
+      // mount 后强制激活一次，保证 penJump 的 focusIntraday 一定执行（S.penJumpDone 防重复）。
+      if (penJump) workbench.activateTab(S.wb, 'penetration', { force: true });
       S.onDpFocus = (ev) => {
         if (!S.alive || !S.wb) return;
         const d = ev?.detail || {};

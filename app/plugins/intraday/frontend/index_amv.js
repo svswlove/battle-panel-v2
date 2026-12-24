@@ -40,6 +40,7 @@ export function createState(host, opts = {}) {
     detailSeq: 0,
     ac: null,
     offTheme: null,
+    inflight: null,
   };
 }
 
@@ -155,15 +156,7 @@ async function loadDetail(st, code, force = false) {
   paint(st);
 }
 
-export async function load(st, force = false) {
-  if (!st?.alive || !st.api) return;
-  const now = Date.now();
-  const needBase = force || !st.catalog || !st.rankRecent || (now - st.rankAt) >= TTL_MS;
-  const flowHit = st.flowCache.get(st.winN);
-  const needFlow = force || !flowHit || (now - flowHit.at) >= TTL_MS;
-  const needSum = force || !st.summary || (now - st.summaryAt) >= TTL_MS;
-  if (!needBase && !needFlow && !needSum) { paint(st); await loadDetail(st, st.selCode, false); return; }
-
+async function runLoad(st, { force, winN, needBase, needFlow, needSum }) {
   const seq = ++st.reqSeq;
   st.err = '';
   const sharedSpark = st.getSpark?.();
@@ -171,13 +164,13 @@ export async function load(st, force = false) {
   const [cat, rr, fl, sum] = await Promise.all([
     needBase ? safeGet(st.api, '/api/p/sector/catalog') : Promise.resolve(undefined),
     needBase ? safeGet(st.api, '/api/p/sector/rank_recent?level=INDEX&days=80') : Promise.resolve(undefined),
-    needFlow ? safeGet(st.api, `/api/p/sector/board_flow?level=INDEX&period=${st.winN}`) : Promise.resolve(undefined),
+    needFlow ? safeGet(st.api, `/api/p/sector/board_flow?level=INDEX&period=${winN}`) : Promise.resolve(undefined),
     needSum ? safeGet(st.api, '/api/p/amv/summary') : Promise.resolve(undefined),
   ]);
   if (!st.alive || seq !== st.reqSeq) return;
   if (cat !== undefined) { if (cat?.__error) st.err = cat.__error; else st.catalog = cat; }
   if (rr !== undefined) { if (rr?.__error) st.err = rr.__error; else { st.rankRecent = rr; st.rankAt = Date.now(); } }
-  if (fl !== undefined && !fl?.__error) st.flowCache.set(st.winN, { data: fl, at: Date.now() });
+  if (fl !== undefined && !fl?.__error) st.flowCache.set(winN, { data: fl, at: Date.now() });
   if (sum !== undefined && !sum?.__error) { st.summary = sum; st.summaryAt = Date.now(); }
 
   const codes = (st.catalog?.index || []).filter((x) => x && !x.exclude && x.code).map((x) => x.code);
@@ -186,10 +179,27 @@ export async function load(st, force = false) {
     const sp = await safeGet(st.api, '/api/p/sector/spark?level=INDEX&codes=' + encodeURIComponent(missSpark.join(',')));
     if (st.alive && seq === st.reqSeq && sp && !sp.__error) { Object.assign(st.sparkCache, sp); st.sparkAt = Date.now(); }
   }
-  const rows = sortIndexRows(buildIndexRows(st.catalog, st.rankRecent, st.flowCache.get(st.winN)?.data || null, st.winN), st.sortKey, st.sortDir);
+  const rows = sortIndexRows(buildIndexRows(st.catalog, st.rankRecent, st.flowCache.get(winN)?.data || null, winN), st.sortKey, st.sortDir);
   if (rows.length && !rows.some((r) => r.code === st.selCode)) st.selCode = rows[0].code;
   paint(st);
   if (st.selCode) await loadDetail(st, st.selCode, force);
+}
+
+export async function load(st, force = false) {
+  if (!st?.alive || !st.api) return;
+  const now = Date.now();
+  const winN = st.winN;
+  const needBase = force || !st.catalog || !st.rankRecent || (now - st.rankAt) >= TTL_MS;
+  const flowHit = st.flowCache.get(winN);
+  const needFlow = force || !flowHit || (now - flowHit.at) >= TTL_MS;
+  const needSum = force || !st.summary || (now - st.summaryAt) >= TTL_MS;
+  if (!needBase && !needFlow && !needSum) { paint(st); await loadDetail(st, st.selCode, false); return; }
+  // inflight 去重：同参数（force/所需段/窗口）并发 load 复用同一 Promise，不重复请求四接口
+  const key = `${force ? 1 : 0}|${needBase ? 1 : 0}|${needFlow ? 1 : 0}|${needSum ? 1 : 0}|${winN}`;
+  if (st.inflight && st.inflight.key === key) return st.inflight.p;
+  const p = runLoad(st, { force, winN, needBase, needFlow, needSum });
+  st.inflight = { key, p };
+  try { await p; } finally { if (st.inflight && st.inflight.p === p) st.inflight = null; }
 }
 
 export async function setWindow(st, winN) {
@@ -208,7 +218,7 @@ export async function selectCode(st, code) {
 
 export function resetCache(st) {
   if (!st) return;
-  st.reqSeq += 1; st.detailSeq += 1;
+  st.reqSeq += 1; st.detailSeq += 1; st.inflight = null;
   st.rankRecent = null; st.rankAt = 0;
   st.flowCache.clear(); st.detailCache.clear();
   st.sparkCache = Object.create(null); st.sparkAt = 0;

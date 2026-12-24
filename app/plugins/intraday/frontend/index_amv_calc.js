@@ -1,5 +1,5 @@
 /** intraday 卡 · 宽基指数 AMV 迁移视图 · 纯计算与 SVG 图表层（无 DOM / 无 fetch / 零裸色）。 */
-import { num } from './format.js';
+import { num, esc } from './format.js';
 
 export const AMV_PERIODS = [1, 3, 5, 10, 20];
 export const AMV_DEFAULT_WIN = 3;
@@ -192,7 +192,7 @@ export function buildDetailChart(seriesDoc, klineDoc) {
     .filter((v, idx, arr) => arr.indexOf(v) === idx)
     .map((idx, pos, arr) => {
       const anchor = pos === 0 ? 'start' : (pos === arr.length - 1 ? 'end' : 'middle');
-      return `<text class="iamv-xtx" x="${X(idx).toFixed(1)}" y="${H - 5}" text-anchor="${anchor}">${String(dates[idx] || '').slice(5)}</text>`;
+      return `<text class="iamv-xtx" x="${X(idx).toFixed(1)}" y="${H - 5}" text-anchor="${anchor}">${esc(String(dates[idx] || '').slice(5))}</text>`;
     }).join('');
 
   const svgHtml = `<svg class="iamv-svg" viewBox="0 0 ${W} ${H}" preserveAspectRatio="xMidYMid meet" role="img" aria-label="近60日AMV与MA10趋势图">`
