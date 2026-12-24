@@ -168,7 +168,6 @@ EXPECTED_SUBTABS = {
     ],
     "selection::selection.main": [
         {"key": "selection::selection.main", "label": "选股"},
-        {"key": "perfect_chart::perfect_chart.main", "label": "完美图"},
     ],
     "dashboard::dashboard.main": [
         {"key": "dashboard::dashboard.main", "label": "仪表盘"},

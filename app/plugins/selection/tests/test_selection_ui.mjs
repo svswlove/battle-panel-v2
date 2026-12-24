@@ -310,6 +310,10 @@ function createMockEnv(opts = {}) {
   let quotesHandler = opts.quotesHandler || (() => ({
     ok: true, asof: '15:00', trade_date: '20261210', phase: 'post_close', frozen_close: true, quotes: {},
   }));
+  let pcMetaHandler = opts.pcMetaHandler || null;
+  let pcRowsHandler = opts.pcRowsHandler || null;
+  let pcMapHandler = opts.pcMapHandler || null;
+  let trafficHandler = opts.trafficHandler || null;
 
   const slotsList = [
     { id: 'default', name: '本机私有', kind: 'default', desc: '本机主力快照', builtin: true, runnable: false, editable: false, has_snapshot: true, snapshot_date: '2026-12-10', generated_at: '2026-12-10 18:05:00', hits: 9 },
@@ -372,10 +376,27 @@ function createMockEnv(opts = {}) {
         };
       }
       if (path === '/api/p/score/hints_map') {
+        if (opts.hintsMap) return JSON.parse(JSON.stringify(opts.hintsMap));
         return { available: true, asof: '2026-12-10', map: { '600001': [4, 2, [], ['板块核心'], '结构良好', '', '', 86, 1] } };
       }
       if (path.startsWith('/api/p/score/strategy_map?strat=')) {
         return { available: true, map: { '600001': [91.0, 2, ['主升']] } };
+      }
+      if (path === '/api/p/perfect_chart/map') {
+        if (pcMapHandler) return JSON.parse(JSON.stringify(pcMapHandler(path)));
+        throw new Error('404 perfect_chart/map');
+      }
+      if (path === '/api/p/perfect_chart/meta') {
+        if (pcMetaHandler) return JSON.parse(JSON.stringify(pcMetaHandler(path)));
+        return { ok: true, available: false, reason: '未生成' };
+      }
+      if (path.startsWith('/api/p/perfect_chart/rows?')) {
+        if (pcRowsHandler) return JSON.parse(JSON.stringify(pcRowsHandler(path)));
+        return { ok: true, rows: [] };
+      }
+      if (path === '/api/panic' || path === '/api/p/amv/regime' || path === '/api/p/amv/breadth') {
+        if (trafficHandler) return JSON.parse(JSON.stringify(trafficHandler(path)));
+        throw new Error('404 ' + path);
       }
       throw new Error('Unexpected GET ' + path);
     },
@@ -423,6 +444,10 @@ function createMockEnv(opts = {}) {
     setPrefsPostFail: (msg) => { prefsPostFail = msg; },
     setPrefsReadbackTamper: (fn) => { prefsReadbackTamper = fn; },
     setQuotesHandler: (fn) => { quotesHandler = fn; },
+    setPcMetaHandler: (fn) => { pcMetaHandler = fn; },
+    setPcRowsHandler: (fn) => { pcRowsHandler = fn; },
+    setPcMapHandler: (fn) => { pcMapHandler = fn; },
+    setTrafficHandler: (fn) => { trafficHandler = fn; },
     getServerPrefs: () => serverPrefs,
   };
 }
@@ -1267,6 +1292,216 @@ try {
     const note2 = root.querySelector('.sel-warn').textContent;
     assert.ok(note2.includes('盘中预估') && !note2.includes('未在本次盘中现算范围内'), '切回现算组应恢复正常文案：' + note2);
     await card.unmount();
+  });
+
+  await test('26. 规则选股激活 [✦ 完美图] 组级过滤胶囊（同战法 >=75%、按组记忆、× 单清与重置）', async () => {
+    window.localStorage.clear();
+    const env26 = createMockEnv({
+      pcMapHandler: () => ({
+        ok: true,
+        asof: '2026-12-10',
+        map: {
+          '600001': ['B1', 88.4, 'S', 88.4, 20.0, 0, 86.0, 15.0, 1, 0.65],
+          '600002': ['BRICK', 83.0, 'A', 62.0, 15.0, 0, 83.0, 12.0, 0, 1.35],
+          '300003': ['B1', 76.2, 'A', 76.2, 10.0, 0, 12.0, 10.0, 0, 0.90],
+        },
+        protos: { '600001': { B1: '白线缩量回踩B1', BRICK: '红一砖启动' }, '600002': { BRICK: '绿转红企稳砖' } },
+        res: { '600001': ['B1×砖型图共振'] },
+      }),
+    });
+    await card.mount(root, { api: env26.api, plugin: { id: 'selection' }, card: { id: 'selection.main' }, log() {} });
+    assert.deepEqual(visibleCodes(root), ['600001.SH', '600002.SH', '300003.SZ', '688004.SH', '600005.SH']);
+
+    click(root.querySelector('[data-act="toggle-fbar"]'));
+    const pcBtn = root.querySelector('.sel-fbar [data-toggle="pconly"]');
+    assert.ok(pcBtn && pcBtn.textContent.includes('✦ 完美图'), '筛选栏必须提供 [✦ 完美图] 胶囊');
+    click(pcBtn);
+    assert.ok(root.querySelector('.sel-fbar [data-toggle="pconly"]').classList.contains('on'));
+    // 600002 的 BRICK=83.0 但 B1=62.0 < 75，严格按同战法尺子过滤，仅剩 600001(88.4%) 与 300003(76.2%)
+    assert.deepEqual(visibleCodes(root), ['600001.SH', '300003.SZ']);
+
+    // 切到砖形图：组级独立记忆，砖形图未开 pconly，应显示全部 2 只
+    click(root.querySelector('.sel-tabs [data-g="砖形图"]'));
+    assert.ok(!root.querySelector('.sel-fbar [data-toggle="pconly"]').classList.contains('on'));
+    assert.deepEqual(visibleCodes(root), ['600001.SH', '600002.SH']);
+
+    // 切回 B1：保持开启；收起抽屉后渲染 .sel-atag，支持 × 单清
+    click(root.querySelector('.sel-tabs [data-g="B1"]'));
+    assert.deepEqual(visibleCodes(root), ['600001.SH', '300003.SZ']);
+    click(root.querySelector('[data-act="toggle-fbar"]'));
+    const clrBtn = root.querySelector('[data-clear-filter="pconly"]');
+    assert.ok(clrBtn, '收起抽屉应显示 ✦ 完美图 活跃标签 × 按钮');
+    click(clrBtn);
+    assert.deepEqual(visibleCodes(root), ['600001.SH', '600002.SH', '300003.SZ', '688004.SH', '600005.SH']);
+
+    // 再次开启并通过「更多筛选 -> 重置本组」复位
+    click(root.querySelector('[data-act="toggle-fbar"]'));
+    click(root.querySelector('.sel-fbar [data-toggle="pconly"]'));
+    assert.deepEqual(visibleCodes(root), ['600001.SH', '300003.SZ']);
+    click(root.querySelector('.sel-fbar [data-panel="more"]'));
+    click(root.querySelector('.sel-panels [data-act="reset-all"]'));
+    assert.deepEqual(visibleCodes(root), ['600001.SH', '600002.SH', '300003.SZ', '688004.SH', '600005.SH']);
+    await card.unmount();
+  });
+
+  await test('27. 完美图海选模式：三模式持久化、懒加载 6 组标签、交通灯横幅、好看的陷阱与筛选/选股池/K线池复用', async () => {
+    window.localStorage.clear();
+    let lastRowsUrl = '';
+    const env27 = createMockEnv({
+      hintsMap: {
+        available: true,
+        asof: '2026-12-10',
+        mainline_grades: { '601888': 'A' },
+        map: {
+          '600001': [4, 2, [], ['板块核心'], '结构良好', 88.5, 'S', 86, 1],
+          '601888': [0, 3, [['bad', '高位巨量长阴出货']], [], '疑似主力派发', 52.0, 'C', 40, 8, 'red'],
+        },
+      },
+      pcMetaHandler: () => ({
+        ok: true,
+        available: true,
+        asof: '2026-12-10',
+        mtime: 1700000100,
+        universe_scored: 5120,
+        resonance_candidates: 12,
+        refresh_script: 'perfect_chart_refresh',
+        strategy_counts: {
+          B1: { S: 5, A: 14, active: 40 },
+          B2: { S: 3, A: 8, active: 25 },
+          B3: { S: 1, A: 4, active: 11 },
+          BRICK: { S: 6, A: 19, active: 52 },
+          NEEDLE: { S: 2, A: 7, active: 18 },
+        },
+      }),
+      pcRowsHandler: (path) => {
+        lastRowsUrl = path;
+        if (path.includes('strategy=RESONANCE')) {
+          return {
+            ok: true,
+            rows: [{
+              code6: '600001', ts_code: '600001.SH', name: '龙头科技', best_strategy: 'B1', best_score: 91.2,
+              resonance_tags: ['B1×砖型图共振'], close: 10.5, pct_chg: 2.5, r_vol_1d: 0.62, kdj_j: 8.5, mcap_yi: 120,
+              rulers: { B1: { score: 91.2, sub_prototype: '白线缩量回踩B1' } },
+            }],
+          };
+        }
+        return {
+          ok: true,
+          rows: [
+            {
+              code6: '600001', ts_code: '600001.SH', name: '龙头科技', _view_strategy: 'B1', _view_score: 89.5,
+              _view_proto: '白线缩量回踩B1', resonance_tags: ['B1×砖型图共振'], close: 10.5, pct_chg: 2.5, r_vol_1d: 0.62, kdj_j: 8.5, mcap_yi: 120,
+            },
+            {
+              code6: '601888', ts_code: '601888.SH', name: '诱多庄股', _view_strategy: 'B1', _view_score: 86.4,
+              _view_proto: '黄线回踩B1', dirty_flags: [], close: 22.3, pct_chg: -3.2, r_vol_1d: 1.45, kdj_j: 11.0, mcap_yi: 35,
+            },
+          ],
+        };
+      },
+      trafficHandler: (path) => {
+        if (path === '/api/panic') return { panic: 74.5, state: '强势' };
+        if (path === '/api/p/amv/regime') return { state: '多', asof: '2026-12-10' };
+        if (path === '/api/p/amv/breadth') return { market: { ratio: 0.642 } };
+        return null;
+      },
+    });
+    await card.mount(root, { api: env27.api, plugin: { id: 'selection' }, card: { id: 'selection.main' }, log() {} });
+    // 首屏规则选股模式严守懒加载，不拉 /meta 与 /rows
+    assert.ok(!env27.calls.get.some((p) => p.startsWith('/api/p/perfect_chart/meta') || p.startsWith('/api/p/perfect_chart/rows')));
+    assert.equal(root.querySelectorAll('.sel-modewrap [data-mode]').length, 3);
+
+    click(root.querySelector('[data-mode="pc"]'));
+    await sleep(30);
+    assert.equal(window.localStorage.getItem('sel_mode_v1'), 'pc');
+    assert.ok(lastRowsUrl.includes('strategy=B1') && lastRowsUrl.includes('min_score=70') && lastRowsUrl.includes('exclude_dirty=1'));
+
+    // 阶段二交通灯横幅（绿灯）与 6 分组 Tab 徽章
+    const ban = root.querySelector('.sel-pc-banner');
+    assert.ok(!ban.hidden && ban.classList.contains('is-green') && ban.textContent.includes('绿灯 · 顺风窗口') && ban.textContent.includes('74.5'));
+    const pcTabs = Array.from(root.querySelectorAll('.sel-tabs [data-pc-tab]'));
+    assert.deepEqual(pcTabs.map((b) => b.getAttribute('data-pc-tab')), ['B1', 'B2', 'B3', 'BRICK', 'NEEDLE', 'RESONANCE']);
+    assert.ok(pcTabs[0].textContent.includes('19') && pcTabs[5].textContent.includes('12'));
+
+    // 行渲染、好看的陷阱提示与 K 线并列池透传
+    assert.deepEqual(visibleCodes(root), ['600001.SH', '601888.SH']);
+    const trapCard = root.querySelector('.sel-rows [data-code="601888.SH"]');
+    const cleanCard = root.querySelector('.sel-rows [data-code="600001.SH"]');
+    assert.ok(trapCard.classList.contains('is-trap') && trapCard.textContent.includes('⚠ 好看的陷阱'), '匹配度>=75%且v6红灯须提示好看的陷阱');
+    assert.ok(!cleanCard.classList.contains('is-trap'));
+    assert.equal(cleanCard._klineList && cleanCard._klineList.length, 2, 'K线多股并列池必须同步透传');
+
+    // 排除脏图开关切换
+    click(root.querySelector('[data-pc-toggle="nodirty"]'));
+    await sleep(25);
+    assert.ok(lastRowsUrl.includes('exclude_dirty=0'));
+
+    // 复用流通市值筛选与 ★ 选股池二次确认入池
+    click(root.querySelector('[data-act="toggle-fbar"]'));
+    click(root.querySelector('.sel-fbar [data-panel="mcap"]'));
+    click(root.querySelector('.sel-panels [data-act="mcap-ge40"]'));
+    assert.deepEqual(visibleCodes(root), ['600001.SH'], '35亿市值标的应被 ≥40亿 滤除');
+    click(root.querySelector('.sel-panels [data-mcap-preset="none"]'));
+    assert.deepEqual(visibleCodes(root), ['600001.SH', '601888.SH']);
+
+    const starBtn = root.querySelector('.sel-rows [data-pool="601888.SH"]');
+    click(starBtn);
+    assert.equal(starBtn.getAttribute('data-arm'), '1');
+    click(starBtn);
+    await sleep(30);
+    assert.ok(env27.calls.post.some((x) => x.path === '/api/p/watchlist/add' && x.body.code === '601888.SH'));
+
+    // 切到共振精选 + 紧凑列表视图
+    click(root.querySelector('.sel-tabs [data-pc-tab="RESONANCE"]'));
+    await sleep(25);
+    click(root.querySelector('[data-viewmode="list"]'));
+    assert.deepEqual(visibleCodes(root), ['600001.SH']);
+    assert.ok(root.querySelector('.sel-rows .sel-r[data-code="600001.SH"]'));
+    await card.unmount();
+  });
+
+  await test('28. 完美图海选：缺产物一键生成轮询刷新、阶段二 404 静默降级与 SimReplay 回放态保护', async () => {
+    window.localStorage.clear();
+    window.localStorage.setItem('sel_mode_v1', 'pc');
+    let metaReady = false;
+    let replayOn = false;
+    window.__v2SimShell = { isReplay: () => replayOn };
+    const env28 = createMockEnv({
+      pcMetaHandler: () => (metaReady
+        ? { ok: true, available: true, asof: '2026-12-10', mtime: 1700000999, universe_scored: 5120, resonance_candidates: 3, strategy_counts: { B1: { S: 1, A: 2 } } }
+        : { ok: true, available: false, reason: '完美图快照尚未生成', refresh_script: 'perfect_chart_refresh' }),
+      pcRowsHandler: () => ({
+        ok: true,
+        rows: metaReady ? [{ code6: '600001', ts_code: '600001.SH', name: '龙头科技', _view_strategy: 'B1', _view_score: 88.0, close: 10.5, pct_chg: 2.5, mcap_yi: 120 }] : [],
+      }),
+    });
+    try {
+      await card.mount(root, { api: env28.api, plugin: { id: 'selection' }, card: { id: 'selection.main' }, log() {} });
+      // 阶段二端点全部 404 时静默降级，不弹错误条
+      assert.equal(root.querySelector('.sel-err').hidden, true);
+      assert.ok(root.querySelector('.sel-pc-banner').textContent.includes('择时数据暂缺'));
+      assert.ok(root.querySelector('.sel-empty-box').textContent.includes('纯量价完美图产物尚未生成'));
+
+      // SimReplay 回放态开启时禁用重算按钮
+      replayOn = true;
+      await card.onSimClockChange({ dateChanged: false, revealChanged: false });
+      assert.equal(root.querySelector('.sel-pc-banner [data-act="pc-refresh"]').disabled, true);
+      assert.equal(root.querySelector('.sel-empty-box [data-act="pc-refresh"]').disabled, true);
+
+      // 恢复实盘态后点击「立即生成完美图」，触发 run-script 并轮询 /meta 自动渲染结果
+      replayOn = false;
+      await card.onSimClockChange({ dateChanged: false, revealChanged: false });
+      assert.equal(root.querySelector('.sel-empty-box [data-act="pc-refresh"]').disabled, false);
+      setTimeout(() => { metaReady = true; }, 80);
+      click(root.querySelector('.sel-empty-box [data-act="pc-refresh"]'));
+      await sleep(1450);
+      assert.ok(env28.calls.post.some((x) => x.path === '/api/shell/run-script' && x.body.name === 'perfect_chart_refresh'));
+      assert.deepEqual(visibleCodes(root), ['600001.SH']);
+    } finally {
+      delete window.__v2SimShell;
+      window.localStorage.clear();
+      await card.unmount();
+    }
   });
 } finally {
   if (card._sel) await card.unmount();

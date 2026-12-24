@@ -1,7 +1,7 @@
 // 选股卡偏好状态、过滤与视图排序计算
 import { POOLS, LIVE_GROUPS } from './css.js';
 import { isNum, boardOf, isST, sortRows, scoreInfo } from './cells.js';
-import { pcHitForRow } from './perfect_chart.js';
+import { pcHitForRow, PC_TABS } from './perfect_chart.js';
 
 export const MA_DEFAULTS = { kdjOn: false, maOn: false, jMax: 13, shortOverLong: 0.995, closeOverLong: 0.995 };
 export const ZG_CLEAN_GROUPS = new Set(['B1', 'B2', 'B3', '单针', '砖形图']);
@@ -86,6 +86,7 @@ export function createPrefsAndFilter(S) {
     if (typeof raw.boardOn === 'boolean') o.boardOn = raw.boardOn;
     if (raw.ntype && typeof raw.ntype === 'object') o.ntype = { on: !!raw.ntype.on };
     if (typeof raw.zgClean === 'boolean') o.zgClean = raw.zgClean;
+    if (typeof raw.pcOnly === 'boolean') o.pcOnly = raw.pcOnly;
     return o;
   };
   const gfOf = (g) => {
@@ -104,6 +105,7 @@ export function createPrefsAndFilter(S) {
       boardOn: typeof ov.boardOn === 'boolean' ? ov.boardOn : !!P.boardOn,
       ntype: (ov.ntype && typeof ov.ntype === 'object') ? { on: !!ov.ntype.on } : (P.ntype || { on: false }),
       zgClean: typeof ov.zgClean === 'boolean' ? ov.zgClean : (P.zgClean !== false),
+      pcOnly: typeof ov.pcOnly === 'boolean' ? ov.pcOnly : false,
     };
   };
   const setGf = (g, patch) => {
@@ -121,19 +123,21 @@ export function createPrefsAndFilter(S) {
     if (patch.boardOn !== undefined) cur.boardOn = !!patch.boardOn;
     if (patch.ntype && typeof patch.ntype === 'object') cur.ntype = { on: !!patch.ntype.on };
     if (patch.zgClean !== undefined) cur.zgClean = !!patch.zgClean;
+    if (patch.pcOnly !== undefined) cur.pcOnly = !!patch.pcOnly;
     P.byGroup[g] = cur;
     if (g === S.group) {
       if (patch.mcap && typeof patch.mcap === 'object') S.mcap = normMcap(patch.mcap);
       if (patch.grades !== undefined || patch.gradeFilter !== undefined) S.gradeFilter = (cur.grades && cur.grades.length === 1) ? cur.grades[0] : '';
       if (patch.zgClean !== undefined) S.zgClean = !!patch.zgClean;
+      if (patch.pcOnly !== undefined) S.pcOnly = !!patch.pcOnly;
     }
   };
   const syncActiveGroup = () => {
     const gf = gfOf(S.group);
     S.mcap = normMcap(gf.mcap);
     S.gradeFilter = gf.grades.length === 1 ? gf.grades[0] : '';
-    S.pcOnly = false;
-    S.zgClean = gf.zgClean !== false;
+    S.pcOnly = !!gf.pcOnly;
+    S.zgClean = S.mode === 'pc' ? true : (gf.zgClean !== false);
   };
 
   const applyPrefs = (s) => {
@@ -169,11 +173,19 @@ export function createPrefsAndFilter(S) {
 
   const pickPrefs = (s) => Object.fromEntries(PREF_KEYS.map((k) => [k, s && s[k] !== undefined ? s[k] : null]));
   const sigOn = (key, sig) => { const arr = P.sigs && P.sigs[key]; return !Array.isArray(arr) || arr.includes(sig); };
-  const groupOf = (key) => ((S.data && S.data.groups) || []).find((x) => x.key === key) || null;
+  const groupOf = (key) => {
+    if (S.mode === 'pc' || String(key || '').startsWith('pc:')) {
+      const tk = S.pcTab || String(key || '').replace(/^pc:/, '') || 'B1';
+      const tab = PC_TABS.find((t) => t.key === tk) || { key: tk, label: tk };
+      const rows = S.pcMappedRows || [];
+      return { key: `pc:${tab.key}`, name: `完美图·${tab.label}`, rows, count: rows.length };
+    }
+    return ((S.data && S.data.groups) || []).find((x) => x.key === key) || null;
+  };
   const sameSet = (a, b) => a.length === b.length && a.every((x) => b.includes(x));
 
   const top30StrategyOptions = () => {
-    const gs = (S.data && S.data.groups) || [], orig = groupOf('精选Top30'), inMap = Object.create(null);
+    const gs = (S.data && S.data.groups) || [], orig = ((S.data && S.data.groups) || []).find((x) => x.key === '精选Top30'), inMap = Object.create(null);
     ((orig && orig.rows) || []).forEach((r) => {
       const arr = Array.isArray(r.zg_strats) && r.zg_strats.length ? r.zg_strats : [];
       arr.forEach((k) => { inMap[k] = (inMap[k] || 0) + 1; });
@@ -207,7 +219,7 @@ export function createPrefsAndFilter(S) {
     : '右侧买点：开盘涨跌超±4%一律放弃；0%~+4%温和红开直接买，勿死等回踩踏空龙头');
 
   const resolveTop30Meta = () => {
-    const orig = groupOf('精选Top30') || { rows: [] }, origRows = orig.rows || [], tm = orig.top30_meta || {};
+    const orig = ((S.data && S.data.groups) || []).find((x) => x.key === '精选Top30') || { rows: [] }, origRows = orig.rows || [], tm = orig.top30_meta || {};
     const cap = Number(tm.cap) || 30, mcapMin = tm.mcap_min != null ? Number(tm.mcap_min) : 40;
     const defaults = top30DefaultStrats(), selected = top30SelectedStrats();
     if (!isTop30Custom()) {
@@ -294,7 +306,11 @@ export function createPrefsAndFilter(S) {
     const g = S.group || '', gf = gfOf(g), pools = new Set(gf.pools), bd = boardOf(r.code6);
     if (!bd || !pools.has(bd) || (!pools.has('st') && isST(r.name))) return false;
     if (ZG_CLEAN_GROUPS.has(g) && gf.zgClean !== false && r.zg_clean === false) return false;
-    if (g) {
+    if (S.mode !== 'pc' && gf.pcOnly) {
+      const pch = pcHitForRow(r, S);
+      if (!pch || !pch.tier) return false;
+    }
+    if (g && S.mode !== 'pc') {
       const m = maOf(g);
       if (m.kdjOn && (r.j == null || !(Number(r.j) < m.jMax))) return false;
       if (m.maOn) {
@@ -341,31 +357,41 @@ export function createPrefsAndFilter(S) {
   };
 
   const activeFilterItems = () => {
-    const out = [], g = S.group || '', gf = gfOf(g), mAct = maOf(g), add = (key, label) => out.push({ key, label });
-    if (g === '精选Top30' && isTop30Custom()) {
+    const out = [], g = S.group || '', gf = gfOf(g), isPc = S.mode === 'pc', mAct = maOf(g), add = (key, label) => out.push({ key, label });
+    if (!isPc && g === '精选Top30' && isTop30Custom()) {
       const sel = top30SelectedStrats(), def = top30DefaultStrats();
       const missing = def.filter((k) => !sel.includes(k)), added = sel.filter((k) => !def.includes(k));
       const txt = !sel.length ? '未选' : (missing.length === 1 && !added.length ? `不含${missing[0]}` : `${sel.length}项(${sel.slice(0, 3).join('/')}${sel.length > 3 ? '…' : ''})`);
       add('top30strats', `精选策略: ${txt}`);
     }
+    if (isPc && isFinite(Number(S.pcMinScore)) && Number(S.pcMinScore) !== 70) add('pcmin', `匹配度: ≥${S.pcMinScore}%`);
+    if (isPc && S.pcExcludeDirty === false) add('pcdirty', '含脏图');
     if ((gf.pools || []).length !== POOLS.length) add('pool', `股票池: ${gf.pools.length ? gf.pools.map((k) => (POOLS.find((p) => p.key === k) || {}).short || k).join('') : '无'}`);
     if (S.mcap.min !== '' || S.mcap.max !== '') add('mcap', `市值: ${mcapLabel(S.mcap)}`);
     if (isMlActive(gf)) add('mainline', `主线: ${mlSummary(gf)}`);
     if (gf.grades.length) add('grade', `等级: ${gf.grades.join('/')}`);
     const onBoards = (P.boards || []).filter((x) => x.on !== false);
     if (gf.boardOn && onBoards.length) add('board', `自选板块: ${onBoards.length}项`);
-    if (ZG_CLEAN_GROUPS.has(g) && gf.zgClean !== false) add('zgclean', '精纯公式');
-    const selArr = P.sigs && P.sigs[g], allSigs = ((S.data || {}).group_sigs || {})[g] || [];
-    if (Array.isArray(selArr) && allSigs.length > 1 && selArr.length < allSigs.length) add('sig', `类型: ${selArr.length}/${allSigs.length}`);
-    if (gf.ntype && gf.ntype.on) add('ntype', 'N型剔破');
-    if (mAct.kdjOn) add('kdj', `KDJ J<${mAct.jMax}`);
-    if (mAct.maOn) add('ma', `均线 ${mAct.shortOverLong === mAct.closeOverLong ? `≥${mAct.shortOverLong}` : `${mAct.shortOverLong}/${mAct.closeOverLong}`}`);
-    if (g === '单针' && P.pin.on) add('pin', `长短期 ≥${P.pin.longMin}/≤${P.pin.shortMax}`);
+    if (!isPc && ZG_CLEAN_GROUPS.has(g) && gf.zgClean !== false) add('zgclean', '精纯公式');
+    if (!isPc && gf.pcOnly) add('pconly', '✦ 完美图');
+    if (!isPc) {
+      const selArr = P.sigs && P.sigs[g], allSigs = ((S.data || {}).group_sigs || {})[g] || [];
+      if (Array.isArray(selArr) && allSigs.length > 1 && selArr.length < allSigs.length) add('sig', `类型: ${selArr.length}/${allSigs.length}`);
+      if (gf.ntype && gf.ntype.on) add('ntype', 'N型剔破');
+      if (mAct.kdjOn) add('kdj', `KDJ J<${mAct.jMax}`);
+      if (mAct.maOn) add('ma', `均线 ${mAct.shortOverLong === mAct.closeOverLong ? `≥${mAct.shortOverLong}` : `${mAct.shortOverLong}/${mAct.closeOverLong}`}`);
+      if (g === '单针' && P.pin.on) add('pin', `长短期 ≥${P.pin.longMin}/≤${P.pin.shortMax}`);
+    }
     if (String(S.query || '').trim()) add('search', `搜索: ${String(S.query).trim()}`);
     return out;
   };
 
   const computeView = () => {
+    if (S.mode === 'pc') {
+      const rawRows = S.pcMappedRows || [];
+      S.view = sortRows(rawRows.filter((r) => passFilter(r) && mcapOk(r) && queryOk(r)), S);
+      return;
+    }
     const g = groupOf(S.group) || { key: S.group, rows: [] }, watchOn = S.group === '龙头回调' && S.showLpWatch;
     const rawRows = watchOn ? (((S.data || {}).leader_pullback_watch || {}).rows || []) : (S.group === '精选Top30' ? resolveTop30Meta().rows : (g.rows || []));
     S.view = sortRows(rawRows.filter((r) => (watchOn || sigOn(g.key, r.sig)) && passFilter(r) && mcapOk(r) && queryOk(r)), S);

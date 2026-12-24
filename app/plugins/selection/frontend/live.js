@@ -24,7 +24,7 @@ export function liveBadgeHtml(S) {
   return asof ? `<b class="sel-live">${isTradingNow() ? '盘中实时' : '收盘实时(待固化)'}${ts}</b>` : '';
 }
 
-export function createLiveController({ S, api, div, showToast, setStatus, prefsPayload, load, paintStat, armAction, loadEtf }) {
+export function createLiveController({ S, api, div, showToast, setStatus, prefsPayload, load, paintStat, armAction, loadEtf, loadPc }) {
   let spinTimer = null, pollTimer = null, unmountMenu = null, liveKick = 0, liveLast = 0, quoteAt = 0, quoteSeq = 0, simBusy = false, simPending = null;
   const clearRunTimers = () => { if (spinTimer) { clearInterval(spinTimer); spinTimer = null; } if (pollTimer) { clearInterval(pollTimer); pollTimer = null; } };
   const getScope = () => ((S.liveScope && S.liveScope.length) ? S.liveScope.slice() : LIVE_GROUPS.slice());
@@ -206,6 +206,7 @@ export function createLiveController({ S, api, div, showToast, setStatus, prefsP
   const onSimClockChange = async (ev) => {
     if (!S.alive) return;
     syncLiveBtn();
+    if (typeof S.syncPcReplayState === 'function') S.syncPcReplayState();
     const next = { dateChanged: !!(ev && ev.dateChanged), revealChanged: !!(ev && ev.revealChanged) };
     if (simBusy) { simPending = { dateChanged: !!(simPending && simPending.dateChanged) || next.dateChanged, revealChanged: !!(simPending && simPending.revealChanged) || next.revealChanged }; return; }
     simBusy = true;
@@ -213,7 +214,9 @@ export function createLiveController({ S, api, div, showToast, setStatus, prefsP
       for (let cur = next; cur && S.alive; cur = simPending, simPending = null) {
         if (cur.dateChanged || cur.revealChanged) {
           quoteSeq += 1;
+          S.pcMeta = null; S.pcRows = null; S.pcMappedRows = [];
           if (S.mode === 'etf') { S.data = null; if (typeof loadEtf === 'function') await loadEtf(true, true); }
+          else if (S.mode === 'pc') { S.etf = null; S.simKeepScroll = true; try { await load(); if (!S.pcMeta && typeof loadPc === 'function') await loadPc(true, true); } finally { S.simKeepScroll = false; } }
           else { S.etf = null; S.simKeepScroll = true; try { await load(); } finally { S.simKeepScroll = false; } }
         } else await liveQuotes(true);
       }

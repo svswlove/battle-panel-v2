@@ -52,6 +52,11 @@ READ_ENDPOINTS = [
     "/api/p/score/strategy_map?strat=",  # 2026-12-09 v5：只读按战法拉取分策略分与波段速览标
     "/api/p/score/hints_map",            # 2026-12-09 v5：只读大白话要点提示投影
     "/api/p/perfect_chart/map",          # 2026-12-15 Phase1：只读纯量价完美图稀缺印章投影（404 静默降级）
+    "/api/p/perfect_chart/meta",         # 2026-12-24 第1单：完美图海选元数据懒加载（404 静默降级）
+    "/api/p/perfect_chart/rows?",        # 2026-12-24 第1单：完美图海选列表懒加载
+    "/api/panic",                        # 2026-12-24 第1单：阶段二外置择时交通灯只读广度温度计（404 静默降级）
+    "/api/p/amv/regime",                 # 2026-12-24 第1单：阶段二外置择时交通灯只读全A AMV体制（404 静默降级）
+    "/api/p/amv/breadth",                # 2026-12-24 第1单：阶段二外置择时交通灯只读AMV广度（404 静默降级）
 ]
 WRITE_ENDPOINTS = [
     "/api/selection_prefs",
@@ -180,6 +185,10 @@ def test_no_cross_plugin_dependency() -> None:
         "/api/p/score/strategy_map",
         "/api/p/score/hints_map",
         "/api/p/perfect_chart/map",
+        "/api/p/perfect_chart/meta",
+        "/api/p/perfect_chart/rows",
+        "/api/p/amv/regime",
+        "/api/p/amv/breadth",
         "/api/p/watchlist/add",
         "/api/p/watchlist/remove",
     }
@@ -678,7 +687,7 @@ def test_zg_clean_top30_and_gap4_controls() -> None:
     assert "zgClean: Optional[bool] = None" in backend_src
     assert "'zgClean'" in prefs_src and "zgClean: true" in prefs_src
     assert 'data-toggle="zgclean"' in toolbar_src and "精选Top30" in toolbar_src
-    assert "✦ 仅看完美图" not in toolbar_src and "pconly" not in toolbar_src
+    assert "✦ 仅看完美图" not in toolbar_src and 'data-toggle="pconly"' in toolbar_src and "✦ 完美图" in toolbar_src
     assert "export function zgTags(" in cells_src and "export function gapWarnBadge(" in cells_src
     assert "超4%弃" in cells_src and "周多" in cells_src
     assert "zgTags(r)" in src and "gapWarnBadge(" in src
@@ -772,7 +781,7 @@ def test_selection_ui_offline_jsdom_suite() -> None:
         timeout=30,
     )
     assert proc.returncode == 0, f"test_selection_ui.mjs failed:\nSTDOUT:\n{proc.stdout}\nSTDERR:\n{proc.stderr}"
-    assert "PASS 25/25" in proc.stdout
+    assert "PASS 28/28" in proc.stdout
 
 
 def test_selection_cards_no_duplicate_why_and_suppress_hover() -> None:
@@ -870,3 +879,18 @@ def test_no_ai_review_button_on_selection_page() -> None:
     src = _src()
     for forbidden in ("open-ai-review", "sel-ai-btn", "panel:open-ai-review"):
         assert forbidden not in src, f"选股页不应包含 {forbidden}"
+
+
+def test_perfect_chart_fusion_three_modes_and_trap_contract() -> None:
+    """2026-12-24 第1单：选股 + 完美图合二为一（三模式、完美图过滤胶囊、阶段二交通灯与好看的陷阱提示）。"""
+    src = _src()
+    toolbar_src = (PLUGIN_DIR / "frontend" / "toolbar.js").read_text(encoding="utf-8")
+    pc_src = (PLUGIN_DIR / "frontend" / "perfect_chart.js").read_text(encoding="utf-8")
+    pc_manifest = json.loads((PLUGIN_DIR.parent / "perfect_chart" / "plugin.json").read_text(encoding="utf-8"))
+    assert "nav" not in pc_manifest, "perfect_chart/plugin.json 必须移除顶层 nav 字段"
+    assert pc_manifest.get("frontend", {}).get("cards") == [], "perfect_chart/plugin.json frontend.cards 必须为 []"
+    for mode_attr in ("'data-mode': 'stock'", "'data-mode': 'pc'", "'data-mode': 'etf'"):
+        assert mode_attr in toolbar_src, f"缺少顶栏模式按钮 {mode_attr}"
+    assert "完美图海选" in toolbar_src and "规则选股" in toolbar_src
+    assert "⚠ 好看的陷阱" in src
+    assert "perfect_chart_refresh" in pc_src and "__v2SimShell" in pc_src

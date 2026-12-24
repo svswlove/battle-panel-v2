@@ -92,6 +92,7 @@ export function createPanelRenderer({ S, P, maOf, gfOf, groupOf, top30StrategyOp
     if (!kind) return '';
     if (kind === 'slots' && S.slotsCtl) return S.slotsCtl.panelHtml();
     const d = S.data || {}, m = maOf(S.group), sigs = (d.group_sigs || {})[S.group] || [];
+    const grpTitle = ((groupOf(S.group) || {}).name) || S.group || '';
     const wrap = (title, note, body, extra = '') => `<div class="sel-panel"><div class="sel-panel-hd"><b>${esc(title)}</b>${note ? `<span class="n">${esc(note)}</span>` : ''}<span class="sel-panel-acts">${extra}<button type="button" class="sel-mini" data-act="panel-close">关闭</button></span></div>${body}</div>`;
     if (kind === 'pool') return wrap('股票池', '不选任一板块＝不显示任何票', `${poolPresetsHtml()}${poolChecksHtml()}<div class="sel-hint">含 ST 必须同时选板块；未勾「含ST」时剔除 ST/*ST。板块归属按代码前缀判定：主板 60/00、创业板 30、科创板 688、北交所 92。</div>`);
     if (kind === 'mcap') return wrap('流通市值筛选', '按流通市值剔除过小庄股或超大盘', `${mcapControlsHtml()}<div class="sel-hint">设了上下限时，缺流通市值字段的标的一律滤除（不猜值）。点击「≥40亿」可一键切换防小盘噪音。</div>`);
@@ -104,7 +105,7 @@ export function createPanelRenderer({ S, P, maOf, gfOf, groupOf, top30StrategyOp
         { key: 'salc', label: 'S/A·龙/军', on: gfNow.mlGrades.length === 2 && gfNow.mlGrades.includes('S') && gfNow.mlGrades.includes('A') && gfNow.mlRole && !gfNow.mlNoC },
       ];
       const gradeChks = ML_GRADE_OPTS.map((g) => chk(`data-mlgrade="${g}"`, gfNow.mlGrades.includes(g), `${g} 主线`)).join('');
-      return wrap(`主线与角色 · ${S.group || ''}`, '主线等级组内 OR（不选=不限），与龙/军、剔C走坏正交叠加（本组独立记忆）',
+      return wrap(`主线与角色 · ${grpTitle}`, '主线等级组内 OR（不选=不限），与龙/军、剔C走坏正交叠加（本组独立记忆）',
         `${presetsBar(presets, (p) => `data-mlpreset="${p.key}"`, (p) => p.on)}`
         + `<div class="sel-opts">${gradeChks}${chk('data-mlrole="1"', gfNow.mlRole, '龙 / 军（个股角色）')}${chk('data-mlnoc="1"', gfNow.mlNoC, '剔除 C 走坏')}</div>`);
     }
@@ -119,7 +120,7 @@ export function createPanelRenderer({ S, P, maOf, gfOf, groupOf, top30StrategyOp
       return wrap('精选Top30 参与策略', '自由勾选哪些战法进入精选观察池，取消后自动按打分重排补位',
         `${top30StratsHtml()}<div class="sel-hint">默认采用精纯 5 战法（B1/B2/B3/砖形图/单针）。取消不熟悉的战法（如单针）后，其余已选战法仍按同等体检门（市值≥40亿、非ST/北交所/走坏C/高位OX）与打分自动补位；也可勾选扩展战法一并纳入。不勾＝如实为空。</div>`);
     }
-    if (kind === 'sig') return wrap(`显示形态 · ${(groupOf(S.group) || {}).name || S.group}`, '不勾＝一种都不显示（如实空，不回退全开）', sigChecksHtml(sigs));
+    if (kind === 'sig') return wrap(`显示形态 · ${grpTitle}`, '不勾＝一种都不显示（如实空，不回退全开）', sigChecksHtml(sigs));
     if (kind === 'kdj') {
       return wrap(`KDJ 过滤 · ${S.group || ''}`, `单层直选 · 选预设或填阈值即启用，点「不限」关闭（默认 J<${maDefaultJ(S.group)}）`, `${kdjPresetsHtml(m)}<div class="sel-frow"><label>J 上限</label><input type="number" step="0.5" data-kdj="jMax" value="${esc(m.jMax)}"></div><div class="sel-hint">缺 J 值即判不通过，不插值、不补 0。${S.group === '周B1' ? '周线组默认 <b>0</b>。' : ''}</div>`);
     }
@@ -190,6 +191,7 @@ export function createPanelActions({ S, P, maOf, gfOf, setGf, pr, tb, top30Strat
   };
   const clearFilter = (key) => {
     if (key === 'search') { S.query = ''; S.el.vp.scrollTop = 0; repaintSearchOnly(); tb.paintFilterBar(); return; }
+    if (S.clearPcFilter && S.clearPcFilter(key)) return;
     if (key === 'mcap') return applyMcap('', '');
     if (key === 'grade') { setGf(S.group, { grades: [] }); commit(); return; }
     if (key === 'kdj' || key === 'ma') { writeMa({ [key === 'kdj' ? 'kdjOn' : 'maOn']: false }); S.el.vp.scrollTop = 0; repaint(); return; }
@@ -200,6 +202,7 @@ export function createPanelActions({ S, P, maOf, gfOf, setGf, pr, tb, top30Strat
       sig: () => { delete P.sigs[S.group]; },
       ntype: () => setGf(S.group, { ntype: { on: false } }),
       zgclean: () => setGf(S.group, { zgClean: false }),
+      pconly: () => setGf(S.group, { pcOnly: false }),
       pin: () => { P.pin.on = false; },
       top30strats: () => { P.top30Strats = null; },
     }[key];
@@ -209,12 +212,15 @@ export function createPanelActions({ S, P, maOf, gfOf, setGf, pr, tb, top30Strat
   const resetAllFilters = () => {
     S.mcap = { min: '', max: '' };
     try { localStorage.setItem(LS_MCAP, JSON.stringify(S.mcap)); } catch (e) { /* ignore */ }
-    setGf(S.group, { pools: POOLS.map((p) => p.key), mcap: { min: '', max: '' }, mlGrades: [], mlRole: false, mlNoC: false, boardOn: false, ntype: { on: false }, zgClean: true, grades: [] });
+    setGf(S.group, { pools: POOLS.map((p) => p.key), mcap: { min: '', max: '' }, mlGrades: [], mlRole: false, mlNoC: false, boardOn: false, ntype: { on: false }, zgClean: true, pcOnly: false, grades: [] });
+    if (S.mode === 'pc' && typeof S.resetPcControls === 'function') S.resetPcControls();
     if (S.group === '单针') P.pin.on = false;
     delete P.sigs[S.group];
     if (S.group === '精选Top30') P.top30Strats = null;
-    const mCur = { ...maOf(S.group), kdjOn: false, maOn: false }; P.maBy = P.maBy || {}; P.maBy[S.group] = mCur;
-    if (S.group === 'B1') P.ma = { ...(P.ma || {}), ...mCur };
+    if (S.mode !== 'pc') {
+      const mCur = { ...maOf(S.group), kdjOn: false, maOn: false }; P.maBy = P.maBy || {}; P.maBy[S.group] = mCur;
+      if (S.group === 'B1') P.ma = { ...(P.ma || {}), ...mCur };
+    }
     S.query = ''; commit(); showToast(`已重置「${S.group || '当前'}」筛选条件`);
   };
 
@@ -261,6 +267,7 @@ export function createPanelActions({ S, P, maOf, gfOf, setGf, pr, tb, top30Strat
       const k = tog.getAttribute('data-toggle'), gfNow = gfOf(S.group);
       const togMap = {
         zgclean: () => { setGf(S.group, { zgClean: !(gfNow.zgClean !== false) }); commit(); },
+        pconly: () => { setGf(S.group, { pcOnly: !gfNow.pcOnly }); commit(); },
         ntype: () => { setGf(S.group, { ntype: { on: !(gfNow.ntype && gfNow.ntype.on) } }); commit(); },
         kdj: () => { writeMa({ kdjOn: !maOf(S.group).kdjOn }); S.el.vp.scrollTop = 0; repaint(); },
         ma: () => { writeMa({ maOn: !maOf(S.group).maOn }); S.el.vp.scrollTop = 0; repaint(); },
