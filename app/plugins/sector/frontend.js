@@ -7,13 +7,13 @@ import { injectCardCss } from './frontend/legacy.css.js';
 import { ensureMlCss } from './frontend/mainline_view.js';
 import {
   buildCardDom, paintControls, paintStFilter, syncSliders, renderDir,
-  onSearch, renderMain, renderIdx, tipEnsure, tipShow, tipHide,
+  onSearch, renderMain, tipEnsure, tipShow, tipHide,
 } from './frontend/board_ui.js';
 
 export function openDetailStandalone(o) { injectCardCss(document); ensureMlCss(document); return openDetail(o); }
 
-const LEVEL_IDS = ['L2', 'L3', 'CONCEPT', 'INDEX'];
-const LEVEL_SHORT = { L2: '二级', L3: '三级', CONCEPT: '概念', INDEX: '指数' };
+const LEVEL_IDS = ['L2', 'L3', 'CONCEPT'];
+const LEVEL_SHORT = { L2: '二级', L3: '三级', CONCEPT: '概念' };
 const PERIODS = [1, 3, 5, 10, 20];
 const RECENT_DAYS = 80;
 const FLOW_CACHE_TTL_MS = 60000, RR_CACHE_TTL_MS = 300000;
@@ -28,7 +28,7 @@ const card = {
   async mount(host, ctx) {
     Object.assign(this, {
       host, ctx, destroyed: false, level: 'L2', sortKey: 'd', sortDir: -1, winN: 3, vizTopQ: 10,
-      dayA: null, dayB: null, drillL1: null, search: '', idxSel: 'ALL', flowMap: {}, flowMeta: null,
+      dayA: null, dayB: null, drillL1: null, search: '', flowMap: {}, flowMeta: null,
       mainline: null, _mlAt: 0, mlFilter: 'active', mlScope: 'ALL', mlSort: 'score', mlQuery: '',
       advOpen: false, catalog: null, rankRecent: null, C: null, _seq: 0,
     });
@@ -48,9 +48,9 @@ const card = {
   async unmount() {
     this.destroyed = true;
     if (this._onThemeChange) { document.removeEventListener('panel:theme-change', this._onThemeChange); this._onThemeChange = null; }
-    this._tipHide(); this._detailInst?.destroy(); this._focusLine?.remove(); this._tipEl?.remove();
+    this._tipHide(); this._focusLine?.remove(); this._tipEl?.remove();
     Object.assign(this, {
-      _detailInst: null, _focusLine: null, _tipEl: null, host: null, ctx: null, C: null, catalog: null, rankRecent: null,
+      _focusLine: null, _tipEl: null, host: null, ctx: null, C: null, catalog: null, rankRecent: null,
       flowMap: {}, flowMeta: null, mainline: null, _mlAt: 0, _rrCache: null, _flowCache: null, _simBusy: false, _simPending: null,
     });
   },
@@ -74,8 +74,16 @@ const card = {
   async _focusIndustry(name) {
     if (this.destroyed || !name) return;
     const want = normBoardName(name), cat = this.catalog || {};
-    const hit = [].concat(cat.l2 || [], cat.l3 || [], cat.concept || [], cat.index || []).find((m) => m && normBoardName(m.name) === want) || null;
-    if (!hit) return this._focusNote(`未找到同名板块「${name}」（估值池行业名与板块目录口径不同，未定位）`);
+    const hit = [].concat(cat.l2 || [], cat.l3 || [], cat.concept || []).find((m) => m && normBoardName(m.name) === want) || null;
+    if (!hit) {
+      const idxHit = (cat.index || []).find((m) => m && normBoardName(m.name) === want);
+      if (idxHit) {
+        const msg = '宽基指数 AMV 已迁入『盘中 → 指数全景（AMV迁移）』';
+        try { if (typeof document !== 'undefined' && typeof CustomEvent === 'function') document.dispatchEvent(new CustomEvent('panel:toast', { detail: { text: msg, level: 'info' } })); } catch { /* ignore */ }
+        return this._focusNote(msg);
+      }
+      return this._focusNote(`未找到同名板块「${name}」（估值池行业名与板块目录口径不同，未定位）`);
+    }
     const lv = String(hit.level || '').toUpperCase(), needLevel = LEVEL_IDS.includes(lv) && lv !== this.level;
     const nextDrill = (hit.level === 'L2' || hit.level === 'L3') ? (hit.l1 || null) : null, needView = this.view !== 'table';
     if (needView) this.view = 'table';
@@ -183,7 +191,7 @@ const card = {
   _effectiveWin() { return Math.max(1, this.dayB - this.dayA); },
 
   _setStatus() {
-    const bits = [this.rankRecent.dates[this.dayB] || '—', `周期 ${this._effectiveWin()} 天`, `${this._poolSize()}${this.level === 'INDEX' ? ' 个指数' : ' 个板块'}`];
+    const bits = [this.rankRecent.dates[this.dayB] || '—', `周期 ${this._effectiveWin()} 天`, `${this._poolSize()} 个板块`];
     if (this.drillL1) bits.push('已筛 ' + this.drillL1);
     if (this.flowMeta?.live) bits.push(`涨跌${this.flowMeta.phase === 'post_close_transition' ? '收盘实时' : '实时'}${this.flowMeta.date ? ' ' + this.flowMeta.date : ''}`);
     const msg = bits.join(' · ');
@@ -232,7 +240,6 @@ const card = {
   },
 
   _render() { renderMain(this); },
-  _renderIdx() { renderIdx(this); },
   _tip(fresh) { return tipEnsure(this, fresh); },
   _tipShow(p, ev, m, h) { tipShow(this, p, ev, m, h); },
   _tipHide() { tipHide(this); },

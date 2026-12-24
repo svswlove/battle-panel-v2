@@ -1,5 +1,10 @@
 # sector 插件契约（旧 8002 → 新 8810 字段映射）
 
+> **2026-12-24 更新（盘中与板块解耦重构方案 A）**：
+> - 前端 `LEVEL_IDS` 已摘除 `INDEX`，顶部层级仅保留 `二级 (L2) | 三级 (L3) | 概念 (CONCEPT)`；搜索框不再列出 `cat.index`；`_focusIndustry` 命中指数名时弹 toast 与提示「宽基指数 AMV 已迁入『盘中 → 指数全景（AMV迁移）』」。
+> - 宽基指数 AMV 对比/体检 UI 已迁入 `intraday` 插件 Tab 1 `[AMV迁移]` 模式。
+> - **后端 100% 保留不变**：所有 `/api/p/sector/*` 的 `level=INDEX` 只读端点继续作为全站宽基指数 AMV 口径的唯一 Owner 供 `intraday` 消费；`frontend/compute.js` 中的 `LEVEL_KEY.INDEX` 与 `computeAllRows` 纯计算函数保留以维持向后兼容。
+
 **插件**：`app/plugins/sector/`（id=`sector`，v0.6.0）
 **挂载前缀**：`/api/p/sector`（核心负责，插件内只写相对路径）
 **数据源**：`data/amv_board.db`（AMV 日级底座）+ `data/ths_board.db`（THS 分类池成分数）+ `data/track_pool.db`（成分股名称；可选）

@@ -3,7 +3,7 @@
 // 覆盖标注 N20261027-011947-26 / N20261027-012116-27：
 //   1 compute.computeAllRows 全量返回（不受 10% 切片限制）
 //   2 buildPanel(rowsAll) 渲染 12 行且选中行带 .sel
-//   3 frontend.js 指数分支走全量，点行 = 切右栏、点名称/右键 = 弹卡（2026-11-05 标注 81 恢复右栏）
+//   3 frontend.js 摘除 INDEX 层级 UI（迁入盘中页），保留纯计算层与外部深链迁移提示
 //   4 .rr-span 已删（元素 / 写入 / CSS）
 import assert from 'node:assert/strict';
 import * as fs from 'node:fs';
@@ -106,26 +106,27 @@ function fakeData() {
 
 // ---------------------------------------------------------------- 3/4 源码契约
 {
-  const frontend = fs.readFileSync(path.join(PLUGIN, 'frontend.js'), 'utf8')
-    + '\n' + fs.readFileSync(path.join(PLUGIN, 'frontend/board_ui.js'), 'utf8');
+  const feMain = fs.readFileSync(path.join(PLUGIN, 'frontend.js'), 'utf8');
+  const boardUi = fs.readFileSync(path.join(PLUGIN, 'frontend/board_ui.js'), 'utf8');
+  const frontend = feMain + '\n' + boardUi;
   const css = fs.readFileSync(path.join(PLUGIN, 'frontend/legacy.css.js'), 'utf8');
   const detail = fs.readFileSync(path.join(PLUGIN, 'frontend/detail.js'), 'utf8');
 
-  assert.ok(frontend.includes('computeAllRows'), 'frontend 指数分支必须用全量行');
-  // 2026-11-05（标注 81）：11-03 删内联右栏被判定为误改——右栏（含右上角 ↻ 重算）恢复；
-  //   点行换右栏，点名称/右键菜单弹卡。
-  assert.ok(frontend.includes('li.idx-detail') || frontend.includes("class: 'idx-detail'"),
-    '指数右栏内联详情必须存在（li.idx-detail）');
-  assert.ok(frontend.includes('mountDetail'), '右栏走 mountDetail 复用同一套卡片渲染');
-  assert.ok(/onSelect:\s*\(code(?:,\s*nm)?\)\s*=>\s*\{\s*(?:this|c)\.idxSel = code;\s*(?:this|c)\._renderIdx\(\);\s*\}/.test(frontend),
-    '指数行点击 = 只切右栏（不再顺带弹卡）');
-  assert.ok(/onOpen:\s*\(code, nm\)\s*=>\s*(?:this|c)\._openDetail\(code, nm, 'INDEX'\)/.test(frontend),
-    '指数行仍保留弹详情卡入口（名称/右键）');
-  assert.ok(!frontend.includes('lists.topIn.length + lists.exitsIn.length'),
-    '标题不能再用 10% 切片计数（6 个）冒充全量');
-  assert.ok(css.includes('.panels.idx'), '需要 .panels.idx 样式');
-  assert.ok(/\.panels\.idx\{grid-template-columns:minmax\(0,520px\) minmax\(0,1fr\)\}/.test(css),
-    '左栏 520px + 右栏 1fr（右栏恢复后不能还是单列满宽）');
+  assert.ok(feMain.includes("const LEVEL_IDS = ['L2', 'L3', 'CONCEPT'];"),
+    'sector 顶部层级仅保留二级/三级/概念');
+  assert.ok(!/const LEVEL_IDS\s*=\s*\[[^\]]*'INDEX'/.test(feMain),
+    'sector LEVEL_IDS 不得再包含 INDEX');
+  assert.ok(!frontend.includes('renderIdx') && !frontend.includes('_renderIdx'),
+    'frontend.js / board_ui.js 不得再留 _renderIdx / renderIdx');
+  const onSearchBlock = boardUi.slice(boardUi.indexOf('export function onSearch'), boardUi.indexOf('const panelBase'));
+  assert.ok(onSearchBlock.includes('cat.l2') && onSearchBlock.includes('cat.l3') && onSearchBlock.includes('cat.concept'),
+    'onSearch 保留二级/三级/概念搜索');
+  assert.ok(!onSearchBlock.includes('cat.index'),
+    'onSearch 不得再列出宽基指数');
+  assert.ok(feMain.includes('宽基指数 AMV 已迁入『盘中 → 指数全景（AMV迁移）』'),
+    '_focusIndustry 命中指数名时需提示迁移至盘中页');
+  assert.ok(/const idxHit = \(cat\.index \|\| \[\]\)/.test(feMain),
+    '_focusIndustry 需兜底识别 cat.index');
 
   // 标注 27：.rr-span 元素/写入/CSS 全删
   assert.ok(!frontend.includes('rr-span'), 'frontend.js 不得再创建 .rr-span');

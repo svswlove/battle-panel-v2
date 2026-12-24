@@ -2,11 +2,10 @@
 import { el, seg, buildPanel, renderDirectory, esc } from './board.js';
 import { LEVEL_NAME } from './compute.js';
 import { vizRows, renderGrid, renderQuad } from './views.js';
-import { mountDetail } from './detail.js';
 import { renderMainlineView } from './mainline_view.js';
 
 const FOOT_HTML = '<b>口径</b>：板块 = 同花顺 THS 行业（二级 / 三级）+ 概念；活跃市值涨跌幅 = 0AMV 引擎（<b>不复权</b>）环比；真实涨跌幅 = THS 板块指数环比（<b>沪深全A 例外</b>：走通达信 <b>880008 全A等权</b>日线，与实时卡/同花顺一致）。<b>权重</b> = 板块活跃市值 ÷ 大盘活跃市值；<b>权重变化</b> 单位 <b>pp</b>（百分点，非 %）；<b>活跃涨跌</b> = 活跃市值区间涨跌幅（%）。<br><b>读法</b>：<b>权重变化</b> = 板块在活跃市值总量里的<b>份额迁移</b>（<b>相对</b>量：正 = 比大盘强，<b>不等于上涨</b>，也不等于钱流入）；<b>活跃涨跌</b> 答「该板块自己涨跌多少」（<b>绝对</b>）。<b>方向由同一个数决定</b>：权重变化为正 ⇔ 活跃涨跌 > 大盘活跃涨跌，所以「权重涨 + 活跃跌」只在<b>大盘活跃市值下跌</b>时出现，不是独立结构信号。　<b>在榜</b> = 近 30 交易日进过同侧榜（前 / 后 10%）的天数。<br><b>主线徽标</b>：基于 0AMV 主线状态机（<b>主升</b> / <b>回调</b> / <b>观察</b> / <b>走坏</b>；非主线不标），悬停可看分级、在池天数与入出池依据；点顶部「主线池」可看全市场主线与龙头/中军明细。';
-const LV_TAG = { L1: '一级', L2: '二级', L3: '三级', CONCEPT: '概念', INDEX: '指数' };
+const LV_TAG = { L1: '一级', L2: '二级', L3: '三级', CONCEPT: '概念' };
 const GROUP_ORDER = ['题材', '风格', '政策区域', '自建'];
 
 export function buildCardDom(c) {
@@ -76,7 +75,7 @@ function syncTopAux(c) {
 
 export function paintControls(c, { LEVEL_IDS, LEVEL_SHORT, PERIODS, VIEWS }) {
   const mountSeg = (slot, items, cur, onPick) => { slot.textContent = ''; slot.append(seg(items, cur, onPick)); };
-  mountSeg(c.levelSeg, LEVEL_IDS.map((id) => ({ v: id, t: LEVEL_SHORT[id] })), c.level, (v) => { c.level = v; c.drillL1 = null; if (v === 'INDEX' && c.view === 'mainline') c.view = 'table'; c._paintControls(); c._loadAll(); });
+  mountSeg(c.levelSeg, LEVEL_IDS.map((id) => ({ v: id, t: LEVEL_SHORT[id] })), c.level, (v) => { c.level = v; c.drillL1 = null; c._paintControls(); c._loadAll(); });
   mountSeg(c.periodSeg, PERIODS.map((n) => ({ v: n, t: n + '天' })), c.winN, (v) => c._setWindow(v));
   mountSeg(c.viewSeg, VIEWS, c.view, (v) => { c.view = v; c._paintControls(); c._render(); if (c.body) { c.body.classList.remove('is-enter'); void c.body.offsetWidth; c.body.classList.add('is-enter'); } });
   c._paintStFilter(); syncTopAux(c);
@@ -84,7 +83,7 @@ export function paintControls(c, { LEVEL_IDS, LEVEL_SHORT, PERIODS, VIEWS }) {
 
 export function paintStFilter(c, lists) {
   if (!c.stSeg) return;
-  const mlMap = c.mainline?.by_code || {}, hidden = c.level === 'INDEX' || c.view !== 'table' || !c.mainline?.available;
+  const mlMap = c.mainline?.by_code || {}, hidden = c.view !== 'table' || !c.mainline?.available;
   c.stSeg.hidden = hidden; c.stSeg.textContent = ''; if (hidden) return;
   let nActive = 0, nBroken = 0;
   for (const r of (lists ? [...(lists.topIn || []), ...(lists.topOut || [])] : [])) {
@@ -127,7 +126,7 @@ export function onSearch(c) {
   const kw = (c.searchInput.value || '').trim();
   if (!kw) { c.searchDrop.hidden = true; c.searchDrop.innerHTML = ''; return; }
   const cat = c.catalog || {};
-  const hit = [].concat(cat.l2 || [], cat.l3 || [], cat.concept || [], cat.index || [])
+  const hit = [].concat(cat.l2 || [], cat.l3 || [], cat.concept || [])
     .filter((m) => m && (String(m.name || '').includes(kw) || String(m.code || '').includes(kw))).slice(0, 12);
   c.searchDrop.innerHTML = hit.length ? hit.map((x) =>
     `<button class="sd-item" data-lv="${esc(x.level)}" data-code="${esc(x.code)}" data-name="${esc(x.name)}"><span class="sd-lv lv-${esc(String(x.level).toLowerCase())}">${LV_TAG[x.level] || x.level}</span><span class="sd-nm">${esc(x.name)}</span><span class="sd-extra">${x.l1 ? esc(x.l1) : ''}${x.n_members != null ? ` · ${x.n_members}只` : ''}</span></button>`,
@@ -158,63 +157,34 @@ export function renderMain(c) {
     }
     c.body.append(renderMainlineView(c)); return;
   }
-  const C = c._buildCompute(), name = LEVEL_NAME[c.level] || c.level, idxMode = c.level === 'INDEX', lists = C.computeBoardLists(c.dayB);
+  const C = c._buildCompute(), name = LEVEL_NAME[c.level] || c.level, lists = C.computeBoardLists(c.dayB);
   if (c.view === 'table') {
-    if (idxMode) { paintStFilter(c, null); syncTopAux(c); c._renderIdx(); return; }
     paintStFilter(c, lists); syncTopAux(c);
     const wrap = el('div', { class: 'panels' });
-    const common = panelBase(c, C, { idxMode, mainlineMap: c.mainline?.by_code || {}, onOpen: (code, nm) => c._openDetail(code, nm, c.level), mlTableFilter: c.mlTableFilter });
+    const common = panelBase(c, C, { idxMode: false, mainlineMap: c.mainline?.by_code || {}, onOpen: (code, nm) => c._openDetail(code, nm, c.level), mlTableFilter: c.mlTableFilter });
     wrap.append(buildPanel({ ...common, side: 'in', title: name + ' · 活跃市值变化 前10%' }), buildPanel({ ...common, side: 'out', title: name + ' · 活跃市值变化 后10%' }));
     c.body.append(wrap); return;
   }
   if (lists.warmup) { c.body.append(el('div', { class: 'rb-empty' }, `该日历史不足 ${c._effectiveWin()} 天（窗口未填满），请往后选日期`)); return; }
-  const idxRows = idxMode ? C.computeAllRows(c.dayB).rows.map((r) => ({ ...r, side: 'in' })) : null;
   let scope = lists;
-  if (!idxMode && c.view === 'quad') {
+  if (c.view === 'quad') {
     const k = c.vizTopQ === 'all' ? Infinity : Math.max(1, Number(c.vizTopQ) || 10);
     scope = { topIn: lists.topIn.slice(0, k), exitsIn: [], topOut: lists.topOut.slice(0, k), exitsOut: [], warmup: lists.warmup };
   }
   paintStFilter(c, null); syncTopAux(c);
-  const rows = vizRows(idxMode ? null : scope, c.flowMap, null, idxRows);
+  const rows = vizRows(scope, c.flowMap, null, null);
   const hostBox = el('div'), vizbox = el('div', { class: 'vizbox' }), stage = el('div', { id: 'vizStage' });
   c.body.append(hostBox);
-  const scopeTxt = idxMode ? `全部指数（${rows.length} 个，工作台本就是全列）`
-    : `${c.view === 'grid' ? '前10% / 后10%（含退出）' : `${c.vizTopQ === 'all' ? '全部榜单' : `前${c.vizTopQ} / 后${c.vizTopQ}`}（不含退出）`}（${rows.filter((r) => r.side === 'in').length} + ${rows.filter((r) => r.side === 'out').length} 个）`;
+  const scopeTxt = `${c.view === 'grid' ? '前10% / 后10%（含退出）' : `${c.vizTopQ === 'all' ? '全部榜单' : `前${c.vizTopQ} / 后${c.vizTopQ}`}（不含退出）`}（${rows.filter((r) => r.side === 'in').length} + ${rows.filter((r) => r.side === 'out').length} 个）`;
   vizbox.append(el('div', { class: 'viz-cap' }, `${name} · 区间 ${c._effectiveWin()} 交易日 · ${scopeTxt} · 红涨绿跌 · ${c.view === 'grid' ? '点格子开详情卡' : '点气泡钉住对比（可多钉）· 点右侧板块名开详情'}`), stage);
   hostBox.append(vizbox);
   const common = {
-    rows, C, levelName: name, idxMode, flowMap: c.flowMap, mainlineMap: c.mainline?.by_code || {}, vizTopQ: c.vizTopQ, dayA: c.dayA,
+    rows, C, levelName: name, idxMode: false, flowMap: c.flowMap, mainlineMap: c.mainline?.by_code || {}, vizTopQ: c.vizTopQ, dayA: c.dayA,
     onTopQ: (n) => { c.vizTopQ = n; c._render(); }, onRerender: () => c._render(),
     width: Math.max(560, c.body.clientWidth || c.host.clientWidth || 720),
     onOpen: (code, nm) => c._openDetail(code, nm, c.level), tipShow: (t, ev, m) => c._tipShow(t, ev, m), tipHide: () => c._tipHide(),
   };
   stage.append(c.view === 'grid' ? renderGrid(common) : renderQuad(common));
-}
-
-export function renderIdx(c) {
-  const C = c.C || c._buildCompute(), all = C.computeAllRows(c.dayB);
-  c.body.textContent = '';
-  if (c._detailInst) { c._detailInst.destroy(); c._detailInst = null; }
-  if (all.warmup) { c.body.append(el('div', { class: 'rb-empty' }, `该日历史不足 ${c._effectiveWin()} 天（窗口未填满），请往后选日期`)); return; }
-  const rows = all.rows;
-  if (rows.length && !rows.some((r) => r.code === c.idxSel)) c.idxSel = rows[0].code;
-  const wrap = el('div', { class: 'panels idx' });
-  wrap.append(buildPanel(panelBase(c, C, {
-    side: 'in', title: `各大指数 · 全部（${rows.length}）`, idxMode: true, rowsAll: rows, selCode: c.idxSel,
-    onSelect: (code) => { c.idxSel = code; c._renderIdx(); }, onOpen: (code, nm) => c._openDetail(code, nm, 'INDEX'),
-  })));
-  const panelOut = el('div', { class: 'panel panel-out idx-right' }), hd = el('div', { class: 'panel-hd' });
-  hd.append(el('span', { class: 'sw sw-in' }), el('span', null, '走势与数据'));
-  const list = el('ol', { class: 'list', 'data-side': 'out' }), li = el('li', { class: 'idx-detail' });
-  list.append(li); panelOut.append(hd, list); wrap.append(panelOut); c.body.append(wrap);
-  const sel = rows.find((r) => r.code === c.idxSel) || rows[0];
-  if (!sel) return;
-  c._detailInst = mountDetail(li, {
-    api: c.ctx.api, code: sel.code, name: sel.name, level: 'INDEX', winN: c._effectiveWin(),
-    date: c.rankRecent ? c.rankRecent.dates[c.dayB] : null,
-    onPeriod: (n) => c._setWindow(n), onRemount: () => c._renderIdx(),
-    tipShow: (t, ev, m, h) => c._tipShow(t, ev, m, h), tipHide: () => c._tipHide(),
-  });
 }
 
 export function tipEnsure(c) {

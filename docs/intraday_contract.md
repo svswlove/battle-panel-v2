@@ -1,4 +1,9 @@
-# intraday 插件数据契约（v0.1.8 · 2026-12-05）
+# intraday 插件数据契约（v0.2.0 · 2026-12-24）
+
+> **v0.2.0 架构更新（2026-12-24 · 盘中与板块解耦重构方案 A）**：
+> - 工作台收敛为 3 个 Tab：**指数全景 (`index`)｜板块日内 (`sector`)｜龙队穿透 (`penetration`)**；保留路由别名 `evo -> sector` 向后兼容；吸顶摘要胶囊并列展示 `全A +X.XX% · AMV +Y.YY%` 虚实对照。
+> - **Tab 1（指数全景）**：顶部 `.it-macro-top` 双栏并排 `secPanic` + `secTurnover`；Hero 左舞台新增虚拟曲线 `AMV_ALL`（全A活跃），直接消费 8KB `GET /api/p/intraday/summary` 的 `all_series`（不挂 `data-ctx` / `data-open-kline`）；`secQuotes` 升级为 `[实时分时 | 日K趋势 | AMV迁移]` 三模式，`amv` 模式承接原 `sector` 页「各大指数」UI，只读消费 `GET /api/p/sector/{catalog,rank_recent,board_flow,spark,series,contrib}`（`level=INDEX`）、`GET /api/p/amv/summary`（大盘风控/仓位上限徽标）与 `GET /api/kline/{code}?limit=60`，支持 `[龙队穿透 ↗]` 派发 `panel:dp-focus` 及 SimReplay 时钟切换清缓存重拉。
+> - **Tab 2（板块日内）**：上半屏合并为「左 `secSector` 四象/网格 + 右 `secEvo`（`boardOnly: true` 板块双向贡献演化）」，绑定双向悬停高亮与拖拽框选联动，下半屏原地联动 `secResearch`；**2.7MB `GET /api/p/sector/track` 仅在激活 Tab 2 时懒加载**，Tab 1 首屏零请求。
 
 卡：`intraday.main`（标题「盘中」，slot=main，order=15，`refreshEvery: 20000`）。
 任务书：`docs/task_R1_intraday.md`。行为基准：旧端 `engine/web/index.html` 的「盘中」Tab。
