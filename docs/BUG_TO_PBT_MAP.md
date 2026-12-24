@@ -1,6 +1,6 @@
 # Historical Bugs → Property-Based Tests Traceability Map
 
-Complete 100% traceability matrix mapping all **124 historical commits** matching `git log --grep=fix -i` in `panel-v2` to deterministic, zero-external-dependency property-based tests (powered by [`app/tests/_prop.py`](../app/tests/_prop.py)).
+Complete 100% traceability matrix mapping all **127 historical commits** matching `git log --grep=fix -i` in `panel-v2` to deterministic, zero-external-dependency property-based tests (powered by [`app/tests/_prop.py`](../app/tests/_prop.py)).
 
 ## Test Suite Layout
 
@@ -14,10 +14,13 @@ Complete 100% traceability matrix mapping all **124 historical commits** matchin
 | `app/tests/pbt_security_contracts.py` | Review/concept/alert/news XSS & SVG path containment, `check_panel_consistency` C1/C2, frontend ESM/STYLE_ID/theme/DOM contracts, ops freshness/off-hours, desktop workspace guard & CI hygiene |
 | `app/tests/test_historical_bugs_pbt.py` | Pytest entrypoint, framework self-tests, and 100% traceability gate against this document |
 
-## Complete 124/124 Commit Matrix
+## Complete 127/127 Commit Matrix
 
 | Commit | Date | Root Cause | Property Invariant | Test Function |
 |---|---|---|---|---|
+| `b0ef1a2` | 2026-12-24 | `defaultTab=penetration` deep link already marked the tab activated so `onActivate`/`penJump` never ran, `index_amv.load` duplicated catalog/rank_recent/board_flow/summary on concurrent calls, SVG date label was unescaped, sector mainline view kept a dead `INDEX` button, and `bfTimers` grew without release | Deep-link focus fires once, inflight `load` dedups by params, SVG text escaped, dead `INDEX` entry removed, timer ids released | `test_pbt_frontend_esm_style_theme_and_dom_contracts` |
+| `6b981cd` | 2026-12-24 | `index_amv` ALL-row pinning, force refresh, and evo range sync polish regressions | Frontend ESM/DOM and style contracts preserved | `test_pbt_frontend_esm_style_theme_and_dom_contracts` |
+| `ace3dbe` | 2026-12-24 | Homework stock labels duplicated, action fallback unescaped, table unwrapped, `_handleChange` unguarded | Frontend ESM/DOM and style contracts preserved | `test_pbt_frontend_esm_style_theme_and_dom_contracts` |
 | `eab8b95` | 2026-12-24 | Replay future-date `/api/p/news/list` clamped the requested date to the replay day, leaking that day's rows instead of an empty set | Future-date news queries return an empty set under replay (fail-closed PIT veil) | `test_pbt_blind_synth_dates_and_alias_non_leakage` |
 | `10ba2b5` | 2026-12-24 | `createSimLedgerPopover` referenced undeclared `opts.popId`, breaking popover creation in production JS | Frontend ESM/undeclared-identifier and DOM contracts preserved | `test_pbt_frontend_esm_style_theme_and_dom_contracts` |
 | `7bbe5b5` | 2026-12-24 | Retired playbook could still be promoted, snapshot prices leaked past the blind mask, style guards misaligned | Blind-mode price masking and frontend style guard contracts preserved | `test_pbt_blind_synth_dates_and_alias_non_leakage` |
