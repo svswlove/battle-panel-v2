@@ -63,6 +63,12 @@ const CSS = `
 .it-card .ig-k-yellow, .it-card .ig-k-white { fill:none; vector-effect:non-scaling-stroke; stroke-linejoin:round; }
 .it-card .ig-k-yellow { stroke:var(--mf-yellow,var(--warn)); stroke-width:1.25; }
 .it-card .ig-k-white { stroke:var(--fg-strong); stroke-width:1.15; opacity:0.86; }
+.it-card .ig-cols-grp, .it-card .ig-amv-bar, .it-card .ig-amv-periods { display:inline-flex; align-items:center; gap:5px; flex-wrap:wrap; }
+.it-card .ig-amv-host { min-width:0; }
+.it-card .ig-amv-regime { display:inline-flex; align-items:center; padding:1px 8px; border-radius:var(--radius-pill); font-size:0.68rem; font-weight:600; background:var(--card2); color:var(--dim); border:1px solid var(--line-soft); white-space:nowrap; transition:background var(--fx-fast) var(--ease-standard), color var(--fx-fast) var(--ease-standard); }
+.it-card .ig-amv-regime.is-bull { background:var(--up-bg); color:var(--up-ink,var(--up)); border-color:color-mix(in srgb,var(--up) 40%,transparent); }
+.it-card .ig-amv-regime.is-bear { background:var(--down-bg); color:var(--down-ink,var(--down)); border-color:color-mix(in srgb,var(--down) 40%,transparent); }
+.it-card .ig-amv-regime.is-trans { background:var(--warn-bg); color:var(--warn-ink,var(--warn)); border-color:color-mix(in srgb,var(--warn) 40%,transparent); }
 .it-card .ig-note { margin-top:4px; font-size:0.7rem; color:var(--warn); }
 `;
 

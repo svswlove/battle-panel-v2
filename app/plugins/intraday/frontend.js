@@ -77,8 +77,8 @@ export default {
 
       S.hero = hero.createState(heroHost, { api }); hero.bind(S.hero);
       const gridHost = div('ig-host');
-      mountSec(secQuotes, '核心指数 3×3 矩阵', '9 只核心指数实时分时 / 日K 55根双模（点击直达 K 线并带入 9 指数池）', '<span class="ig-toolhost"></span>', quotesBody, gridHost);
-      S.grid = indexgrid.createState(gridHost, { api, compactEl: quotesBody, toolHost: secQuotes.querySelector('.ig-toolhost') });
+      mountSec(secQuotes, '各大指数 · 分时 / 日K / AMV 矩阵', '核心指数实时分时 / 日K 55根 / 12大宽基 AMV 迁移三模', '<span class="ig-toolhost"></span>', quotesBody, gridHost);
+      S.grid = indexgrid.createState(gridHost, { api, compactEl: quotesBody, toolHost: secQuotes.querySelector('.ig-toolhost'), getSpark: () => S.spark });
       indexgrid.bind(S.grid);
       const amvNote = div('it-src', ''); amvNote.hidden = true;
       mountSec(secHold, '持仓实时状态', '只读展示（/api/p/amv/live）', '', amvNote, holdBody);
@@ -149,7 +149,7 @@ export default {
         panels: { index: [macroTop, secHero, secQuotes, secHold], sector: [sectorTopSplit, secResearch], penetration: [secPenetration] },
         onActivate: (tabId, info) => {
           if (!S.alive) return;
-          if (tabId === 'index') renderIndexPanel();
+          if (tabId === 'index') { renderIndexPanel(); if (S.grid?.mode === 'amv') indexgrid.syncMode(S.grid); }
           else if (tabId === 'sector') {
             S.evoSig = '';
             renderSectorPanel();

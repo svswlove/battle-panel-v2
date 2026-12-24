@@ -1,0 +1,155 @@
+/**
+ * 宽基指数 AMV 迁移视图 · jsdom 真 DOM 测试（12 行全量 / 周期切换 / 行点击 / 龙队穿透 / 回放清缓存）。
+ */
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const HERE = path.dirname(fileURLToPath(import.meta.url));
+const PANEL = path.resolve(HERE, '../../../..');
+const REPO = path.resolve(PANEL, '../..');
+const JSDOM_API = path.join(REPO, 'node_modules', 'jsdom', 'lib', 'api.js');
+
+const jsdomMod = await import(new URL('file:///' + JSDOM_API.replace(/\\/g, '/')));
+const JSDOM = jsdomMod.JSDOM || (jsdomMod.default && jsdomMod.default.JSDOM);
+const indexgrid = await import(new URL('../frontend/indexgrid.js', import.meta.url).href);
+
+const CODES = ['ALL', '000001.SH', '399001.SZ', '399006.SZ', '000688.SH', '000016.SH',
+  '000300.SH', '000905.SH', '000852.SH', '399303.SZ', '000510.CSI', '880823.SH'];
+const NAMES = ['沪深全A', '上证指数', '深证成指', '创业板指', '科创50', '上证50',
+  '沪深300', '中证500', '中证1000', '国证2000', '中证A500', '微盘股'];
+
+function mkDates(n) {
+  return Array.from({ length: n }, (_, i) => {
+    const d = new Date(Date.UTC(2026, 8, 1) + i * 86400000);
+    return d.toISOString().slice(0, 10);
+  });
+}
+
+export async function run() {
+  const dom = new JSDOM('<!doctype html><html><head></head><body><div id="tool"></div><div id="host"></div></body></html>',
+    { pretendToBeVisual: true, url: 'http://127.0.0.1:8810/' });
+  const doc = dom.window.document;
+  globalThis.document = doc;
+  globalThis.window = dom.window;
+  globalThis.localStorage = dom.window.localStorage;
+  globalThis.CustomEvent = dom.window.CustomEvent;
+  globalThis.AbortController = dom.window.AbortController || AbortController;
+
+  const calls = [];
+  const dates = mkDates(40);
+  const api = {
+    async get(p) {
+      calls.push(p);
+      if (p === '/api/p/sector/catalog') {
+        return { index: CODES.map((code, i) => ({ code, name: NAMES[i], level: 'INDEX', exclude: false })) };
+      }
+      if (p.startsWith('/api/p/sector/rank_recent')) {
+        return {
+          dates,
+          total: dates.map(() => 1e12),
+          codes: CODES,
+          names: NAMES,
+          weight: dates.map((_, di) => CODES.map((__, ci) => 50000 + di * (ci + 1) * 10)),
+        };
+      }
+      if (p.startsWith('/api/p/sector/board_flow')) {
+        const m = /period=(\d+)/.exec(p);
+        const win = m ? Number(m[1]) : 3;
+        const map = (base) => Object.fromEntries(CODES.map((c, i) => [c, Number((base + i * 0.1 + win * 0.05).toFixed(2))]));
+        return { amv_pct: map(0.5), real_pct: map(0.2), diverge: map(0.3), flow_main: map(100), bull: Object.fromEntries(CODES.map((c, i) => [c, i % 2 === 0])) };
+      }
+      if (p === '/api/p/amv/summary') {
+        return { regime: { state: '多' }, position_cap: { final_pct: 80 } };
+      }
+      if (p.startsWith('/api/p/sector/spark')) {
+        return Object.fromEntries(CODES.map((c) => [c, { amv: 'M0,10 L100,4', ma10: 'M0,12 L100,6' }]));
+      }
+      if (p.startsWith('/api/p/sector/series')) {
+        const c = decodeURIComponent((/code=([^&]+)/.exec(p) || ['', 'ALL'])[1]);
+        const ds = dates.slice(-20);
+        return { code: c, name: c, dates: ds, amv: ds.map((_, i) => 10000 + i * 120), ma: ds.map((_, i) => 9900 + i * 100) };
+      }
+      if (p.startsWith('/api/p/sector/contrib')) {
+        const c = decodeURIComponent((/code=([^&]+)/.exec(p) || ['', 'ALL'])[1]);
+        return {
+          ok: true, code: c, name: c,
+          parts: { px: 1.2, act: 0.8, sh: -0.1, new: 0.05, susp: 0, den: -0.5, total: 1.45 },
+          struct: { breadth: 62.5, top1: 18.2, eff_n: 12.4, n_calc: 300 },
+          top: [{ code: '600519.SH', name: '贵州茅台', delta_pp: 0.123, px_pct: 2.35 }],
+        };
+      }
+      if (p.startsWith('/api/kline/')) {
+        return { bars: dates.slice(-20).map((d, i) => ({ t: d.replace(/-/g, ''), c: 3000 + i * 15 })) };
+      }
+      return {};
+    },
+  };
+
+  const toolHost = doc.getElementById('tool');
+  const host = doc.getElementById('host');
+  const st = indexgrid.createState(host, { api, toolHost });
+  indexgrid.bind(st);
+
+  // 切换到 AMV迁移
+  toolHost.querySelector('[data-ig-mode="amv"]').click();
+  await new Promise((r) => setTimeout(r, 40));
+
+  const colsHiddenInAmv = toolHost.querySelector('.ig-cols-grp').classList.contains('ig-off');
+  const amvBarShownInAmv = !toolHost.querySelector('.ig-amv-bar').classList.contains('ig-off');
+  const regimeText = toolHost.querySelector('.ig-amv-regime').textContent;
+  const rowsCount = host.querySelectorAll('.iamv-row').length;
+  const hasDetailChart = !!host.querySelector('.iamv-svg');
+  const hasContribBars = host.querySelectorAll('.iamv-ctb-row').length >= 5;
+  const hasTopStock = !!host.querySelector('.iamv-top-nm[data-open-kline="600519.SH"]');
+
+  // 切换周期到 10天
+  const lenBeforeWin = calls.length;
+  toolHost.querySelector('[data-ig-amv-win="10"]').click();
+  await new Promise((r) => setTimeout(r, 40));
+  const winCalls = calls.slice(lenBeforeWin);
+  const win10Fetched = winCalls.some((c) => c.includes('board_flow?level=INDEX&period=10'))
+    && winCalls.some((c) => c.includes('period=10') && c.includes('/series'))
+    && winCalls.some((c) => c.includes('period=10') && c.includes('/contrib'));
+
+  // 点击 沪深300 行 -> 右侧切为沪深300体检卡
+  host.querySelector('[data-iamv-row="000300.SH"]').click();
+  await new Promise((r) => setTimeout(r, 40));
+  const selDetailTitle = host.querySelector('.iamv-title')?.textContent || '';
+  const hs300RowSel = host.querySelector('[data-iamv-row="000300.SH"]')?.classList.contains('is-sel');
+
+  // 点击 [龙队穿透 ↗] 触发 panel:dp-focus
+  let dpDetail = null;
+  window.addEventListener('panel:dp-focus', (ev) => { dpDetail = ev.detail; });
+  host.querySelector('[data-iamv-dp]').click();
+
+  // 时光机换日清空缓存并重拉
+  const lenBeforeReset = calls.length;
+  indexgrid.resetForClockChange(st, true);
+  await indexgrid.load(st, []);
+  await new Promise((r) => setTimeout(r, 40));
+  const resetCalls = calls.slice(lenBeforeReset);
+  const resetRefetched = resetCalls.some((c) => c.includes('/rank_recent'))
+    && resetCalls.some((c) => c.includes('/board_flow'));
+
+  indexgrid.unbind(st);
+  dom.window.close();
+  return {
+    colsHiddenInAmv,
+    amvBarShownInAmv,
+    regimeText,
+    rowsCount,
+    hasDetailChart,
+    hasContribBars,
+    hasTopStock,
+    win10Fetched,
+    selDetailTitle,
+    hs300RowSel,
+    dpDetail,
+    resetRefetched,
+    cssInjected: !!doc.getElementById('intraday-index-amv-css'),
+  };
+}
+
+if (process.argv[1] && path.resolve(process.argv[1]) === path.resolve(fileURLToPath(import.meta.url))) {
+  console.log(JSON.stringify(await run()));
+}
