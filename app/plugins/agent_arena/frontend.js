@@ -350,25 +350,30 @@ export default {
 
     async _handleChange(ev) {
       const deskCb = ev.target?.closest?.('[data-aa-desk-toggle]');
-      if (deskCb) {
-        const aid = deskCb.getAttribute('data-aa-desk-toggle') || '', on = Boolean(deskCb.checked);
-        const sName = (this._state?.seats || []).find((s) => s.agent_id === aid)?.name || aid;
-        await this._ctx.api.post(`/seats/${encodeURIComponent(aid)}/desktop`, { enabled: on });
-        await this._loadAll(true);
-        emitToast(on ? `🐾 已在桌面常驻显示「${sName}」` : `🔇 已取消「${sName}」桌面常驻`);
-        return;
-      }
-      const repCodeSel = ev.target?.closest?.('[data-aa-rep-code-filter]');
-      if (repCodeSel && this._campReplay) { this._campReplay.filterCode = String(repCodeSel.value || 'all'); this._render(); return; }
-      const winSel = ev.target?.closest?.('[data-aa-derby-win]');
-      if (winSel) { this._derbyWindow = String(winSel.value || ''); await this._loadDerby(); this._render(); return; }
-      const tcRadio = ev.target?.closest?.('[data-aa-profile-form] input[name="theme_color"]');
-      if (tcRadio && this._modal?.kind === 'profile') {
-        const form = tcRadio.closest('form');
-        const rowsTxt = String(form?.querySelector('[name="avatar_rows"]')?.value || '').trim();
-        this._modal.draftColor = tcRadio.value;
-        if (rowsTxt) this._modal.draftRows = rowsTxt.split(/\r?\n/).map((s) => s.trim()).filter(Boolean);
-        this._render();
+      try {
+        if (deskCb) {
+          const aid = deskCb.getAttribute('data-aa-desk-toggle') || '', on = Boolean(deskCb.checked);
+          const sName = (this._state?.seats || []).find((s) => s.agent_id === aid)?.name || aid;
+          await this._ctx.api.post(`/seats/${encodeURIComponent(aid)}/desktop`, { enabled: on });
+          await this._loadAll(true);
+          emitToast(on ? `🐾 已在桌面常驻显示「${sName}」` : `🔇 已取消「${sName}」桌面常驻`);
+          return;
+        }
+        const repCodeSel = ev.target?.closest?.('[data-aa-rep-code-filter]');
+        if (repCodeSel && this._campReplay) { this._campReplay.filterCode = String(repCodeSel.value || 'all'); this._render(); return; }
+        const winSel = ev.target?.closest?.('[data-aa-derby-win]');
+        if (winSel) { this._derbyWindow = String(winSel.value || ''); await this._loadDerby(); this._render(); return; }
+        const tcRadio = ev.target?.closest?.('[data-aa-profile-form] input[name="theme_color"]');
+        if (tcRadio && this._modal?.kind === 'profile') {
+          const form = tcRadio.closest('form');
+          const rowsTxt = String(form?.querySelector('[name="avatar_rows"]')?.value || '').trim();
+          this._modal.draftColor = tcRadio.value;
+          if (rowsTxt) this._modal.draftRows = rowsTxt.split(/\r?\n/).map((s) => s.trim()).filter(Boolean);
+          this._render();
+        }
+      } catch (err) {
+        if (deskCb) deskCb.checked = !deskCb.checked;
+        emitToast(`操作失败：${err?.message || err}`);
       }
     },
 

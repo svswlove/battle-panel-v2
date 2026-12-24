@@ -70,3 +70,30 @@ test('renderSniperCard shows live quote badge, inserts current price line in ord
   assert.match(html, /aa-ladder-row is-down is-nearest/);
   assert.match(html, /临近 -1\.3%/);
 });
+
+test('renderHomeworkCard deduplicates code-as-name labels, escapes unknown action badges, and wraps reject table', () => {
+  const html = renderHomeworkCard(
+    { seat: { agent_id: 'xq', name: '小乔' } },
+    {
+      items: [
+        {
+          ts: '2026-12-24 14:00:00', trade_date: '20261224', action: 'HOLD<x>',
+          chosen_ts_code: '600519.SH', chosen_name: '600519.SH',
+          thesis: '观察中',
+          rejected: [
+            { ts_code: '000001.SZ', name: '000001.SZ', reason: '位置一般', ret_pct: 1.2, pick_alpha_pct: -0.5 },
+          ],
+        },
+      ],
+      summary: {},
+    },
+    {},
+  );
+  assert.doesNotMatch(html, /600519\.SH 600519\.SH/);
+  assert.doesNotMatch(html, /000001\.SZ 000001\.SZ/);
+  assert.match(html, />600519\.SH<\/button>/);
+  assert.match(html, />000001\.SZ<\/button>/);
+  assert.match(html, /HOLD&lt;x&gt; 1/);
+  assert.doesNotMatch(html, /undefined/);
+  assert.match(html, /<div class="aa-tbl-wrap">\s*<table class="aa-hw-tbl">/);
+});

@@ -160,7 +160,7 @@ function renderRuleGroup(g) {
   `;
 }
 
-function fmtStockLabel(name, code) {
+export function fmtStockLabel(name, code) {
   const c = String(code || '').trim();
   const n = String(name || '').trim();
   if (!n || n.toUpperCase() === c.toUpperCase()) return c;

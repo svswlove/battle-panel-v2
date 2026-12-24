@@ -1,6 +1,6 @@
 // app/plugins/agent_arena/frontend/homework.js · 灵魂②「红笔改作业 + 轻投喂」与淘汰股 Pick Alpha 对照
 import { esc, fmtNum, pct, clsSign } from '../../../web/shared/format.js';
-import { groupByStock } from './funnel.js?v=0.9.2';
+import { groupByStock, fmtStockLabel } from './funnel.js?v=0.9.2';
 
 export const WOODFISH_ICON_SVG = '<svg class="aa-wf-ico" viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4.5 14.5c0-4.6 3.5-8 8.3-8 4.4 0 7.7 3 7.7 7.1 0 3.4-2.8 5.9-7.4 5.9H9.5c-2.9 0-5-2-5-5z" fill="currentColor" fill-opacity="0.16"/><path d="M13.5 13.8h6.7"/><circle cx="13.0" cy="13.8" r="1.1" fill="currentColor" stroke="none"/><path d="M4.0 4.6l5.2 2.4"/><circle cx="9.6" cy="7.2" r="1.45" fill="currentColor" stroke="none"/></svg>';
 
@@ -86,17 +86,19 @@ function renderRejTable(rows) {
   if (!rows.length) return '';
   const body = rows.map((r) => `
     <tr>
-      <td><button type="button" class="aa-code-btn" data-aa-kline="${esc(r.ts_code)}" data-aa-kname="${esc(r.name)}" data-open-kline="${esc(r.ts_code)}" data-open-name="${esc(r.name)}">${esc(r.name)} ${esc(r.ts_code)}</button></td>
+      <td><button type="button" class="aa-code-btn" data-aa-kline="${esc(r.ts_code)}" data-aa-kname="${esc(r.name)}" data-open-kline="${esc(r.ts_code)}" data-open-name="${esc(r.name)}">${esc(fmtStockLabel(r.name, r.ts_code))}</button></td>
       <td>${esc(r.reason)}</td>
       <td class="num ${clsSign(r.ret_pct, 'aa-up', 'aa-down')}">${pct(r.ret_pct)}</td>
       <td class="num ${clsSign(r.pick_alpha_pct, 'aa-up', 'aa-down')}"><strong>${pct(r.pick_alpha_pct)}</strong></td>
     </tr>
   `).join('');
   return `
-    <table class="aa-hw-tbl">
-      <thead><tr><th>淘汰备选股</th><th>当时淘汰理由</th><th class="num">后续涨跌</th><th class="num">选股超额</th></tr></thead>
-      <tbody>${body}</tbody>
-    </table>
+    <div class="aa-tbl-wrap">
+      <table class="aa-hw-tbl">
+        <thead><tr><th>淘汰备选股</th><th>当时淘汰理由</th><th class="num">后续涨跌</th><th class="num">选股超额</th></tr></thead>
+        <tbody>${body}</tbody>
+      </table>
+    </div>
   `;
 }
 
@@ -164,15 +166,15 @@ function renderDecisionRow(it, idx, subject, folds) {
 function renderStockGroup(g, folds) {
   const subject = g.subject;
   const tally = { BUY: 0, SELL: 0, PASS: 0 };
-  for (const { it } of g.items) tally[it.action] = (tally[it.action] || 0) + 1;
+  for (const { it } of g.items) { const act = String(it.action || '').trim(); if (act) tally[act] = (tally[act] || 0) + 1; }
   const alphas = g.items.flatMap(({ it }) => (it.rejected || []).map((r) => Number(r?.pick_alpha_pct))).filter(Number.isFinite);
   const avgAlpha = alphas.length ? alphas.reduce((a, b) => a + b, 0) / alphas.length : null;
   const dates = g.items.map(({ it }) => mmdd(it).slice(0, 5)).filter(Boolean).sort();
   const span = dates.length ? (dates[0] === dates[dates.length - 1] ? dates[0] : `${dates[0]} → ${dates[dates.length - 1]}`) : '';
   const tallyHtml = Object.entries(tally).filter(([, n]) => n > 0).map(([a, n]) =>
-    `<span class="aa-badge ${a === 'BUY' ? 'is-up' : (a === 'SELL' ? 'is-down' : '')}">${ACTION_LABELS[a]} ${n}</span>`).join('');
+    `<span class="aa-badge ${a === 'BUY' ? 'is-up' : (a === 'SELL' ? 'is-down' : '')}">${esc(ACTION_LABELS[a] || a)} ${n}</span>`).join('');
   const title = subject.code
-    ? `<button type="button" class="aa-code-btn" data-aa-kline="${esc(subject.code)}" data-aa-kname="${esc(subject.name)}" data-open-kline="${esc(subject.code)}" data-open-name="${esc(subject.name)}">${esc(subject.name)} ${esc(subject.code)}</button>`
+    ? `<button type="button" class="aa-code-btn" data-aa-kline="${esc(subject.code)}" data-aa-kname="${esc(subject.name)}" data-open-kline="${esc(subject.code)}" data-open-name="${esc(subject.name)}">${esc(fmtStockLabel(subject.name, subject.code))}</button>`
     : '<strong class="aa-hwg-flat">空仓观望（未指向具体标的）</strong>';
   return `
     <div class="aa-hwg">
