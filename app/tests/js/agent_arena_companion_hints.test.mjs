@@ -164,7 +164,7 @@ test('Route shortcut mapping aligns with real source, filters strictly by active
   // 与真实源码 app/plugins/kline/frontend/v2/host.js 对齐：Tab 确实在 3 套指标模板间循环
   const hostSrc = fs.readFileSync(path.join(APP_ROOT, 'plugins/kline/frontend/v2/host.js'), 'utf8');
   assert.match(hostSrc, /if \(k === 'Tab'\)/);
-  assert.match(hostSrc, /switchTpl\(n\)/);
+  assert.match(hostSrc, /cycleTpl\(/);
 
   const klineSc = getShortcutsForRoute('kline');
   assert.equal(klineSc.route, 'kline');
