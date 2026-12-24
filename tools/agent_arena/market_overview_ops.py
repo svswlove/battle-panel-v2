@@ -162,6 +162,12 @@ def build_market_overview(
     today_d8, hm, is_weekday = cur_now.strftime("%Y%m%d"), cur_now.strftime("%H:%M"), cur_now.weekday() < 5
     orig_amv_d8, reg_d8, cap_d8, emo_d8 = _d8(eff_trade_date), _d8(reg_obj.get("date")), _d8(cap_obj.get("trade_date")), _d8(emo.get("asof"))
     amv_d8 = orig_amv_d8
+    amv_probe_asof: str | None = None
+    raw_asof_d8 = _d8(eff_asof)
+    if sim_session is None and orig_amv_d8 and raw_asof_d8 and raw_asof_d8 > orig_amv_d8:
+        amv_probe_asof = str(eff_asof)
+        reg_asof = reg_obj.get("asof")
+        eff_asof = str(reg_asof) if (reg_asof and _d8(reg_asof) == orig_amv_d8) else _d8_to_iso(orig_amv_d8)
     asof_dt = _parse_sh_dt(eff_asof)
     asof_hms = asof_dt.strftime("%H:%M:%S") if asof_dt else ""
     reg_gen_dt = _parse_sh_dt(reg_obj.get("generated_at"))
@@ -200,12 +206,20 @@ def build_market_overview(
     amv_err = bool(need_amv and (amv.get("_error") or (reg_obj.get("state") is None and eff_amv_pct is None and not amv_d8)))
     amv_lag_emo = bool(amv_d8 and emo_d8 and amv_d8 < emo_d8)
     amv_lag_weekday = bool(sim_session is None and need_amv and is_weekday and hm >= "08:30" and amv_d8 and amv_d8 < today_d8 and (emo_d8 == today_d8 or reg_d8 == amv_d8))
+    intraday_tail_pending_eod = bool(
+        sim_session is None and need_amv and is_weekday and hm >= "15:05"
+        and amv_d8 == today_d8 and str(eff_phase or "").upper() not in ("CLOSE", "POST_CLOSE")
+        and (not asof_hms or asof_hms < "15:00:00")
+    )
     replay_amv_empty = bool(sim_session and need_amv and reg_obj.get("state") is None)
     if not need_amv:
         amv_stale: bool | None = None
         fresh_reason = "amv_section_skipped"
     else:
-        amv_stale = bool(amv_err or amv_lag_emo or amv_lag_weekday or replay_amv_empty or bool(amv.get("stale")))
+        amv_stale = bool(
+            amv_err or amv_lag_emo or amv_lag_weekday or replay_amv_empty
+            or (intraday_tail_pending_eod and hm >= "15:15") or bool(amv.get("stale"))
+        )
         if amv_err:
             reasons.append(f"amv_unavailable: {amv.get('_error') or 'empty_amv_summary'}")
         if amv_lag_emo:
@@ -213,6 +227,8 @@ def build_market_overview(
         elif amv_lag_weekday:
             lbl = "盘前尚未开盘" if hm < "09:25" else "盘中未刷新"
             reasons.append(f"amv_prev_trading_day: 当前 {today_d8} {lbl}，AMV 仍为上一交易日 {eff_asof or eff_trade_date} 快照")
+        if intraday_tail_pending_eod:
+            reasons.append(f"intraday_tail_pending_eod: 最新为盘中 {eff_asof or eff_trade_date} 快照（非收盘定格值，盘后日结 CLOSE 尚未落盘）")
         if replay_amv_empty:
             reasons.append("replay_amv_unavailable: 当前回放时点 AMV 体制未就绪")
         if amv.get("stale_reason"):
@@ -256,6 +272,10 @@ def build_market_overview(
         latest["amv_refreshing"] = True
     if live_last_asof and live_last_asof != eff_asof:
         latest["amv_live_last_asof"] = live_last_asof
+    if amv_probe_asof:
+        latest["amv_probe_asof"] = amv_probe_asof
+    if (amv_lag_emo or amv_lag_weekday) and reg_d8 == amv_d8 and reg_obj.get("pct") is not None:
+        latest["prev_eod_amv_pct"] = reg_obj.get("pct")
     if compact and not want:
         res_c: dict[str, Any] = {"ok": True, "compact": True, "latest": latest}
         if amv_refreshing:

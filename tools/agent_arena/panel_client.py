@@ -125,7 +125,7 @@ def normalize_time_series(
     }
 
 
-def _infer_quote_fresh(q5: dict[str, Any], *, sim_date: str | None = None) -> tuple[bool, str]:
+def _infer_quote_fresh(q5: dict[str, Any], *, sim_date: str | None = None, now_dt: datetime | None = None) -> tuple[bool, str]:
     """盘口新鲜度判定；回放态（sim_date 非空或 source=sim:replay）与模拟日比对，不拿现实日期判旧。"""
     if not isinstance(q5, dict) or not q5.get("last"):
         return False, "quote_unavailable"
@@ -151,7 +151,8 @@ def _infer_quote_fresh(q5: dict[str, Any], *, sim_date: str | None = None) -> tu
             return True, "replay_quote_date"
         if "sim:replay" in src:
             return True, "replay_quote"
-        if asof_d8 and asof_d8 < datetime.now(timezone(timedelta(hours=8))).strftime("%Y%m%d"):
+        _now = now_dt or datetime.now(timezone(timedelta(hours=8)))
+        if asof_d8 and asof_d8 < _now.strftime("%Y%m%d"):
             return False, "stale_quote_date"
         return True, "live_or_cached_depth"
     return False, "missing_depth_and_quote_time"
@@ -307,7 +308,7 @@ class PanelClient:
             sim_session=sim_session, compact=compact, normalize_series_fn=normalize_time_series,
         )
 
-    def get_stock_brief(self, ts_code: str, *, daily_limit: int = DEFAULT_DAILY_BARS, include_news: bool = False, style_profile: str = "balanced", sim_session: str | None = None, compact: bool = True, sections: list[str] | None = None, max_trade_date: str = "", max_source_ts: int = 0, sim_date: str = "") -> dict[str, Any]:
+    def get_stock_brief(self, ts_code: str, *, daily_limit: int = DEFAULT_DAILY_BARS, include_news: bool = False, style_profile: str = "balanced", sim_session: str | None = None, compact: bool = True, sections: list[str] | None = None, max_trade_date: str = "", max_source_ts: int = 0, sim_date: str = "", now_dt: datetime | None = None) -> dict[str, Any]:
         ts = normalize_ts_code(ts_code)
         if not ts:
             raise ArenaValidationError(f"非法证券代码: {ts_code!r}")
@@ -340,14 +341,38 @@ class PanelClient:
             ]
             news_series = normalize_time_series(n_rows, limit=n_lim)
 
-        bars_series = normalize_time_series(bars_doc.get("bars") if isinstance(bars_doc.get("bars"), list) else [], limit=lim)
-        fresh, fresh_reason = _infer_quote_fresh(q5_doc, sim_date=sim_date or None) if do_q5 else (False, "skipped")
+        cur_sh = now_dt or datetime.now(timezone(timedelta(hours=8)))
+        today_d8, cur_hm = cur_sh.strftime("%Y%m%d"), cur_sh.strftime("%H:%M")
+        raw_bars = bars_doc.get("bars") if isinstance(bars_doc.get("bars"), list) else []
+        if sim_session is None and raw_bars and cur_sh.weekday() < 5 and cur_hm < "09:30":
+            def _is_preopen_zero_bar(b: Any) -> bool:
+                if not isinstance(b, dict):
+                    return False
+                bd8 = "".join(ch for ch in str(b.get("date") or b.get("trade_date") or b.get("rq") or b.get("time") or "") if ch.isdigit())[:8]
+                if not bd8 or bd8 < today_d8:
+                    return False
+                v_raw = b.get("volume") if b.get("volume") is not None else b.get("vol")
+                try:
+                    return float(v_raw or 0.0) <= 0.0
+                except (TypeError, ValueError):
+                    return False
+            raw_bars = [b for b in raw_bars if not _is_preopen_zero_bar(b)]
+        bars_series = normalize_time_series(raw_bars, limit=lim)
+        fresh, fresh_reason = _infer_quote_fresh(q5_doc, sim_date=sim_date or None, now_dt=cur_sh) if do_q5 else (False, "skipped")
         if fresh and sim_session is None and isinstance(q5_doc, dict) and "fresh" not in q5_doc:
-            _n = datetime.now(timezone(timedelta(hours=8))); _hm = _n.hour * 60 + _n.minute
-            if _n.weekday() >= 5 or not ((555 <= _hm <= 695) or (775 <= _hm <= 905)): fresh, fresh_reason = False, "off_hours_cached_quote"
+            _hm = cur_sh.hour * 60 + cur_sh.minute
+            if cur_sh.weekday() >= 5 or not ((555 <= _hm <= 695) or (775 <= _hm <= 905)): fresh, fresh_reason = False, "off_hours_cached_quote"
+        qt_match = re.search(r"(\d{2}:\d{2})", str(q5_doc.get("quote_time") or "")) if isinstance(q5_doc, dict) else None
+        qt_hm = qt_match.group(1) if qt_match else (cur_hm if (sim_session is None and cur_sh.weekday() < 5) else "")
+        is_auction_breadth = bool(sim_session is None and do_q5 and ts in ("880005.SH", "880006.SH") and ("09:15" <= qt_hm < "09:30"))
+        if is_auction_breadth:
+            fresh, fresh_reason = False, "auction_breadth_unsettled"
         quote_view = {
-            "ts_code": ts, "last": q5_doc.get("last"), "pre_close": q5_doc.get("pre_close"), "change_pct": q5_doc.get("change_pct"),
-            "high": q5_doc.get("high"), "low": q5_doc.get("low"), "limit_up": q5_doc.get("limit_up"), "limit_down": q5_doc.get("limit_down"),
+            "ts_code": ts, "last": None if is_auction_breadth else q5_doc.get("last"), "pre_close": q5_doc.get("pre_close"),
+            "change_pct": None if is_auction_breadth else q5_doc.get("change_pct"),
+            "high": None if is_auction_breadth else q5_doc.get("high"),
+            "low": None if is_auction_breadth else q5_doc.get("low"),
+            "limit_up": q5_doc.get("limit_up"), "limit_down": q5_doc.get("limit_down"),
             "quote_time": q5_doc.get("quote_time"), "asof": q5_doc.get("asof"),
             "asks": (q5_doc.get("asks") or [])[: (3 if compact else 5)],
             "bids": (q5_doc.get("bids") or [])[: (3 if compact else 5)],

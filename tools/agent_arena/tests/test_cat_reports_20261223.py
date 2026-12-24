@@ -477,3 +477,72 @@ def test_three_layer_evolution_novice_guard_graduation_and_derby_contract(tmp_pa
     rc_view = _extract_risk_contract(st.get_seat("nov_cat"), soul_saved)
     assert rc_view["declared"] is True
     assert rc_view["max_single_pct"] == 45.0
+
+
+def test_dec24_live_defects_l2_l5_l6_and_preopen_zero_bar() -> None:
+    # L5: trade_date 仍停在上一交易日 2026-12-23，但 asof 带有今日 2026-12-24 09:26:09 探测戳时，禁止拼出“上一交易日 2026-12-24”
+    def handler_l5(req: httpx.Request) -> httpx.Response:
+        if req.url.path == "/api/p/amv/summary":
+            return httpx.Response(200, json={
+                "trade_date": "2026-12-23", "asof": "2026-12-24 09:26:09", "phase": "MORNING",
+                "amv_pct": -1.15,
+                "regime": {"state": "空", "date": "2026-12-23", "pct": -1.28},
+                "position_cap": {"trade_date": "2026-12-23", "final_pct": 20},
+                "breadth": {"advance": 980, "decline": 4100},
+            })
+        if req.url.path == "/api/p/emotion/meta":
+            return httpx.Response(200, json={"asof": "20261223", "score": 22.0, "stage": "冰点", "is_live": False})
+        return httpx.Response(404, json={"detail": "not_found"})
+
+    pc_l5 = PanelClient(http_client=httpx.Client(transport=httpx.MockTransport(handler_l5), base_url="http://test"))
+    ov_l5 = build_market_overview(pc_l5, compact=True, now_dt=datetime(2026, 12, 24, 9, 26, 15, tzinfo=TZ_SH), normalize_series_fn=normalize_time_series)
+    lt_l5 = ov_l5["latest"]
+    assert lt_l5["asof"] == "2026-12-23"
+    assert lt_l5["amv_probe_asof"] == "2026-12-24 09:26:09"
+    assert lt_l5["prev_eod_amv_pct"] == -1.28
+    assert "amv_prev_trading_day" in lt_l5["freshness_reason"]
+    assert "上一交易日 2026-12-24" not in lt_l5["freshness_reason"]
+
+    # L2: 工作日 15:20 盘后日结尚未写入（regime.date 仍为前日，amv 停在 14:40 AFTERNOON），须明确标记 intraday_tail_pending_eod + amv_stale
+    def handler_l2(req: httpx.Request) -> httpx.Response:
+        if req.url.path == "/api/p/amv/summary":
+            return httpx.Response(200, json={
+                "trade_date": "2026-12-24", "asof": "2026-12-24 14:40:25", "phase": "AFTERNOON",
+                "amv_pct": -0.58,
+                "regime": {"state": "空", "date": "2026-12-23", "pct": -1.28},
+                "position_cap": {"trade_date": "2026-12-23", "final_pct": 20},
+                "breadth": {"advance": 1800, "decline": 3200},
+            })
+        return httpx.Response(404, json={"detail": "not_found"})
+
+    pc_l2 = PanelClient(http_client=httpx.Client(transport=httpx.MockTransport(handler_l2), base_url="http://test"))
+    ov_l2 = build_market_overview(pc_l2, compact=True, now_dt=datetime(2026, 12, 24, 15, 20, 0, tzinfo=TZ_SH), normalize_series_fn=normalize_time_series)
+    assert ov_l2["latest"]["phase"] == "AFTERNOON"
+    assert ov_l2["latest"]["amv_stale"] is True
+    assert "intraday_tail_pending_eod" in ov_l2["latest"]["freshness_reason"]
+
+    # L6 + 盘前零成交量占位日 K 过滤
+    def handler_l6(req: httpx.Request) -> httpx.Response:
+        if req.url.path == "/api/p/kline/bars/880005.SH":
+            return httpx.Response(200, json={"bars": [
+                {"date": "2026-12-23", "open": 1200.0, "high": 1500.0, "low": 900.0, "close": 1100.0, "volume": 10000.0},
+                {"date": "2026-12-24", "open": 1100.0, "high": 1100.0, "low": 1100.0, "close": 1100.0, "volume": 0.0},
+            ]})
+        if req.url.path == "/api/p/kline/quote5/880005.SH":
+            return httpx.Response(200, json={
+                "last": 420.0, "pre_close": 1100.0, "change_pct": -61.82,
+                "high": 9999.0, "low": 1.0, "quote_time": "09:21:05", "asof": "2026-12-24",
+                "volume": 10.0,
+            })
+        return httpx.Response(404, json={"detail": "not_found"})
+
+    pc_l6 = PanelClient(http_client=httpx.Client(transport=httpx.MockTransport(handler_l6), base_url="http://test"))
+    sb = pc_l6.get_stock_brief("880005.SH", compact=False, now_dt=datetime(2026, 12, 24, 9, 21, 10, tzinfo=TZ_SH))
+    assert sb["latest"]["last_bar_date"] == "2026-12-23"
+    assert sb["daily_bars"]["count"] == 1
+    assert sb["quote"]["fresh"] is False
+    assert sb["quote"]["freshness_reason"] == "auction_breadth_unsettled"
+    assert sb["quote"]["last"] is None
+    assert sb["quote"]["high"] is None and sb["quote"]["low"] is None and sb["quote"]["change_pct"] is None
+    assert sb["latest"]["last"] == 1100.0
+    assert sb["latest"]["change_pct"] is None and sb["latest"]["fresh"] is False
