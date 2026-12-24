@@ -4,10 +4,20 @@ from __future__ import annotations
 
 import contextlib
 import json
+import re
+import threading
+import time
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
 from app.core import paths as _paths
+
+_MIN_BAR_CACHE: dict[tuple[str, str], tuple[float, list[tuple[str, float, float | None]]]] = {}
+_MIN_BAR_LOCK = threading.Lock()
+_HHMM_RE = re.compile(r"^([01]\d|2[0-3]):([0-5]\d)$")
+_UNFILLED_STATUSES = frozenset({"PENDING", "NEEDS_CONFIRM", "REJECTED", "CANCELLED"})
+_CANCEL_KINDS = frozenset({"cond_order_add", "cond_order_cancel", "order_cancel"})
 
 
 def _safe_float(v: Any) -> float | None:
@@ -128,184 +138,265 @@ def read_sim_account(sim_uid: str, *, sim_base_dir: Path | None = None) -> dict[
     }
 
 
-def _resolve_prices(ctx: Any, code_dates: list[tuple[str, str]]) -> tuple[dict[tuple[str, str], float], dict[str, float]]:
-    """从 track_pool.db 与 ctx.quotes 只读解析决策日基准价和最新现价。"""
-    codes = sorted({c for c, _ in code_dates if c})
-    base_map: dict[tuple[str, str], float] = {}
-    latest_map: dict[str, float] = {}
-    if not codes:
-        return base_map, latest_map
+def _extract_hhmm(ts_str: str, sim_time: str = "") -> str:
+    for raw in (sim_time, str(ts_str or "")[11:16] if len(str(ts_str or "")) >= 16 else ""):
+        if _HHMM_RE.match(cand := str(raw or "").strip()[:5]):
+            return cand
+    return ""
 
-    # 1. 从 track_pool.db 批量拉取日线收盘
+
+def _to_glb(ts_code: str, quotes_mod: Any) -> str:
+    if quotes_mod is not None and callable(fn := getattr(quotes_mod, "normalize", None)):
+        with contextlib.suppress(Exception):
+            if g := fn(ts_code):
+                return str(g)
+    body, _, sfx = str(ts_code or "").strip().upper().partition(".")
+    return f"{sfx.lower()}{body}" if (len(body) == 6 and body.isdigit() and sfx in ("SH", "SZ", "BJ")) else ""
+
+
+def _parse_minute_bar_row(row: Any) -> tuple[str, float, float | None] | None:
+    if isinstance(row, dict):
+        t_raw = str(row.get("t") or row.get("time") or "")
+        hhmm = (t_raw.split(" ", 1)[1] if " " in t_raw else t_raw[-5:])[:5]
+        px = _safe_float(row.get("c") if row.get("c") is not None else (row.get("close") if row.get("close") is not None else row.get("price")))
+        pc = _safe_float(row.get("pc") if row.get("pc") is not None else row.get("prev_close"))
+    else:
+        t_obj = getattr(row, "time", None)
+        hhmm = t_obj.strftime("%H:%M") if hasattr(t_obj, "strftime") else str(getattr(row, "time_label", "") or "")[:5]
+        px = _safe_float(getattr(row, "close", None) or getattr(row, "close_price", None) or getattr(row, "price", None))
+        pc = _safe_float(getattr(row, "prev_close", None) or getattr(row, "pre_close", None))
+    return (hhmm, px, pc if (pc is not None and pc > 0) else None) if (_HHMM_RE.match(hhmm) and px is not None and px > 0) else None
+
+
+def _load_minute_bars_cached(quotes_mod: Any, ts_code: str, trade_date: str) -> list[tuple[str, float, float | None]]:
+    td = re.sub(r"\D", "", str(trade_date or ""))[:8]
+    if quotes_mod is None or not ts_code or len(td) != 8:
+        return []
+    today_d8, key, now_m = datetime.now().strftime("%Y%m%d"), (ts_code, td), time.monotonic()
+    ttl = 60.0 if td == today_d8 else 600.0
+    with _MIN_BAR_LOCK:
+        if (hit := _MIN_BAR_CACHE.get(key)) is not None and (now_m - hit[0]) <= ttl:
+            return hit[1]
+    if not (glb := _to_glb(ts_code, quotes_mod)):
+        return []
+    raw_rows: list[Any] = []
+    if td == today_d8 and callable(mb := getattr(quotes_mod, "minute_bars", None)):
+        with contextlib.suppress(Exception):
+            raw_rows = list(mb(glb, count=241) or [])
+    if not raw_rows and callable(mbh := getattr(quotes_mod, "minute_bars_history", None)):
+        with contextlib.suppress(Exception):
+            raw_rows = list(mbh(glb, td) or [])
+    parsed = sorted((p for r in raw_rows if (p := _parse_minute_bar_row(r)) is not None), key=lambda x: x[0])
+    with _MIN_BAR_LOCK:
+        if len(_MIN_BAR_CACHE) >= 256:
+            _MIN_BAR_CACHE.clear()
+        _MIN_BAR_CACHE[key] = (now_m, parsed)
+    return parsed
+
+
+def _load_daily_history(ctx: Any, codes: list[str]) -> dict[str, list[tuple[str, float]]]:
     history: dict[str, list[tuple[str, float]]] = {}
+    if not codes or ctx is None:
+        return history
     with contextlib.suppress(Exception):
         conn = ctx.db_read("track_pool.db")
         try:
             ph = ",".join("?" for _ in codes)
-            sql = f"SELECT ts_code, trade_date, close FROM kline WHERE ts_code IN ({ph}) ORDER BY ts_code, trade_date ASC"
-            for row in conn.execute(sql, codes).fetchall():
-                ts = str(row[0])
-                td = str(row[1])
-                cl = _safe_float(row[2])
-                if cl is not None and cl > 0:
-                    history.setdefault(ts, []).append((td, cl))
+            for ts, td, cl_raw in conn.execute(f"SELECT ts_code, trade_date, close FROM kline WHERE ts_code IN ({ph}) ORDER BY ts_code, trade_date ASC", codes).fetchall():
+                if (cl := _safe_float(cl_raw)) is not None and cl > 0:
+                    history.setdefault(str(ts), []).append((str(td), cl))
         finally:
             conn.close()
+    return history
 
-    for ts, td in code_dates:
-        series = history.get(ts) or []
-        if not series:
-            continue
-        chosen = None
-        for d, cl in series:
-            if not td or d <= td:
-                chosen = cl
+
+def _norm_quote(rec: dict[str, Any]) -> dict[str, float | None] | None:
+    px = _safe_float(rec.get("price") or rec.get("last"))
+    if px is None or px <= 0:
+        return None
+    pre = _safe_float(rec.get("pre_close"))
+    raw_pc = rec.get("pct") if rec.get("pct") is not None else rec.get("change_pct")
+    pc = _safe_float(raw_pc)
+    if pc is None and pre is not None and pre > 0:
+        pc = ((px / pre) - 1.0) * 100.0
+    return {"price": px, "pct_chg": round(pc, 2) if pc is not None else None, "pre_close": pre}
+
+
+def _batch_live_quotes(ctx: Any, codes: list[str]) -> dict[str, dict[str, float | None]]:
+    out: dict[str, dict[str, float | None]] = {}
+    quotes_mod = getattr(ctx, "quotes", None) if ctx is not None else None
+    uniq = sorted({c for c in codes if c})
+    if quotes_mod is None or not uniq:
+        return out
+    if callable(fn := getattr(quotes_mod, "live_quotes_map", None)):
+        with contextlib.suppress(Exception):
+            snap = fn(uniq, include_etf=True, allow_fetch=True, wait_s=0.25) or {}
+            for ts in uniq:
+                if isinstance(rec := snap.get(ts) if isinstance(snap, dict) else None, dict) and (nq := _norm_quote(rec)):
+                    out[ts] = nq
+    if callable(oq := getattr(quotes_mod, "order_quote", None)):
+        for ts in uniq:
+            if ts not in out:
+                with contextlib.suppress(Exception):
+                    if isinstance(q := oq(ts), dict) and (nq := _norm_quote(q)):
+                        out[ts] = nq
+    return out
+
+
+def _daily_close_at(series: list[tuple[str, float]], td: str, *, strict_before: bool = False) -> float | None:
+    chosen = None
+    for d, cl in series:
+        if not td or (d < td if strict_before else d <= td):
+            chosen = cl
+        else:
+            break
+    return chosen
+
+
+def _resolve_decision_price(
+    ts_code: str, trade_date: str, hhmm: str, *, history: dict[str, list[tuple[str, float]]], quotes_mod: Any,
+) -> tuple[float | None, str]:
+    series = history.get(ts_code) or []
+    bars = _load_minute_bars_cached(quotes_mod, ts_code, trade_date) if hhmm else []
+    if hhmm and hhmm < "09:25":
+        if (bar_pc := next((pc for _, _, pc in bars if pc is not None and pc > 0), None)) is not None:
+            return bar_pc, "pre_close"
+        if (prev_cl := _daily_close_at(series, trade_date, strict_before=True)) is not None:
+            return prev_cl, "pre_close"
+        fb = _daily_close_at(series, trade_date) or (series[0][1] if series else None)
+        return fb, "daily" if fb is not None else ""
+    if hhmm and bars:
+        if hhmm < "09:31":
+            return bars[0][1], "intraday"
+        chosen = bars[0][1]
+        for b_hm, b_px, _ in bars:
+            if b_hm <= hhmm:
+                chosen = b_px
             else:
                 break
-        if chosen is None:
-            chosen = series[0][1]
-        base_map[(ts, td)] = chosen
-        latest_map[ts] = series[-1][1]
+        return chosen, "intraday"
+    daily = _daily_close_at(series, trade_date) or (series[0][1] if series else None)
+    return daily, "daily" if daily is not None else ""
 
-    # 2. 尝试用 ctx.quotes 覆盖实时现价（离线/测试自动降级）
-    quotes_mod = getattr(ctx, "quotes", None)
-    if quotes_mod is not None:
-        for ts in codes:
-            with contextlib.suppress(Exception):
-                q = quotes_mod.order_quote(ts) if hasattr(quotes_mod, "order_quote") else None
-                if isinstance(q, dict):
-                    px = _safe_float(q.get("last") or q.get("price"))
-                    if px is not None and px > 0:
-                        latest_map[ts] = px
+
+def _resolve_prices(ctx: Any, code_dates: list[tuple[str, str]]) -> tuple[dict[tuple[str, str], float], dict[str, float]]:
+    """从 track_pool.db 与 ctx.quotes 只读解析决策日基准价和最新现价。"""
+    codes = sorted({c for c, _ in code_dates if c})
+    if not codes:
+        return {}, {}
+    history = _load_daily_history(ctx, codes)
+    base_map: dict[tuple[str, str], float] = {}
+    latest_map: dict[str, float] = {}
+    for ts, td in code_dates:
+        if series := (history.get(ts) or []):
+            base_map[(ts, td)] = _daily_close_at(series, td) or series[0][1]
+            latest_map[ts] = series[-1][1]
+    for ts, q in _batch_live_quotes(ctx, codes).items():
+        if q.get("price"):
+            latest_map[ts] = float(q["price"])
     return base_map, latest_map
 
 
+def enrich_wake_rules(ctx: Any, rules: list[Any], stock_names: dict[str, str]) -> list[Any]:
+    """为含标的的哨兵规则补齐简称、实时现价与涨跌幅（离线优雅回退日线）。"""
+    codes = sorted({str(r.get("ts_code") or "").strip().upper() for r in rules if isinstance(r, dict) and r.get("ts_code")})
+    quotes = _batch_live_quotes(ctx, codes)
+    missing = [c for c in codes if c not in quotes or quotes[c].get("pct_chg") is None]
+    for c, series in (_load_daily_history(ctx, missing) if missing else {}).items():
+        if not series:
+            continue
+        last_cl, prev_cl = series[-1][1], (series[-2][1] if len(series) >= 2 else None)
+        q = quotes.get(c) or {"price": last_cl, "pct_chg": None, "pre_close": prev_cl}
+        q["price"] = q.get("price") or last_cl
+        if q.get("pct_chg") is None and prev_cl and prev_cl > 0:
+            q["pct_chg"] = round(((float(q["price"]) / prev_cl) - 1.0) * 100.0, 2)
+        quotes[c] = q
+    out: list[Any] = []
+    for r in rules:
+        if not isinstance(r, dict) or not r.get("ts_code"):
+            out.append(r)
+            continue
+        code = str(r.get("ts_code") or "").strip().upper()
+        q = quotes.get(code) or {}
+        px, pc = q.get("price"), q.get("pct_chg")
+        out.append({**r, "name": r.get("name") or stock_name_of(code, stock_names), "live_price": round(float(px), 3) if px is not None else None, "live_pct_chg": round(float(pc), 2) if pc is not None else None})
+    return out
+
+
+def _match_fill_price(fills: list[dict[str, Any]], ts_code: str, side: str, td: str, submit_ts: str) -> float | None:
+    same_day = [f for f in fills if f["ts_code"] == ts_code and f["side"] == side and f["trade_date"] == td and not f.get("used")]
+    if not same_day:
+        return None
+    picked = next((f for f in same_day if not submit_ts or f["ts"] >= submit_ts), same_day[0])
+    picked["used"] = True
+    return float(picked["price"])
+
+
 def build_pick_alpha_homework(ctx: Any, events: list[dict[str, Any]], stock_names: dict[str, str]) -> dict[str, Any]:
-    """计算实买股 vs 同期淘汰备选股的反事实 Pick Alpha 对照作业本（仅统计 live_paper，隔离 dojo_run）。"""
+    """计算实买/卖与观望决策 vs 同期淘汰备选股的反事实 Pick Alpha 对照作业本（仅统计 live_paper，隔离 dojo_run）。"""
     live_events = [ev for ev in events if str(ev.get("mode") or "live_paper") == "live_paper"]
     decisions: list[dict[str, Any]] = []
-    code_dates: list[tuple[str, str]] = []
-    fills_by_ts: dict[tuple[str, str], float] = {}
+    all_codes: set[str] = set()
+    fills: list[dict[str, Any]] = []
 
     for ev in live_events:
         if ev.get("event_type") == "ORDER_FILL":
             pl = ev.get("payload") if isinstance(ev.get("payload"), dict) else {}
             ex = pl.get("execution") if isinstance(pl.get("execution"), dict) else {}
-            px = _safe_float(ex.get("price") or ex.get("fill_price"))
-            ts_c = str(pl.get("ts_code") or "")
+            px, ts_c = _safe_float(ex.get("price") or ex.get("fill_price")), str(pl.get("ts_code") or "")
             if ts_c and px and px > 0:
-                fills_by_ts[(ts_c, str(ev.get("trade_date") or ""))] = px
+                fills.append({"ts_code": ts_c, "side": str(pl.get("side") or "BUY").upper(), "trade_date": str(ev.get("trade_date") or ""), "ts": str(ev.get("ts") or ""), "price": px, "used": False})
 
     for idx, ev in enumerate(live_events):
-        et = str(ev.get("event_type") or "")
-        pl = ev.get("payload") if isinstance(ev.get("payload"), dict) else {}
-        if et == "ORDER_SUBMIT" and str(pl.get("side") or "").upper() == "BUY":
-            chosen = str(pl.get("ts_code") or "")
-            td = str(ev.get("trade_date") or "")
+        et, pl = str(ev.get("event_type") or ""), (ev.get("payload") if isinstance(ev.get("payload"), dict) else {})
+        td, ev_ts, ev_sim_t = str(ev.get("trade_date") or ""), str(ev.get("ts") or ""), str(ev.get("sim_time") or "")
+        if et == "ORDER_SUBMIT":
+            side = str(pl.get("side") or "").upper()
+            if pl.get("kind") in _CANCEL_KINDS or side not in ("BUY", "SELL"):
+                continue
+            chosen, order_status = str(pl.get("ts_code") or ""), str(pl.get("status") or "").upper()
             rej = [r for r in (pl.get("rejected_candidates") or []) if isinstance(r, dict) and r.get("ts_code")]
-            if chosen:
-                code_dates.append((chosen, td))
-            for r in rej:
-                code_dates.append((str(r["ts_code"]), td))
+            all_codes.update(c for c in ([chosen] + [str(r["ts_code"]) for r in rej]) if c)
+            fill_px, order_px = _match_fill_price(fills, chosen, side, td, ev_ts), _safe_float(pl.get("price"))
+            exp_px, exp_src = (fill_px, "fill") if fill_px is not None else ((order_px, "order") if (order_status not in _UNFILLED_STATUSES and order_px and order_px > 0) else (None, ""))
             audit = pl.get("evidence_audit") if isinstance(pl.get("evidence_audit"), dict) else {}
-            decisions.append({
-                "decision_id": f"dec_{idx}_{td}",
-                "ts": str(ev.get("ts") or ""),
-                "trade_date": td,
-                "action": "BUY",
-                "chosen_ts_code": chosen,
-                "chosen_name": stock_name_of(chosen, stock_names),
-                "explicit_price": fills_by_ts.get((chosen, td)) or _safe_float(pl.get("price")),
-                "thesis": str(pl.get("thesis") or ""),
-                "stop_loss_1r": _safe_float(pl.get("stop_loss_1r")),
-                "horizon": str(pl.get("horizon") or ""),
-                "hallucinated": bool(audit.get("hallucinated")),
-                "raw_rejected": rej,
-            })
+            decisions.append({"decision_id": f"dec_{idx}_{td}", "ts": ev_ts, "sim_time": ev_sim_t, "trade_date": td, "action": side, "chosen_ts_code": chosen, "chosen_name": stock_name_of(chosen, stock_names), "explicit_price": exp_px, "explicit_src": exp_src, "order_status": order_status, "thought": str(pl.get("thought") or "").strip(), "thesis": str(pl.get("thesis") or ""), "stop_loss_1r": _safe_float(pl.get("stop_loss_1r")), "horizon": str(pl.get("horizon") or ""), "hallucinated": bool(audit.get("hallucinated")), "raw_rejected": rej})
         elif et == "ORDER_PASS":
-            td = str(ev.get("trade_date") or "")
+            chosen = str(pl.get("ts_code") or "")
             rej = [r for r in (pl.get("rejected_candidates") or []) if isinstance(r, dict) and r.get("ts_code")]
-            for r in rej:
-                code_dates.append((str(r["ts_code"]), td))
-            decisions.append({
-                "decision_id": f"pass_{idx}_{td}",
-                "ts": str(ev.get("ts") or ""),
-                "trade_date": td,
-                "action": "PASS",
-                "chosen_ts_code": str(pl.get("ts_code") or ""),
-                "chosen_name": stock_name_of(str(pl.get("ts_code") or ""), stock_names) if pl.get("ts_code") else "空仓观望",
-                "explicit_price": None,
-                "thesis": str(pl.get("reason") or ""),
-                "stop_loss_1r": None,
-                "horizon": "PASS",
-                "hallucinated": False,
-                "raw_rejected": rej,
-            })
+            all_codes.update(c for c in ([chosen] + [str(r["ts_code"]) for r in rej]) if c)
+            decisions.append({"decision_id": f"pass_{idx}_{td}", "ts": ev_ts, "sim_time": ev_sim_t, "trade_date": td, "action": "PASS", "chosen_ts_code": chosen, "chosen_name": stock_name_of(chosen, stock_names) if chosen else "空仓观望", "explicit_price": None, "explicit_src": "", "order_status": "", "thought": str(pl.get("thought") or "").strip(), "thesis": str(pl.get("reason") or ""), "stop_loss_1r": None, "horizon": "PASS", "hallucinated": False, "raw_rejected": rej})
 
-    base_map, latest_map = _resolve_prices(ctx, code_dates)
-    items: list[dict[str, Any]] = []
-    alphas: list[float] = []
-    win_cnt = 0
-    hall_cnt = 0
+    codes_sorted = sorted(all_codes)
+    history, live_map = _load_daily_history(ctx, codes_sorted), _batch_live_quotes(ctx, codes_sorted)
+    quotes_mod = getattr(ctx, "quotes", None) if ctx is not None else None
+    latest_map: dict[str, float] = {ts: series[-1][1] for ts, series in history.items() if series}
+    latest_map.update({ts: float(q["price"]) for ts, q in live_map.items() if q.get("price")})
 
+    items, alphas, win_cnt, hall_cnt = [], [], 0, 0
     for d in reversed(decisions[-25:]):
-        td = d["trade_date"]
-        chosen = d["chosen_ts_code"]
-        c_base = d["explicit_price"] or base_map.get((chosen, td))
-        c_last = latest_map.get(chosen)
-        c_ret = round(((c_last / c_base) - 1.0) * 100.0, 2) if (d["action"] == "BUY" and c_base and c_last and c_base > 0) else (0.0 if d["action"] == "PASS" else None)
+        td, hhmm, chosen = d["trade_date"], _extract_hhmm(d["ts"], d["sim_time"]), d["chosen_ts_code"]
+        c_base, c_src = (d["explicit_price"], d["explicit_src"]) if d["explicit_price"] is not None else (_resolve_decision_price(chosen, td, hhmm, history=history, quotes_mod=quotes_mod) if chosen else (None, ""))
+        c_last = latest_map.get(chosen) if chosen else None
+        raw_ret = round(((c_last / c_base) - 1.0) * 100.0, 2) if (c_base and c_last and c_base > 0) else None
+        c_ret, watch_ret = (raw_ret, None) if d["action"] in ("BUY", "SELL") else (0.0, raw_ret)
 
         rej_rows = []
         for r in d["raw_rejected"]:
-            rc = str(r["ts_code"])
-            r_base = base_map.get((rc, td))
+            rc, r_exp = str(r["ts_code"]), _safe_float(r.get("price") or r.get("ref_price"))
+            r_base, r_src = (r_exp, "candidate") if (r_exp and r_exp > 0) else _resolve_decision_price(rc, td, hhmm, history=history, quotes_mod=quotes_mod)
             r_last = latest_map.get(rc)
             r_ret = round(((r_last / r_base) - 1.0) * 100.0, 2) if (r_base and r_last and r_base > 0) else None
             alpha = round(c_ret - r_ret, 2) if (c_ret is not None and r_ret is not None) else None
             if alpha is not None:
                 alphas.append(alpha)
-                if alpha > 0:
-                    win_cnt += 1
-            rej_rows.append({
-                "ts_code": rc,
-                "name": stock_name_of(rc, stock_names),
-                "reason": str(r.get("reason") or ""),
-                "base_price": round(r_base, 3) if r_base else None,
-                "last_price": round(r_last, 3) if r_last else None,
-                "ret_pct": r_ret,
-                "pick_alpha_pct": alpha,
-            })
+                win_cnt += int(alpha > 0)
+            rej_rows.append({"ts_code": rc, "name": stock_name_of(rc, stock_names), "reason": str(r.get("reason") or ""), "base_price": round(r_base, 3) if r_base else None, "base_price_source": r_src, "last_price": round(r_last, 3) if r_last else None, "ret_pct": r_ret, "pick_alpha_pct": alpha})
 
-        if d["hallucinated"]:
-            hall_cnt += 1
-        items.append({
-            "decision_id": d["decision_id"],
-            "ts": d["ts"],
-            "trade_date": td,
-            "action": d["action"],
-            "chosen_ts_code": chosen,
-            "chosen_name": d["chosen_name"],
-            "chosen_entry_price": round(c_base, 3) if c_base else None,
-            "chosen_last_price": round(c_last, 3) if c_last else None,
-            "chosen_ret_pct": c_ret,
-            "thesis": d["thesis"],
-            "stop_loss_1r": d["stop_loss_1r"],
-            "horizon": d["horizon"],
-            "hallucinated": d["hallucinated"],
-            "rejected": rej_rows,
-        })
+        hall_cnt += int(d["hallucinated"])
+        items.append({"decision_id": d["decision_id"], "ts": d["ts"], "trade_date": td, "action": d["action"], "order_status": d["order_status"], "chosen_ts_code": chosen, "chosen_name": d["chosen_name"], "chosen_entry_price": round(c_base, 3) if c_base else None, "base_price_source": c_src, "chosen_last_price": round(c_last, 3) if c_last else None, "chosen_ret_pct": c_ret, "watch_ret_pct": watch_ret, "thought": d["thought"], "thesis": d["thesis"], "stop_loss_1r": d["stop_loss_1r"], "horizon": d["horizon"], "hallucinated": d["hallucinated"], "rejected": rej_rows})
 
-    avg_alpha = round(sum(alphas) / len(alphas), 2) if alphas else None
-    return {
-        "items": items,
-        "summary": {
-            "total_decisions": len(items),
-            "compared_pairs": len(alphas),
-            "avg_pick_alpha_pct": avg_alpha,
-            "win_vs_rejected_count": win_cnt,
-            "hallucinated_count": hall_cnt,
-        },
-    }
+    return {"items": items, "summary": {"total_decisions": len(items), "compared_pairs": len(alphas), "avg_pick_alpha_pct": round(sum(alphas) / len(alphas), 2) if alphas else None, "win_vs_rejected_count": win_cnt, "hallucinated_count": hall_cnt}}
 
 
 def build_scout_funnel(

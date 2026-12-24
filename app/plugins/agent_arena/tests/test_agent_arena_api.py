@@ -338,3 +338,99 @@ def test_replay_campaign_panel_view_history_prompt_archive_and_isolation(tmp_pat
     cp2 = client.get("/api/p/agent_arena/seats/cat4/campaigns").json()
     assert cp2["active"] is None
     assert len(cp2["history"]) == 2
+
+
+class _IntradayQuotes(_FakeQuotes):
+    def __init__(self, last_map: dict[str, float], bars_by_key: dict[tuple[str, str], list[dict[str, Any]]], pre_map: dict[str, float] | None = None) -> None:
+        super().__init__(last_map)
+        self._bars = bars_by_key
+        self._pre = pre_map or {}
+
+    def normalize(self, code: str) -> str:
+        body, _, sfx = str(code).upper().partition(".")
+        return f"{sfx.lower()}{body}"
+
+    def order_quote(self, code: str) -> dict[str, Any]:
+        px = self._prices.get(code)
+        pre = self._pre.get(code)
+        out: dict[str, Any] = {"last": px} if px is not None else {}
+        if pre is not None:
+            out["pre_close"] = pre
+        return out
+
+    def minute_bars_history(self, glb: str, date8: str) -> list[dict[str, Any]]:
+        return self._bars.get((glb, date8), [])
+
+
+def test_pick_alpha_intraday_pricing_unfilled_and_sell(tmp_path: Path) -> None:
+    bars = {
+        ("sh600256", "20261223"): [
+            {"t": "20261223 09:30", "c": 8.10, "pc": 8.00},
+            {"t": "20261223 12:30", "c": 8.20, "pc": 8.00},
+            {"t": "20261223 15:00", "c": 8.40, "pc": 8.00},
+        ],
+    }
+    quotes = _IntradayQuotes({"600256.SH": 8.30, "600519.SH": 99.0}, bars, pre_map={"600256.SH": 8.00})
+    client, arena_dir = _make_client(tmp_path, quotes=quotes)
+    client.post("/api/p/agent_arena/seats", json={"agent_id": "cat_id", "name": "分时猫"})
+    store = ArenaPluginStore(base_dir=arena_dir)
+    evp = store.events_path("cat_id")
+
+    for row in (
+        # 盘中 12:31 ORDER_PASS 淘汰股应按 12:30 分时价 8.20（而非日收 8.40）算后续涨跌
+        {"ts": "2026-12-23 12:31:00", "trade_date": "20261223", "sim_time": "12:31:00", "agent_id": "cat_id", "sim_uid": "arena_cat_id", "mode": "live_paper", "session_epoch": 1, "event_type": "ORDER_PASS",
+         "payload": {"ts_code": "600256.SH", "reason": "12:30午间：盘中数据。未到买点，继续观望", "thought": "等回踩8.20再看", "rejected_candidates": [{"ts_code": "600256.SH", "reason": "未到买点"}]}},
+        # 盘前 09:00 ORDER_PASS 应使用 prev_close=8.00
+        {"ts": "2026-12-23 09:00:30", "trade_date": "20261223", "sim_time": "09:00:30", "agent_id": "cat_id", "sim_uid": "arena_cat_id", "mode": "live_paper", "session_epoch": 1, "event_type": "ORDER_PASS",
+         "payload": {"ts_code": "600256.SH", "reason": "盘前只观察", "rejected_candidates": []}},
+        # NEEDS_CONFIRM 极低测试限价 7.27 绝不能当作基准价，改用决策时点市价 8.20
+        {"ts": "2026-12-23 12:35:00", "trade_date": "20261223", "sim_time": "12:35:00", "agent_id": "cat_id", "sim_uid": "arena_cat_id", "mode": "live_paper", "session_epoch": 1, "event_type": "ORDER_SUBMIT",
+         "payload": {"ts_code": "600256.SH", "side": "BUY", "price": 7.27, "status": "NEEDS_CONFIRM", "thesis": "测试单", "rejected_candidates": []}},
+        # SELL 也应纳入作业本并按成交价计算卖出后涨跌
+        {"ts": "2026-12-23 14:50:00", "trade_date": "20261223", "sim_time": "14:50:00", "agent_id": "cat_id", "sim_uid": "arena_cat_id", "mode": "live_paper", "session_epoch": 1, "event_type": "ORDER_SUBMIT",
+         "payload": {"ts_code": "600256.SH", "side": "SELL", "price": 8.40, "status": "FILLED", "thesis": "止盈离场", "rejected_candidates": []}},
+        {"ts": "2026-12-23 14:50:01", "trade_date": "20261223", "sim_time": "14:50:01", "agent_id": "cat_id", "sim_uid": "arena_cat_id", "mode": "live_paper", "session_epoch": 1, "event_type": "ORDER_FILL",
+         "payload": {"ts_code": "600256.SH", "side": "SELL", "execution": {"price": 8.40}}},
+    ):
+        store._append_jsonl_locked(evp, row)
+
+    hw = client.get("/api/p/agent_arena/seats/cat_id/homework").json()
+    by_ts = {it["ts"]: it for it in hw["items"]}
+
+    pass_mid = by_ts["2026-12-23 12:31:00"]
+    assert pass_mid["thought"] == "等回踩8.20再看"
+    assert pass_mid["chosen_entry_price"] == 8.20
+    assert pass_mid["base_price_source"] == "intraday"
+    assert pass_mid["watch_ret_pct"] == round((8.30 / 8.20 - 1.0) * 100.0, 2)
+    assert pass_mid["rejected"][0]["base_price"] == 8.20
+    assert pass_mid["rejected"][0]["base_price_source"] == "intraday"
+
+    pass_pre = by_ts["2026-12-23 09:00:30"]
+    assert pass_pre["chosen_entry_price"] == 8.00
+    assert pass_pre["base_price_source"] == "pre_close"
+    assert pass_pre["watch_ret_pct"] == round((8.30 / 8.00 - 1.0) * 100.0, 2)
+
+    unfilled = by_ts["2026-12-23 12:35:00"]
+    assert unfilled["order_status"] == "NEEDS_CONFIRM"
+    assert unfilled["chosen_entry_price"] == 8.20
+    assert unfilled["base_price_source"] == "intraday"
+
+    sold = by_ts["2026-12-23 14:50:00"]
+    assert sold["action"] == "SELL"
+    assert sold["chosen_entry_price"] == 8.40
+    assert sold["base_price_source"] == "fill"
+    assert sold["chosen_ret_pct"] == round((8.30 / 8.40 - 1.0) * 100.0, 2)
+
+
+def test_state_wake_rules_enriched_with_live_quotes(tmp_path: Path) -> None:
+    quotes = _IntradayQuotes({"600256.SH": 8.32}, {}, pre_map={"600256.SH": 8.00})
+    client, arena_dir = _make_client(tmp_path, quotes=quotes)
+    client.post("/api/p/agent_arena/seats", json={"agent_id": "cat_wr", "name": "哨兵猫"})
+    store = ArenaPluginStore(base_dir=arena_dir)
+    store.wake_rules_path("cat_wr").write_text(json.dumps({"rules": [{"rule_id": "w1", "type": "price_below", "ts_code": "600256.SH", "threshold": 8.20, "enabled": True}]}), encoding="utf-8")
+
+    st = client.get("/api/p/agent_arena/state?agent_id=cat_wr").json()
+    assert len(st["wake_rules"]) == 1
+    wr = st["wake_rules"][0]
+    assert wr["live_price"] == 8.32
+    assert wr["live_pct_chg"] == 4.0

@@ -44,7 +44,7 @@ export default {
       this._derbyScope = 'campaign'; this._derbyWindow = ''; this._cfFilter = 'all';
       this._benchMode = 'both'; this._discFilter = 'all'; this._hoverIdx = -1;
       this._chartModel = null; this._derbyChartModel = null; this._modal = null;
-      this._ghost = readGhostPref(); this._showCoachLog = false;
+      this._ghost = readGhostPref(); this._showCoachLog = false; this._folds = new Set();
       this._fishDelta = 0; this._woodfishDelta = 0;
       this._stampBatches = new Map(); this._popTimers = new Set();
       this._checkinTimer = null; this._polling = false;
@@ -223,7 +223,7 @@ export default {
             </div>
             <div class="aa-col">
               ${renderHomeworkCard(this._state, this._homework, {
-                showCoachLog: this._showCoachLog,
+                showCoachLog: this._showCoachLog, folds: this._folds,
                 fishDelta: this._fishDelta,
                 woodfishDelta: this._woodfishDelta,
               })}
@@ -492,6 +492,7 @@ export default {
         }
         return;
       }
+      if (act === 'toggle-fold') { const k = actBtn.getAttribute('data-aa-fold') || '', on = !this._folds.has(k); if (on) this._folds.add(k); else this._folds.delete(k); actBtn.closest('[data-aa-fold-box]')?.classList.toggle('is-open', on); actBtn.setAttribute('aria-expanded', String(on)); return; }
       if (act === 'toggle-coach-log') {
         this._showCoachLog = !this._showCoachLog;
         this._patchHomeworkTail();

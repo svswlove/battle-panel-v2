@@ -1,5 +1,5 @@
 // app/plugins/agent_arena/frontend/funnel.js · 灵魂①「钻草丛架狙」哨兵清单、战情唤醒包与简化 4 幕侦查直播
-import { esc, fmtNum } from '../../../web/shared/format.js';
+import { esc, fmtNum, pct, clsSign } from '../../../web/shared/format.js';
 
 const RULE_LABELS = {
   price_above: '突破上沿',
@@ -45,6 +45,121 @@ const VERDICT_LABELS = {
   ORDER_SUBMIT: '下单',
 };
 
+const RULE_GLYPH = { price_above: '▲', price_below: '▼', pct_change: '±', volume_spike: '量', sector_move: '板', schedule_time: '⏱', lifeline: '🧧' };
+const RULE_TONE = { price_above: 'is-up', price_below: 'is-down' };
+
+function klineBtn(code, name, prefix = '') {
+  return `<button type="button" class="aa-code-btn" data-aa-kline="${esc(code)}" data-aa-kname="${esc(name || '')}" data-open-kline="${esc(code)}" data-open-name="${esc(name || '')}">${prefix}${esc(fmtStockLabel(name, code))}</button>`;
+}
+
+/** 按标的聚合：同一只票的多条记录合成一组，保持首次出现顺序。 */
+export function groupByStock(rows, keyOf) {
+  const map = new Map();
+  for (const r of (Array.isArray(rows) ? rows : [])) {
+    if (!r || typeof r !== 'object') continue;
+    const k = keyOf(r);
+    if (!map.has(k)) map.set(k, { key: k, items: [] });
+    map.get(k).items.push(r);
+  }
+  return [...map.values()];
+}
+
+function isPriceRule(r) {
+  return Boolean(RULE_TONE[r.type]) && Number.isFinite(Number(r.threshold));
+}
+
+function renderRuleGroup(g) {
+  const head = g.items[0];
+  const name = (g.items.find((r) => r.name) || head).name || '';
+  const rules = g.items.slice().sort((a, b) => {
+    const pa = isPriceRule(a), pb = isPriceRule(b);
+    if (pa !== pb) return pa ? -1 : 1;
+    return pa ? Number(b.threshold) - Number(a.threshold) : 0;
+  });
+  const off = rules.filter((r) => r.enabled === false).length;
+  const on = rules.length - off;
+  const pxItem = g.items.find((r) => r.live_price != null && Number.isFinite(Number(r.live_price)) && Number(r.live_price) > 0);
+  const livePrice = pxItem ? Number(pxItem.live_price) : null;
+  const pctItem = g.items.find((r) => r.live_pct_chg != null && Number.isFinite(Number(r.live_pct_chg)));
+  const livePct = pctItem ? Number(pctItem.live_pct_chg) : null;
+  const liveBadge = livePrice != null
+    ? `<span class="aa-live-px aa-mono ${clsSign(livePct, 'aa-up', 'aa-down')}"><strong>${fmtNum(livePrice)}</strong>${livePct != null ? `<span>${pct(livePct)}</span>` : ''}</span>`
+    : '';
+
+  const priceMeta = new Map();
+  let nearestRule = null;
+  let nearestAbs = Infinity;
+  if (livePrice != null) {
+    for (const r of rules) {
+      if (!isPriceRule(r)) continue;
+      const thr = Number(r.threshold);
+      const diffPct = ((thr - livePrice) / livePrice) * 100;
+      const hit = (r.type === 'price_above' && livePrice >= thr) || (r.type === 'price_below' && livePrice <= thr);
+      priceMeta.set(r, { diffPct, hit });
+      if (r.enabled !== false && !hit && Math.abs(diffPct) < nearestAbs) {
+        nearestAbs = Math.abs(diffPct);
+        nearestRule = r;
+      }
+    }
+  }
+
+  const priceCount = rules.filter((r) => isPriceRule(r)).length;
+  const nowMarker = livePrice != null && priceCount > 0
+    ? `<div class="aa-ladder-now"><span class="aa-ladder-now-line"></span><span class="aa-ladder-now-tag aa-mono">现价 ${fmtNum(livePrice)}</span><span class="aa-ladder-now-line"></span></div>`
+    : '';
+  let nowInserted = false;
+
+  const target = head.ts_code
+    ? klineBtn(head.ts_code, name)
+    : `<strong class="aa-mono">${esc(head.sector_code || (head.type === 'schedule_time' ? '定时脉冲' : '大盘'))}</strong>`;
+  const rowParts = [];
+  for (const r of rules) {
+    const isPx = isPriceRule(r);
+    if (nowMarker && !nowInserted && (!isPx || Number(r.threshold) <= livePrice)) {
+      rowParts.push(nowMarker);
+      nowInserted = true;
+    }
+    const meta = priceMeta.get(r);
+    const isDisabled = r.enabled === false;
+    const isHit = !isDisabled && Boolean(meta?.hit);
+    const isNear = !isDisabled && !isHit && r === nearestRule;
+    const tone = isDisabled ? 'is-off' : (RULE_TONE[r.type] || '');
+    const stateCls = isHit ? ' is-triggered' : (isNear ? ' is-nearest' : '');
+    const px = r.threshold != null ? fmtNum(r.threshold) : (r.at || '—');
+    let endHtml = '';
+    if (isDisabled && on) {
+      endHtml = '<span class="aa-badge is-paused">停用</span>';
+    } else if (isHit) {
+      endHtml = '<span class="aa-near-tag is-hit">已触及</span>';
+    } else if (isNear) {
+      const closeCls = Math.abs(meta.diffPct) <= 1.5 ? ' is-close' : '';
+      const nearLbl = Math.abs(meta.diffPct) <= 1.5 ? '临近' : '最近';
+      endHtml = `<span class="aa-near-tag${closeCls}">${nearLbl} ${pct(meta.diffPct, 1)}</span>`;
+    } else if (!isDisabled && meta) {
+      endHtml = `<span class="aa-ladder-dist aa-mono">${pct(meta.diffPct, 1)}</span>`;
+    }
+    rowParts.push(`
+      <div class="aa-ladder-row ${tone}${stateCls}">
+        <span class="aa-ladder-dir" aria-hidden="true">${RULE_GLYPH[r.type] || '•'}</span>
+        <span class="aa-ladder-px aa-mono">${esc(px)}</span>
+        <span class="aa-ladder-lbl">${esc(RULE_LABELS[r.type] || r.type || '')}</span>
+        <span class="aa-ladder-note" title="${esc(r.note || '')}">${esc(r.note || '')}</span>
+        <span class="aa-ladder-end">${endHtml}</span>
+      </div>
+    `);
+  }
+  if (nowMarker && !nowInserted) rowParts.push(nowMarker);
+  return `
+    <div class="aa-sg">
+      <div class="aa-sg-hd">
+        <div class="aa-form-row">${target}${liveBadge}<span class="aa-sub">${rules.length} 条盯盘线</span></div>
+        <span class="aa-badge ${on ? 'is-online' : 'is-paused'}">${on ? `蹲守中 ${on}` : '全部停用'}${on && off ? ` · 停用 ${off}` : ''}</span>
+      </div>
+      <div class="aa-ladder">${rowParts.join('')}</div>
+    </div>
+  `;
+}
+
 function fmtStockLabel(name, code) {
   const c = String(code || '').trim();
   const n = String(name || '').trim();
@@ -81,71 +196,66 @@ export function renderSniperCard(state) {
   `;
 
   const rulesHtml = rules.length
-    ? rules.map((r) => {
-        const lbl = RULE_LABELS[r.type] || r.type;
-        const target = r.ts_code || r.sector_code || r.at || '大盘';
-        const thr = r.threshold != null ? ` · 阈值 ${r.threshold}` : (r.at && r.at !== target ? ` · ${r.at}` : '');
-        return `
-          <div class="aa-row">
-            <div class="aa-form-row">
-              <span class="aa-badge">${esc(lbl)}</span>
-              ${r.ts_code
-                ? `<button type="button" class="aa-code-btn" data-aa-kline="${esc(r.ts_code)}" data-aa-kname="${esc(r.name || '')}" data-open-kline="${esc(r.ts_code)}" data-open-name="${esc(r.name || '')}">${esc(fmtStockLabel(r.name, r.ts_code))}</button>`
-                : `<strong class="aa-mono">${esc(target)}</strong>`}
-              <span class="aa-sub aa-mono">${esc(thr)}</span>
-            </div>
-            <span class="aa-badge ${r.enabled === false ? 'is-paused' : 'is-online'}">${r.enabled === false ? '停用' : '蹲守中'}</span>
-            ${r.note ? `<div class="aa-bubble" style="flex-basis:100%">💭 执念：${esc(r.note)}</div>` : ''}
-          </div>
-        `;
-      }).join('')
+    ? groupByStock(rules, (r) => r.ts_code || r.sector_code || (r.type === 'schedule_time' ? '__time' : '__mkt')).map(renderRuleGroup).join('')
     : '<div class="aa-sub">暂无自设盘中哨兵（宠物设好盯盘条件后会自动显示在这里，命中时才低耗唤醒）。</div>';
+
+  const cnt = (n) => (n > 1 ? `<span class="aa-cnt-badge">×${n}</span>` : '');
 
   const s1 = (funnel.stage1_wake || []).slice(0, 4).map((x) => {
     const meta = formatWakeMeta(x);
     return `
     <div class="aa-stage-item">
       <div class="aa-form-row"><strong>${esc(meta.label)}</strong><span class="aa-sub aa-mono">${esc((x.ts || '').slice(11, 19))}</span></div>
-      <div>${esc(x.summary || '')}</div>
+      <div class="aa-clamp2" title="${esc(x.summary || '')}">${esc(x.summary || '')}</div>
     </div>
   `;
   }).join('') || '<div class="aa-sub">静默蹲守，尚未破壁。</div>';
 
-  const s2 = (funnel.stage2_scans || []).slice(0, 6).map((x) => `
+  const s2 = groupByStock(funnel.stage2_scans, (x) => x.ts_code || '').slice(0, 6).map((g) => {
+    const x = g.items[0];
+    const tools = [...new Set(g.items.map((i) => TOOL_LABELS[i.tool] || '数据查验'))];
+    return `
     <div class="aa-stage-item">
-      <div class="aa-form-row">
-        <button type="button" class="aa-code-btn" data-aa-kline="${esc(x.ts_code)}" data-aa-kname="${esc(x.name)}" data-open-kline="${esc(x.ts_code)}" data-open-name="${esc(x.name)}">🎯 ${esc(fmtStockLabel(x.name, x.ts_code))}</button>
-        <span class="aa-sub">${esc(TOOL_LABELS[x.tool] || '数据查验')}</span>
-      </div>
+      <div class="aa-form-row">${klineBtn(x.ts_code, x.name, '🎯 ')}${cnt(g.items.length)}</div>
+      <div class="aa-pills">${tools.map((t) => `<span class="aa-tool-chip">${esc(t)}</span>`).join('')}</div>
     </div>
-  `).join('') || '<div class="aa-sub">暂无查票足迹。</div>';
+  `;
+  }).join('') || '<div class="aa-sub">暂无查票足迹。</div>';
 
-  const s3 = (funnel.stage3_rejects || []).slice(0, 5).map((x) => `
+  const s3 = groupByStock(funnel.stage3_rejects, (x) => x.ts_code || '').slice(0, 5).map((g) => {
+    const x = g.items[0];
+    return `
     <div class="aa-stage-item">
       <div class="aa-form-row">
-        <button type="button" class="aa-code-btn" data-aa-kline="${esc(x.ts_code)}" data-aa-kname="${esc(x.name)}" data-open-kline="${esc(x.ts_code)}" data-open-name="${esc(x.name)}">❌ ${esc(fmtStockLabel(x.name, x.ts_code))}</button>
+        ${klineBtn(x.ts_code, x.name, '❌ ')}${cnt(g.items.length)}
         <span class="aa-sub">败于 ${esc(fmtStockLabel(x.chosen_name, x.chosen_ts_code) || '空仓观望')}</span>
       </div>
-      <div class="aa-sub">${esc(x.reason || '')}</div>
+      <div class="aa-sub aa-clamp2" title="${esc(x.reason || '')}">${esc(x.reason || '')}</div>
     </div>
-  `).join('') || '<div class="aa-sub">暂无淘汰盖章。</div>';
+  `;
+  }).join('') || '<div class="aa-sub">暂无淘汰盖章。</div>';
 
-  const s4 = (funnel.stage4_verdict || []).slice(0, 5).map((x) => {
-    const isBuy = x.side === 'BUY';
-    const tagCls = isBuy ? 'is-up' : (x.side === 'SELL' ? 'is-down' : '');
-    const hall = x.hallucinated ? '<span class="aa-badge is-paused">⚠ 论据存疑</span>' : '';
-    const actText = VERDICT_LABELS[x.side] || VERDICT_LABELS[x.event_type] || '观望';
+  const s4 = groupByStock(funnel.stage4_verdict, (x) => x.ts_code || '__flat').slice(0, 5).map((g) => {
+    const x = g.items[0];
+    const tally = new Map();
+    for (const v of g.items) {
+      const t = VERDICT_LABELS[v.side] || VERDICT_LABELS[v.event_type] || '观望';
+      tally.set(t, (tally.get(t) || 0) + 1);
+    }
+    const badges = [...tally.entries()].map(([t, n]) => {
+      const cls = t === '买入' ? 'is-up' : (t === '卖出' ? 'is-down' : '');
+      return `<span class="aa-badge ${cls}">${esc(t)}${n > 1 ? ` ${n}` : ''}</span>`;
+    }).join('');
+    const hall = g.items.some((v) => v.hallucinated) ? '<span class="aa-badge is-paused">⚠ 论据存疑</span>' : '';
     return `
       <div class="aa-stage-item">
         <div class="aa-form-row">
-          <span class="aa-badge ${tagCls}">${esc(actText)}</span>
-          ${x.ts_code
-            ? `<button type="button" class="aa-code-btn" data-aa-kline="${esc(x.ts_code)}" data-aa-kname="${esc(x.name)}" data-open-kline="${esc(x.ts_code)}" data-open-name="${esc(x.name)}">${esc(fmtStockLabel(x.name, x.ts_code))}</button>`
-            : '<strong>空仓观望</strong>'}
+          ${x.ts_code ? klineBtn(x.ts_code, x.name) : '<strong>空仓观望</strong>'}
+          ${badges}
           ${x.stop_loss_1r ? `<span class="aa-sub aa-num">止损位 ${fmtNum(x.stop_loss_1r)}</span>` : ''}
           ${hall}
         </div>
-        <div class="aa-sub">${esc((x.thesis || '').slice(0, 90))}</div>
+        <div class="aa-sub aa-clamp2" title="${esc(x.thesis || '')}">最新：${esc(x.thesis || '')}</div>
       </div>
     `;
   }).join('') || '<div class="aa-sub">暂无下单或观望记录。</div>';

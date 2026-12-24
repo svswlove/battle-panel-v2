@@ -178,7 +178,7 @@ def register(ctx: Any, *, sim_base_dir: Optional[Path] = None) -> APIRouter:
         names = _ALPHA.load_stock_names(ctx)
         all_events = store.read_events(active_id, limit=0)
         events = all_events[-120:]
-        wake_rules = [{**r, "name": _ALPHA.stock_name_of(str(r.get("ts_code") or ""), names)} if (isinstance(r, dict) and r.get("ts_code") and not r.get("name")) else r for r in store.load_wake_rules(active_id)]
+        wake_rules = _ALPHA.enrich_wake_rules(ctx, store.load_wake_rules(active_id), names)
         wake_inbox_all = store.read_wake_inbox(active_id, limit=30)
         wake_inbox = [w for w in wake_inbox_all if str(w.get("mode") or "live_paper") != "replay_campaign"][-20:]
         soul = store.load_soul_capsule(active_id)
