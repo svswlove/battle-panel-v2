@@ -2,6 +2,7 @@
  * Hero 双大窗纯函数 & 工作台摘要条 + 3×3 指数排除规则 + 成交额纯函数单测（Node ESM，零 DOM 副作用）。
  */
 import {
+  AMV_ALL_CODE,
   ASHARE_SLOTS,
   ASIAN_SPECS,
   FULL_PLOT_H,
@@ -26,6 +27,7 @@ import {
   asianPointsPath,
   lookupPointAtTime,
   heroVolBars,
+  buildAmvAllSeries,
 } from '../frontend/hero_calc.js';
 import { normalizeCodes, HERO_PROMOTED } from '../frontend/indexgrid_calc.js';
 import { prepareKlineBars, buildKlineSvgPaths } from '../frontend/indexgrid_kline.js';
@@ -94,6 +96,20 @@ out.paths = {
   lookupMiss: lookupPointAtTime([{ t: '09:30', pct: 0.42 }], '09:40', 3),
 };
 
+const amvSer = buildAmvAllSeries({
+  ok: true,
+  date: '20261211',
+  all_series: [{ t: '09:30', all: -0.2 }, { t: '10:00', all: 0.5 }, { t: '11:30', all: 1.2 }],
+}, null);
+out.amvAll = {
+  code: AMV_ALL_CODE,
+  ok: !!amvSer?.ok && amvSer.virtual === true,
+  len: amvSer?.pct?.length || 0,
+  lastPct: amvSer?.lastPct ?? null,
+  hasPath: !!amvSer && slotLinePath(amvSer.pct, { lo: -1, hi: 2 }, 0, 400, 0, 100).startsWith('M'),
+  tailNull: amvSer?.pct?.[240] === null,
+};
+
 // 4. 底部量比柱
 const serA = { ok: true, lastPct: 0.65, pct: [0.1, 0.65], amt: [100, 300], cum: [100, 400], close: [100, 101], maxAmt: 300, filled: 2, lastCum: 400 };
 const vb = heroVolBars(serA, null, [100, 320], 0, 400, 120, 38);
@@ -140,7 +156,10 @@ const strip = summaryStripHtml({
   panic: { ok: true, value: 42.3, state: '冷静' },
   breadth: { today: { up: 3100, down: 1850, limit_up: 72, limit_down: 3, amount: 1230000000000 } },
   amv: { all: { amv_pct: 1.28 }, holdings: [{ code: '000001.SZ' }], stale: false },
-  intraday: { market_turnover: { total_amount: 1230000000000, prev_time_source: 'qmt-1m', prev_same_time_diff_pct: 8.5 } },
+  intraday: {
+    market_quotes: [{ code: '880008.SH', change_pct: 0.5 }],
+    market_turnover: { total_amount: 1230000000000, prev_time_source: 'qmt-1m', prev_same_time_diff_pct: 8.5 },
+  },
 }, { 冷静: 'cold' });
 const toHtml = turnoverHtml({
   progress: 0.5, estimated: true, estimate_method: 'profile', total_amount: 8e11,
@@ -157,7 +176,7 @@ out.workbench = {
     && strip.includes('<em class="it-v-dn">3</em>')
     && strip.includes('<span class="it-wb-pill"><span class="k">涨跌</span>'),
   stripHasTurnoverDiff: strip.includes('+8.50%'),
-  stripHasAmv: strip.includes('+1.28%'),
+  stripHasAmv: strip.includes('全A +0.50% · AMV +1.28%'),
   stripNoHex: !/#[0-9a-fA-F]{3,8}\b/.test(strip) && !/rgba?\(/.test(strip),
   turnoverClosed: isClosed({ progress: 1.0 }) && !isClosed({ progress: 0.5 }),
   turnoverHas3Cards: (toHtml.match(/class="it-to-card/g) || []).length === 3,

@@ -140,7 +140,7 @@ def test_frontend_wires_evo_section() -> None:
     assert src.count("evo.bind(") == 1
     assert src.count("evo.unbind(") == 1
     assert "evo.paint(S.evo)" in src
-    assert "日内演化 · 活跃指数与指数贡献" in src, "卡片区块标题"
+    assert "板块双向贡献演化" in src, "卡片区块标题"
     # 缓存出口必须改的是本文件的 S.trackRaw/S.trackAt（不在 sector.js）
     assert "invalidateTrack" in src and "S.trackRaw = null" in src and "S.trackAt = 0" in src
     assert "reloadTrack" in src

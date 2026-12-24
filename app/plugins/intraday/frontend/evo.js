@@ -18,6 +18,7 @@ const VIEW = { dir: 'pos', mode: 'amv', srt: 'contrib', idxOn: {} };
 export function createState(cardEl, bodyEl, hooks) {
   return {
     el: cardEl, body: bodyEl, hooks: hooks || {}, alive: true, dir: VIEW.dir, mode: VIEW.mode, srt: VIEW.srt,
+    boardOnly: !!hooks?.boardOnly, extHover: null,
     sel: null, hover: null, cursor: null, idxOn: { ...VIEW.idxOn }, range: null, rangeDrag: false, drag: null,
     rangeBase: null, win: null, mouse: { x: 0, y: 0 }, bfState: '', bfTimer: null, bfTimers: [], ac: new AbortController(),
   };
@@ -28,16 +29,41 @@ const hasRange = (st) => !!(st.range && st.range.a != null && st.range.b != null
 const fitH = function fitH() {};
 const hitCode = (st, t) => ((t?.closest && st.body?.contains(t)) ? (t.closest('[data-code]')?.dataset.code || null) : null);
 
+function emitHover(st) {
+  if (typeof st.hooks?.onHoverBoard === 'function') st.hooks.onHoverBoard(st.hover || null);
+}
+
+function emitRange(st) {
+  const fn = st.hooks?.onRangeChange;
+  if (typeof fn !== 'function') return;
+  if (!hasRange(st)) { fn(null); return; }
+  const snaps = evoSnaps(st);
+  const s0 = snaps[Math.min(st.range.a, st.range.b)] || {}, s1 = snaps[Math.max(st.range.a, st.range.b)] || {};
+  const boards = s1.boards || {};
+  const movers = Object.keys(boards).map((c) => {
+    const v0 = rankVal(st, c, s0), v1 = rankVal(st, c, s1);
+    return { c, dv: (v0 == null || v1 == null) ? null : Math.abs(v1 - v0) };
+  }).filter((x) => x.dv != null).sort((a, b) => b.dv - a.dv).slice(0, 5).map((x) => x.c);
+  fn({ fromHm: String(s0.ts || '').slice(11, 16), toHm: String(s1.ts || '').slice(11, 16), codes: movers });
+}
+
+export function setExternalHover(st, code) {
+  if (!st) return;
+  const next = code || null;
+  if (st.extHover === next) return;
+  st.extHover = next; applyHl(st);
+}
+
 function applyHl(st) {
   if (!st.body) return;
-  const any = st.sel != null || st.hover != null;
+  const hov = st.hover || st.extHover, any = st.sel != null || hov != null;
   st.body.querySelectorAll('.evo-line').forEach((p) => {
-    const k = p.dataset.code, on = st.sel === k || st.hover === k;
+    const k = p.dataset.code, on = st.sel === k || hov === k;
     p.style.opacity = on ? '1' : (any ? '0.18' : '0.92');
     p.setAttribute('stroke-width', st.sel === k ? '2.6' : (on ? '2.1' : '1.5'));
   });
   st.body.querySelectorAll('.evo-rank-row').forEach((r) => {
-    const k = r.dataset.code, on = st.sel === k || st.hover === k;
+    const k = r.dataset.code, on = st.sel === k || hov === k;
     r.classList.toggle('sel', st.sel === k); r.classList.toggle('hi', on && st.sel !== k);
     r.style.opacity = (any && !on) ? '0.45' : '1';
   });
@@ -177,7 +203,7 @@ export function gotoBoard(st, code) { if (!code) return; if (st.sel !== code) { 
 export function clearRange(st) {
   st.range = st.rangeBase = st.cursor = null; st.rangeDrag = false;
   const card = evoCardEl(st); if (card) { card.hidden = true; card.innerHTML = ''; }
-  applyRange(st); paint(st);
+  applyRange(st); emitRange(st); paint(st);
 }
 
 export function bind(st) {
@@ -202,14 +228,14 @@ export function bind(st) {
     if (idx !== st.cursor) applyCursor(st, idx, ev); else cardUpdate(st, idx, ev);
   }, opt);
 
-  host.addEventListener('mouseover', (ev) => { const k = inEvo(ev.target) ? hitCode(st, ev.target) : st.hover; if (k !== st.hover) { st.hover = k || null; applyHl(st); } }, opt);
-  host.addEventListener('mouseout', (ev) => { const k = inEvo(ev.target) ? hitCode(st, ev.target) : null; if (k && hitCode(st, ev.relatedTarget) !== k && st.hover === k) { st.hover = null; applyHl(st); } }, opt);
+  host.addEventListener('mouseover', (ev) => { const k = inEvo(ev.target) ? hitCode(st, ev.target) : st.hover; if (k !== st.hover) { st.hover = k || null; applyHl(st); emitHover(st); } }, opt);
+  host.addEventListener('mouseout', (ev) => { const k = inEvo(ev.target) ? hitCode(st, ev.target) : null; if (k && hitCode(st, ev.relatedTarget) !== k && st.hover === k) { st.hover = null; applyHl(st); emitHover(st); } }, opt);
   host.addEventListener('mouseleave', () => {
-    if (st.hover) { st.hover = null; applyHl(st); }
+    if (st.hover) { st.hover = null; applyHl(st); emitHover(st); }
     if (st.cursor != null) applyCursor(st, null, null);
     const card = evoCardEl(st); if (card && !hasRange(st)) { card.hidden = true; card.innerHTML = ''; }
   }, opt);
-  window.addEventListener('blur', () => { if (st.hover) { st.hover = null; applyHl(st); } }, { passive: true, signal: st.ac.signal });
+  window.addEventListener('blur', () => { if (st.hover) { st.hover = null; applyHl(st); emitHover(st); } }, { passive: true, signal: st.ac.signal });
 
   host.addEventListener('click', (ev) => {
     if (!inEvo(ev.target)) return;
@@ -239,7 +265,8 @@ export function bind(st) {
   host.addEventListener('mouseup', (ev) => {
     if (ev.button === 2 && st.rangeDrag) {
       st.rangeDrag = false;
-      if (hasRange(st) && Math.abs(st.range.b - st.range.a) < 1) { st.range = null; applyRange(st); paint(st); }
+      if (hasRange(st) && Math.abs(st.range.b - st.range.a) < 1) { st.range = null; applyRange(st); emitRange(st); paint(st); }
+      else emitRange(st);
       return;
     }
     if (st.drag) st.drag = null;

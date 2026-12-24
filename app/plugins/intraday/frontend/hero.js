@@ -3,9 +3,9 @@ import { esc, pct, clsIt } from './format.js';
 import { buildSeries, cumBySlot } from './indexgrid_calc.js';
 import { injectHeroCss } from './hero.css.js';
 import {
-  ASHARE_SLOTS, ASIAN_SPECS, FULL_PLOT_H, HERO_ASHARE_SPECS, HERO_H, HERO_MB, HERO_ML, HERO_MR, HERO_MT,
+  AMV_ALL_CODE, ASHARE_SLOTS, ASIAN_SPECS, FULL_PLOT_H, HERO_ASHARE_SPECS, HERO_H, HERO_MB, HERO_ML, HERO_MR, HERO_MT,
   HERO_VOL_H, HERO_W, LEFT_PRICE_H, LEFT_VOL_TOP, US_SPECS, aShareSlotToTime, asianPointsPath,
-  asianTimeAtX, asianX, heroVolBars, lookupPointAtTime, slotAtX, slotLinePath, slotX, tightRange, timeToAShareSlot, yAtRange,
+  asianTimeAtX, asianX, buildAmvAllSeries, heroVolBars, lookupPointAtTime, slotAtX, slotLinePath, slotX, tightRange, timeToAShareSlot, yAtRange,
 } from './hero_calc.js';
 
 const HERO_MODE_KEY = 'it_hero_mode_v2', PLOT_W = HERO_W - HERO_ML - HERO_MR;
@@ -27,8 +27,8 @@ const fmtAxisPct = (v) => { const n = Number(v); return isFinite(n) ? `${n > 0 ?
 const ctxAttrs = (code, name) => `data-ctx="stock" data-code="${esc(code)}" data-name="${esc(name)}"`;
 const tipRow = (tone, name, v) => `<div class="it-hero-tip-r"><span class="it-hero-tip-k"><i style="--pill-tone:${tone}"></i>${esc(name)}</span><b class="${clsIt(v)}">${pct(v, 2)}</b></div>`;
 const crossSvg = (y2) => `<g class="it-hero-cross" hidden><line class="it-hero-cross-v" x1="0" y1="${HERO_MT}" x2="0" y2="${y2}"/></g>`;
-const pillBtn = (code, label, tone, valStr, valCls, pressed, attrName, tagHtml) =>
-  `<button type="button" class="it-hero-pill" style="--pill-tone:${tone}" ${attrName}="${esc(code)}" ${ctxAttrs(code, label)} aria-pressed="${pressed ? 'true' : 'false'}"><i class="it-dot"></i><span>${esc(label)}</span>${valStr != null ? `<b class="${valCls}">${esc(valStr)}</b>` : ''}${tagHtml || ''}</button>`;
+const pillBtn = (code, label, tone, valStr, valCls, pressed, attrName, tagHtml, virtual) =>
+  `<button type="button" class="it-hero-pill" style="--pill-tone:${tone}" ${attrName}="${esc(code)}"${virtual ? '' : ' ' + ctxAttrs(code, label)} aria-pressed="${pressed ? 'true' : 'false'}"><i class="it-dot"></i><span>${esc(label)}</span>${valStr != null ? `<b class="${valCls}">${esc(valStr)}</b>` : ''}${tagHtml || ''}</button>`;
 
 function rightCtx(st) {
   const g = st.global, isIntra = st.mode !== 'us', srcGroup = isIntra ? g?.asian_beijing : g?.overnight_norm;
@@ -57,7 +57,7 @@ function renderLeftHeader(st) {
   if (!st.dom.lHead) return;
   const pills = HERO_ASHARE_SPECS.map((c) => {
     const on = !!st.selected[c.ts], s = st.aSeries[c.ts], ok = !!s?.ok;
-    return pillBtn(c.ts, c.name, c.tone, ok ? pct(s.lastPct, 2) : (on ? '—' : null), ok ? clsIt(s.lastPct) : '', on, 'data-hero-a');
+    return pillBtn(c.ts, c.name, c.tone, ok ? pct(s.lastPct, 2) : (on ? '—' : null), ok ? clsIt(s.lastPct) : '', on, 'data-hero-a', '', c.virtual);
   }).join('');
   st.dom.lHead.innerHTML = `<div class="it-hero-top"><div class="it-hero-pills">${pills}</div></div>`;
 }
@@ -68,12 +68,15 @@ function renderLeftChart(st) {
   const range = tightRange(active.map((c) => st.aSeries[c.ts]).filter((s) => s?.ok).map((s) => s.pct));
   const sFallback = active.map((c) => st.aSeries[c.ts]).find((s) => s?.ok && s.maxAmt > 0) || null;
   const vol = heroVolBars(st.aSeries['880008.SH'], sFallback, st.aBase['880008.SH'], HERO_ML, PLOT_W, LEFT_VOL_TOP, HERO_VOL_H);
-  const pathLens = [], ordered = active.slice().sort((a, b) => (a.ts === '880008.SH' ? 1 : (b.ts === '880008.SH' ? -1 : 0)));
+  const rankTop = (ts) => (ts === '880008.SH' ? 2 : (ts === AMV_ALL_CODE ? 1 : 0));
+  const pathLens = [], ordered = active.slice().sort((a, b) => rankTop(a.ts) - rankTop(b.ts));
   const lines = ordered.map((c) => {
     const s = st.aSeries[c.ts], d = s?.ok ? slotLinePath(s.pct, range, HERO_ML, PLOT_W, HERO_MT, LEFT_PRICE_H) : '';
     if (!d) return '';
     pathLens.push(`${c.ts}:${d.length}`);
-    return `<path class="it-hero-line" ${ctxAttrs(c.ts, c.name)} d="${d}" stroke="${c.tone}" stroke-width="${c.ts === '880008.SH' ? '2.1' : '1.6'}"/>`;
+    const dash = c.ts === AMV_ALL_CODE ? ' stroke-dasharray="5 3"' : '';
+    const sw = c.ts === '880008.SH' ? '2.1' : (c.ts === AMV_ALL_CODE ? '1.9' : '1.6');
+    return `<path class="it-hero-line"${c.virtual ? ' data-virtual="1"' : ' ' + ctxAttrs(c.ts, c.name)} d="${d}" stroke="${c.tone}" stroke-width="${sw}"${dash}/>`;
   }).join('');
   const sig = [range.lo, range.hi, pathLens.join(','), vol.up.length, vol.down.length].join('|');
   if (sig === st.sigs.L) return;
@@ -168,9 +171,17 @@ function applySyncCrosshair(st) {
   showTip(st.dom.rTip, rx || HERO_ML, isIntra ? `北京时间 ${s.time || '09:30'}` : `美股进度 ${((lSlot * 100) / (ASHARE_SLOTS - 1)).toFixed(0)}%`, rRows);
 }
 
+export function setAmvSummary(st, summary) {
+  if (!st) return;
+  const ser = buildAmvAllSeries(summary, st.aSeries['880008.SH']?.slots || null);
+  if (ser?.ok) st.aSeries[AMV_ALL_CODE] = ser; else delete st.aSeries[AMV_ALL_CODE];
+  st.sigs.L = ''; paint(st);
+}
+
 export function paint(st) {
   if (!st?.alive || !st.dom.lSvg) return;
-  const lf = pickFocus(HERO_ASHARE_SPECS, (c) => !!st.selected[c.ts], '880008.SH', 'ts');
+  const realSpecs = HERO_ASHARE_SPECS.filter((c) => !c.virtual);
+  const lf = pickFocus(realSpecs, (c) => !!st.selected[c.ts], '880008.SH', 'ts');
   if (lf) syncCtx([st.dom.lStage, st.dom.lPane], lf.ts, lf.name);
   const isIntra = st.mode !== 'us', rf = pickFocus(isIntra ? ASIAN_SPECS : US_SPECS, (sp) => !st.hidden[sp.code], isIntra ? '^N225' : '^IXIC', 'code');
   if (rf) syncCtx([st.dom.rStage, st.dom.rPane], rf.code, rf.name);
@@ -200,8 +211,9 @@ export function bind(st) {
     const ab = t.closest('[data-hero-a]'), mb = t.closest('[data-hero-mode]'), sb = t.closest('[data-hero-series]');
     if (ab) {
       const code = ab.getAttribute('data-hero-a');
+      const spec = HERO_ASHARE_SPECS.find((x) => x.ts === code);
       st.selected[code] = !st.selected[code]; st.sigs.L = ''; paint(st);
-      if (st.selected[code] && !st.aSeries[code]) loadOneAShare(st, code);
+      if (st.selected[code] && !spec?.virtual && !st.aSeries[code]) loadOneAShare(st, code);
     } else if (mb) {
       const m = mb.getAttribute('data-hero-mode') === 'us' ? 'us' : 'intraday';
       if (m !== st.mode) { st.mode = m; writeMode(m); st.sigs.R = ''; st.sync = null; applySyncCrosshair(st); paint(st); }
@@ -256,8 +268,8 @@ async function loadBaseVol(st, seq) {
 export async function load(st, opts) {
   if (!st?.alive || !st.api) return;
   const seq = ++st.loadSeq, o = opts || {}, shared = o.sharedSeries || null;
-  if (shared) HERO_ASHARE_SPECS.forEach((c) => { if (shared[c.ts]?.ok) { st.aSeries[c.ts] = shared[c.ts]; if (shared[c.ts].date) st.aDate = shared[c.ts].date; } });
-  const codes = HERO_ASHARE_SPECS.filter((c) => st.selected[c.ts] && (o.force || !shared?.[c.ts]?.ok)).map((c) => c.ts);
+  if (shared) HERO_ASHARE_SPECS.forEach((c) => { if (!c.virtual && shared[c.ts]?.ok) { st.aSeries[c.ts] = shared[c.ts]; if (shared[c.ts].date) st.aDate = shared[c.ts].date; } });
+  const codes = HERO_ASHARE_SPECS.filter((c) => !c.virtual && st.selected[c.ts] && (o.force || !shared?.[c.ts]?.ok)).map((c) => c.ts);
   const leftPromise = Promise.all(codes.map((ts) => st.api.get('/api/p/kline/intraday/' + encodeURIComponent(ts)).catch(() => null))).then((rows) => {
     if (!st.alive || seq !== st.loadSeq) return;
     rows.forEach((r, i) => applyAShare(st, codes[i], r)); st.sigs.L = ''; paint(st); loadBaseVol(st, seq);

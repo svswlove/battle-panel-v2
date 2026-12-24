@@ -99,6 +99,10 @@ export async function run() {
   const st = hero.createState(heroHost, { api });
   hero.bind(st);
   await hero.load(st, { force: false });
+  hero.setAmvSummary(st, {
+    ok: true, date: '20261211',
+    all_series: [{ t: '09:30', all: 0.6 }, { t: '11:30', all: 1.0 }, { t: '15:00', all: 1.4 }],
+  });
 
   st.dom.lSvg.getBoundingClientRect = () => ({ left: 0, width: 600, top: 0, height: 196 });
   st.dom.rSvg.getBoundingClientRect = () => ({ left: 0, width: 600, top: 0, height: 196 });
@@ -122,6 +126,16 @@ export async function run() {
     styleInjected: !!doc.getElementById('intraday-hero-css'),
   };
 
+  // Toggle AMV_ALL off/on must NOT trigger /api/p/kline/intraday/AMV_ALL
+  const amvPill = heroHost.querySelector('[data-hero-a="AMV_ALL"]');
+  const amvPath = st.dom.lSvg.querySelector('.it-hero-line[data-virtual="1"]');
+  const amvVirtualSafe = !!amvPill && !amvPill.hasAttribute('data-ctx') && !amvPill.hasAttribute('data-open-kline')
+    && !!amvPath && !amvPath.hasAttribute('data-ctx') && !amvPath.hasAttribute('data-open-kline');
+  amvPill.click();
+  heroHost.querySelector('[data-hero-a="AMV_ALL"]').click();
+  await new Promise((r) => setTimeout(r, 10));
+  const amvNoKlineFetch = !calls.some((c) => c.includes('AMV_ALL'));
+
   // Toggle on 科创板 (000688.SH) -> crosses 0% -> zero line appears
   const kcBtn = heroHost.querySelector('[data-hero-a="000688.SH"]');
   kcBtn.click();
@@ -132,6 +146,8 @@ export async function run() {
     leftLinesAfter: st.dom.lSvg.querySelectorAll('.it-hero-line').length,
     leftZeroLinesAfter: st.dom.lSvg.querySelectorAll('.it-hero-zero').length,
     fetchedKc: calls.some((c) => c.includes('000688.SH')),
+    amvVirtualSafe,
+    amvNoKlineFetch,
   };
 
   // Bidirectional sync: left pointermove -> syncs right
@@ -142,6 +158,7 @@ export async function run() {
     lVisible: !!lCrossL && !lCrossL.hasAttribute('hidden'),
     rVisible: !!rCrossL && !rCrossL.hasAttribute('hidden'),
     lTipShown: !st.dom.lTip.hidden,
+    lTipHasAmvAll: st.dom.lTip.textContent.includes('全A活跃'),
     rTipShown: !st.dom.rTip.hidden,
     rTipHasAsian: st.dom.rTip.textContent.includes('日本') && st.dom.rTip.textContent.includes('纳指期货'),
   };
@@ -196,10 +213,12 @@ export async function run() {
     stageName: lStage.getAttribute('data-name'),
     paneCode: lPane.getAttribute('data-code'),
   };
+  const realAPills = aPills.filter((b) => b.getAttribute('data-hero-a') !== 'AMV_ALL');
+  const realLLines = lLines.filter((p) => !p.hasAttribute('data-virtual'));
   out.leftCtx = {
-    allPillsHaveCtx: aPills.length === 6 && aPills.every((b) => b.getAttribute('data-ctx') === 'stock' && b.getAttribute('data-code') && b.getAttribute('data-name')),
+    allPillsHaveCtx: realAPills.length === 6 && realAPills.every((b) => b.getAttribute('data-ctx') === 'stock' && b.getAttribute('data-code') && b.getAttribute('data-name')),
     noPillHasOpenKline: aPills.every((b) => !b.hasAttribute('data-open-kline')),
-    allLinesHaveCtx: lLines.length >= 2 && lLines.every((p) => p.getAttribute('data-ctx') === 'stock' && p.getAttribute('data-code') && p.getAttribute('data-name')),
+    allLinesHaveCtx: realLLines.length >= 2 && realLLines.every((p) => p.getAttribute('data-ctx') === 'stock' && p.getAttribute('data-code') && p.getAttribute('data-name')),
     focusBefore,
     focusSolo,
   };
@@ -308,12 +327,11 @@ export async function run() {
   workbench.injectWorkbenchCss(doc);
   const activations = [];
   const pIndex = doc.createElement('div');
-  const pEvo = doc.createElement('div');
   const pSector = doc.createElement('div');
   const pPen = doc.createElement('div');
   const wb = workbench.createState(wbHost, {
     defaultTab: 'index',
-    panels: { index: pIndex, evo: pEvo, sector: pSector, penetration: pPen },
+    panels: { index: pIndex, sector: pSector, penetration: pPen },
     onActivate: (id, info) => activations.push({ id, firstMount: info.firstMount }),
   });
   workbench.bind(wb);
@@ -325,16 +343,16 @@ export async function run() {
   }, { 正常: 'normal' });
   const beforeTabs = {
     indexVisible: !wb.panelEls.get('index').hidden,
-    evoHidden: wb.panelEls.get('evo').hidden,
     sectorHidden: wb.panelEls.get('sector').hidden,
     penetrationHidden: wb.panelEls.get('penetration').hidden,
     selectedCount: wbHost.querySelectorAll('[role="tab"][aria-selected="true"]').length,
   };
-  wbHost.querySelector('[data-wb-tab="evo"]').click();
+  const evoAliasOk = workbench.activateTab(wb, 'evo');
+  wbHost.querySelector('[data-wb-tab="penetration"]').click();
   wbHost.querySelector('[data-wb-tab="sector"]').click();
-  wbHost.querySelector('[data-wb-tab="evo"]').click();
   out.workbench = {
     beforeTabs,
+    evoAliasOk,
     activeAfter: wb.activeTab,
     activations,
     styleInjected: !!doc.querySelector('style[data-it-workbench-css]'),

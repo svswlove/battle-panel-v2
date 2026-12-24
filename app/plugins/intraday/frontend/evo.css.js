@@ -36,6 +36,9 @@ export const EVO_CSS = `
 .it-card .evo-bar-track::before { content:''; position:absolute; left:50%; top:0; bottom:0; width:1px; background:var(--line); }
 .it-card .evo-bar-fill { position:absolute; top:0; bottom:0; border-radius:var(--radius-pill); transition:left 140ms ease, width 140ms ease; }
 .it-card .evo-rank-val { text-align:right; font-size:0.68rem; }
+.it-card .evo-split.evo-board-only { grid-template-columns:minmax(0,1fr); }
+.it-card .it-sector-top-split .evo-rank { flex:0 0 186px; }
+@media (max-width:1320px) { .it-card .it-sector-top-split .evo-cw { flex-direction:column; } .it-card .it-sector-top-split .evo-rank { flex:0 0 auto; } }
 @media (max-width:960px) { .it-card .evo-split { grid-template-columns:minmax(0,1fr); } .it-card .evo-cw { flex-direction:column; max-height:none; } .it-card .evo-rank { flex:0 0 auto; max-height:none; } }
 `;
 

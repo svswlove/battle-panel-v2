@@ -470,7 +470,7 @@ def test_trace_card_and_amv_summary_removed() -> None:
         assert fn not in src_all, "残留函数 %s 应已清理" % fn
     # 顶部吸顶悬浮 3 分组导航：顶栏 → 状态 → 工作台（组1含冰点/Hero/3×3矩阵/持仓）→ 来源行
     assert "wrap.append(top, status, workbenchHost, src)" in src, "块序应为 顶栏 → 状态 → 吸顶工作台 → 来源"
-    assert "index: [secPanic, secHero, secQuotes, secHold]" in src, "默认分组应为 冰点置顶 → Hero → 3×3 矩阵 → 持仓"
+    assert "index: [macroTop, secHero, secQuotes, secHold]" in src, "默认分组应为 冰点/成交额置顶 → Hero → 指数矩阵 → 持仓"
 
 
 def test_sector_click_goes_to_research() -> None:
@@ -498,7 +498,7 @@ def test_sector_click_goes_to_research() -> None:
         "st-goto 分支要 return，别接着去钉住"
     # 编排：两个模块共用一个 pickBoard
     fe = _js()
-    assert "const pickBoard = (code) =>" in fe
+    assert "const pickBoard = (code" in fe
     assert "sector.createState(wrap, sectorBody, { pickBoard" in fe
     assert "pickBoard: pickBoard" in fe
 

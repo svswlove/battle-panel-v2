@@ -6,11 +6,13 @@ export const FULL_PLOT_H = HERO_H - HERO_MT - HERO_MB, LEFT_PRICE_H = FULL_PLOT_
 export const MIN_RANGE_SPAN = 0.4, RANGE_PAD_RATIO = 0.10, ASHARE_SLOTS = 241;
 export const ASIAN_START_MIN = 480, ASIAN_END_MIN = 900, ASIAN_SPAN_MIN = 420, ASHARE_OPEN_MIN = 570;
 
+export const AMV_ALL_CODE = 'AMV_ALL';
 export const HERO_ASHARE_SPECS = [
-  ['880008.SH', '全A', 'var(--accent)', true], ['000016.SH', '上证50', 'var(--mf-orange)', false],
-  ['000300.SH', '沪深300', 'var(--cyan-300)', true], ['000905.SH', '中证500', 'var(--purple-300)', false],
-  ['399006.SZ', '创业板', 'var(--up)', false], ['000688.SH', '科创板', 'var(--warn)', false],
-].map(([ts, name, tone, defaultOn]) => ({ ts, name, tone, defaultOn }));
+  ['880008.SH', '全A', 'var(--accent)', true], ['AMV_ALL', '全A活跃', 'var(--mf-yellow)', true],
+  ['000016.SH', '上证50', 'var(--mf-orange)', false], ['000300.SH', '沪深300', 'var(--cyan-300)', true],
+  ['000905.SH', '中证500', 'var(--purple-300)', false], ['399006.SZ', '创业板', 'var(--up)', false],
+  ['000688.SH', '科创板', 'var(--warn)', false],
+].map(([ts, name, tone, defaultOn]) => ({ ts, name, tone, defaultOn, virtual: ts === AMV_ALL_CODE }));
 export const ASIAN_SPECS = [['^N225', '日本', 'var(--up)'], ['^KS11', '韩国', 'var(--cyan-300)'], ['NQ=F', '纳指期货', 'var(--mf-orange)']].map(([code, name, tone]) => ({ code, name, tone }));
 export const US_SPECS = [['^IXIC', '纳斯达克', 'var(--accent)'], ['^GSPC', '标普500', 'var(--cyan-300)'], ['^DJI', '道琼斯', 'var(--purple-300)']].map(([code, name, tone]) => ({ code, name, tone }));
 
@@ -116,4 +118,26 @@ export function heroVolBars(primarySeries, secondarySeries, basePrimary, plotL, 
   }
   const curCum = finite(s.lastCum), bVal = base ? finite(base[s.filled > 0 ? s.filled - 1 : 0]) : null;
   return { up: up.join(' '), down: down.join(' '), ratio: (curCum != null && bVal != null && bVal > 0) ? Math.round((curCum / bVal) * 100) / 100 : null };
+}
+
+export function buildAmvAllSeries(summary, slots) {
+  if (!summary?.ok || !Array.isArray(summary.all_series)) return null;
+  const bySlot = new Map();
+  summary.all_series.forEach((pt) => {
+    const v = pt ? finite(pt.all) : null;
+    if (v == null || !pt.t) return;
+    const mapped = timeToAShareSlot(pt.t, slots);
+    if (mapped.slot >= 0 && mapped.slot < ASHARE_SLOTS) bySlot.set(mapped.slot, v);
+  });
+  const pts = Array.from(bySlot.entries()).sort((a, b) => a[0] - b[0]).map(([slot, v]) => ({ slot, v }));
+  if (!pts.length) return null;
+  const pcts = new Array(ASHARE_SLOTS).fill(null);
+  for (let k = 0; k < pts.length; k += 1) {
+    pcts[pts[k].slot] = pts[k].v;
+    if (k + 1 < pts.length) {
+      const a = pts[k], b = pts[k + 1], span = b.slot - a.slot;
+      for (let s = a.slot + 1; s < b.slot; s += 1) pcts[s] = a.v + ((b.v - a.v) * (s - a.slot)) / span;
+    }
+  }
+  return { ok: true, virtual: true, date: String(summary.date || ''), pct: pcts, lastPct: pts[pts.length - 1].v, filled: pts.length };
 }

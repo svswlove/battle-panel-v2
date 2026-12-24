@@ -18,7 +18,7 @@ export function registerIntradayReplayTween({ S, indexgrid, hero, syncHeroShared
 
     const codeSet = new Set();
     (S.grid?.codes || []).forEach((c) => { if (c?.ts) codeSet.add(c.ts); });
-    HERO_ASHARE_SPECS.forEach((c) => { if (S.hero?.selected?.[c.ts]) codeSet.add(c.ts); });
+    HERO_ASHARE_SPECS.forEach((c) => { if (!c.virtual && S.hero?.selected?.[c.ts]) codeSet.add(c.ts); });
     codeSet.add('880008.SH');
     const codes = [...codeSet];
     if (!codes.length) { cache.inflight = ''; return false; }

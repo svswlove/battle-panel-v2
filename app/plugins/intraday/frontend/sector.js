@@ -7,13 +7,14 @@ import { formatCelestialTip } from '../../../web/shared/quad_celestial.js';
 const GRID_K = 12;
 const CAL_NAMES = { rel: '超额强度（板块−沪深全A amv_pct）', abs: '绝对 amv_pct', contrib: '增量贡献（Δ占比，‰）', amt: '成交额占比' };
 const sgn = (v, d) => (v == null ? '—' : `${v > 0 ? '+' : ''}${num(v, d)}`);
-const clearHover = (st) => { st.hover = null; applyHl(st); hideTip(st); };
+const clearHover = (st) => { const had = !!st.hover; st.hover = null; applyHl(st); hideTip(st); if (had && typeof st.hooks?.onHoverBoard === 'function') st.hooks.onHoverBoard(null); };
+const emitHover = (st) => { if (typeof st.hooks?.onHoverBoard === 'function') st.hooks.onHoverBoard(st.hover || null); };
 const btn = (on, act, k, v, label) => `<button class="${on ? 'on' : ''}" data-act="${act}" data-k="${esc(k)}" data-v="${esc(v)}" aria-pressed="${on}">${esc(label)}</button>`;
 
 export function createState(cardEl, bodyEl, hooks) {
   const st = {
     uid: 'i' + Math.random().toString(36).slice(2, 8), el: cardEl, body: bodyEl, hooks: hooks || {},
-    tip: null, track: null, view: 'quad', cal: 'rel', chg: 'e', pins: [], hover: null, celestials: null,
+    tip: null, track: null, view: 'quad', cal: 'rel', chg: 'e', pins: [], hover: null, extHover: null, rangeLink: null, celestials: null,
     mouse: { x: 0, y: 0 }, ac: new AbortController(),
   };
   try {
@@ -49,7 +50,9 @@ function html(st) {
   const wt = st.chg === 'w' ? '加权' : '等权', tail = ` ｜ 归属日 ${esc(track.date || '—')} ｜ ${snaps.length} 点`;
   const srcTxt = st.view === 'quad' ? `口径：x=流通市值${wt}真实涨幅 · y=超额${tail}` : `榜：真实涨幅（流通市值${wt}，剔新）· 前10%降序 / 后10%升序${tail}`;
   const staleWarn = track.stale ? `<span class="stale-warn" title="${esc(track.stale_reason || '')}">⚠ 轨迹断更 ${esc(track.stale_reason || '')}</span>` : '';
-  const bar = `<div class="st-bar">${staleWarn}<span class="st-grp">${btn(st.view === 'quad', 'st-set', 'view', 'quad', '四象')}${btn(st.view === 'grid', 'st-set', 'view', 'grid', '网格')}</span>`
+  const rl = st.rangeLink;
+  const rangePill = rl ? `<span class="st-range-pill">框选 ${esc(rl.fromHm)}—${esc(rl.toHm)} · 异动 ${rl.codes.length} 板块</span>` : '';
+  const bar = `<div class="st-bar">${staleWarn}${rangePill}<span class="st-grp">${btn(st.view === 'quad', 'st-set', 'view', 'quad', '四象')}${btn(st.view === 'grid', 'st-set', 'view', 'grid', '网格')}</span>`
     + `<span class="st-grp"><span class="st-k">涨幅</span>${btn(st.chg === 'w', 'st-set', 'chg', 'w', '加权')}${btn(st.chg === 'e', 'st-set', 'chg', 'e', '等权')}</span><span class="src">${srcTxt}</span></div>`;
   const body = st.view === 'quad' ? quadHtml(st)
     : ((st.celestials = null), gridHtml(st) + (snaps.length < 2 ? `<div class="src">当天仅 1 点（${esc(CAL_NAMES[st.cal] || CAL_NAMES.amt)}）——盘中 60s 采样累积后走势更完整</div>` : ''));
@@ -106,13 +109,40 @@ function gridHtml(st) {
 
 export const hitCode = (t) => t?.closest?.('.st-bub, .st-line, .st-line-lab, .st-ql')?.dataset.code || null;
 
+export function setExternalHover(st, code) {
+  if (!st) return;
+  const next = code || null;
+  if (st.extHover === next) return;
+  st.extHover = next; applyHl(st);
+}
+
+export function setRangeLink(st, info) {
+  if (!st) return;
+  st.rangeLink = (info && info.fromHm != null && Array.isArray(info.codes)) ? info : null;
+  const bar = st.body?.querySelector?.('.st-bar');
+  if (bar) {
+    let pill = bar.querySelector('.st-range-pill');
+    if (st.rangeLink) {
+      if (!pill) {
+        pill = bar.ownerDocument.createElement('span');
+        pill.className = 'st-range-pill';
+        bar.insertBefore(pill, bar.firstChild);
+      }
+      pill.textContent = `框选 ${st.rangeLink.fromHm}—${st.rangeLink.toHm} · 异动 ${st.rangeLink.codes.length} 板块`;
+    } else if (pill) pill.remove();
+  }
+  applyHl(st);
+}
+
 export function applyHl(st) {
   if (!st.body) return;
-  const any = st.pins.length > 0 || !!st.hover, isOn = (k) => st.pins.includes(k) || k === st.hover;
+  const h = st.hover || st.extHover, any = st.pins.length > 0 || !!h, isOn = (k) => st.pins.includes(k) || k === h;
+  const rSet = st.rangeLink?.codes?.length ? new Set(st.rangeLink.codes) : null;
   st.body.querySelectorAll('[data-code]').forEach((n) => {
-    const on = isOn(n.getAttribute('data-code'));
+    const code = n.getAttribute('data-code'), on = isOn(code);
     if (n.classList.contains('st-trail')) { n.style.opacity = on ? '0.45' : (any ? '0.025' : '0.08'); return; }
     n.classList.toggle('dim', any && !on); n.classList.toggle('hi', on);
+    n.classList.toggle('st-range-hi', !!(rSet && rSet.has(code)));
   });
   st.body.querySelectorAll('.st-tf, .st-tg').forEach((n) => {
     const on = isOn(n.getAttribute('data-code')), glow = n.classList.contains('st-tg');
@@ -161,7 +191,7 @@ export function bind(st) {
     const k = hitCode(ev.target);
     if (!k) { if (st.hover) clearHover(st); return; }
     if (k === st.hover) { moveTip(st, ev.clientX, ev.clientY); return; }
-    st.hover = k; applyHl(st); showTip(st, k, ev.clientX, ev.clientY);
+    st.hover = k; applyHl(st); emitHover(st); showTip(st, k, ev.clientX, ev.clientY);
   }, opt);
   host.addEventListener('mousemove', (ev) => { if (!inBody(ev.target)) return; st.mouse = { x: ev.clientX, y: ev.clientY }; if (st.hover) moveTip(st, ev.clientX, ev.clientY); }, opt);
   host.addEventListener('mouseout', (ev) => { if (!inBody(ev.target)) return; const k = hitCode(ev.target); if (k && hitCode(ev.relatedTarget) !== k && st.hover === k) clearHover(st); }, opt);
@@ -177,6 +207,7 @@ export function bind(st) {
     const c = g.dataset.code, i = st.pins.indexOf(c);
     if (i >= 0) st.pins.splice(i, 1); else st.pins.push(c);
     paint(st);
+    if (st.pins.includes(c) && typeof st.hooks?.pickBoard === 'function') st.hooks.pickBoard(c, { noScroll: true });
   }, opt);
   window.addEventListener('scroll', () => { if (st.tip && !st.tip.hidden) moveTip(st, null, null); }, { passive: true, capture: true, signal: st.ac.signal });
   window.addEventListener('blur', () => clearHover(st), { passive: true, signal: st.ac.signal });

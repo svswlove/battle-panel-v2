@@ -89,7 +89,16 @@ export async function run() {
       if (p.indexOf('/api/panic') === 0) return { ok: false, error: 'stub' };
       if (p === '/summary') return { ok: false, reason: 'stub' };
       if (p.indexOf('/api/p/amv/research') === 0) return { ok: false, detail: 'stub' };
-      if (p.indexOf('/api/p/sector/track') === 0) return { snapshots: [] };
+      if (p.indexOf('/api/p/sector/track') === 0) {
+        return {
+          date: '20261023',
+          weights: { '881101.TI': 2.5 },
+          snapshots: [
+            { ts: '2026-10-23 09:30:00', all: 0.5, boards: { '881101.TI': { name: '半导体', amv_pct: 1.2, chg_e: 1.0, chg_w: 1.1 } } },
+            { ts: '2026-10-23 10:30:00', all: 0.9, boards: { '881101.TI': { name: '半导体', amv_pct: 2.1, chg_e: 1.8, chg_w: 1.9 } } },
+          ],
+        };
+      }
       if (p.indexOf('/api/p/sector/spark') === 0) {
         const out = {};
         const raw = String(p.split('codes=')[1] || '');
@@ -168,10 +177,17 @@ export async function run() {
   const wrap = root.querySelector('.it-card');
   const researchCallsBeforeOpen = calls.filter((x) => x.indexOf('/api/p/amv/research') === 0).length;
   const penetrationCallsBeforeOpen = calls.filter((x) => x.indexOf('/api/p/intraday/penetration') === 0).length;
+  const trackCallsBeforeSector = calls.filter((x) => x.indexOf('/api/p/sector/track') === 0).length;
+  const turnoverOnIndex = wrap.querySelector('.it-turnover-host');
+  const turnoverKVOnIndex = turnoverOnIndex ? turnoverOnIndex.querySelectorAll('.to-kv').length : 0;
 
-  // 切换至「板块轨迹」激活两市成交额与板块轮动
+  // 切换至「板块日内」激活板块四象 + 贡献演化（boardOnly）+ 研究区
   const sectorTabBtn = wrap.querySelector('[data-wb-tab="sector"]');
   if (sectorTabBtn) sectorTabBtn.click();
+  await new Promise((r) => setTimeout(r, 30));
+  const evoBoardOnly = !!wrap.querySelector('.evo-split.evo-board-only');
+  const evoSvgCount = wrap.querySelectorAll('.evo-body svg.st-chart[data-evo]').length;
+  const researchCallsAfterSector = calls.filter((x) => x.indexOf('/api/p/amv/research') === 0).length;
   const turnover = wrap.querySelector('.it-turnover-host');
 
   // 切换至「龙队穿透」验证懒加载与 7 指数胶囊渲染
@@ -204,6 +220,11 @@ export async function run() {
     mount: {
       fetchedIntraday: calls.filter((x) => x.indexOf('/api/intraday.json') === 0).length,
       researchCallsBeforeOpen,
+      researchCallsAfterSector,
+      trackCallsBeforeSector,
+      turnoverKVOnIndex,
+      evoBoardOnly,
+      evoSvgCount,
       penetrationCallsBeforeOpen,
       penetrationCallsAfterOpen,
       penetrationIdxPills,
@@ -235,7 +256,8 @@ export async function run() {
         navBeforePanels: idxOf('.it-wb-nav') < idxOf('.it-wb-stage'),
         panicBeforeHero: idxOf('.it-panic') < idxOf('.it-hero-host') || idxOf('[data-wb-panel="index"]') >= 0,
         heroBeforeGrid: idxOf('.it-hero-host') < idxOf('.ig-host'),
-        turnoverBeforeSector: idxOf('.it-turnover-host') < idxOf('.st-body'),
+        sectorBeforeEvo: idxOf('.st-body') < idxOf('.evo-body'),
+        turnoverBeforeHero: idxOf('.it-turnover-host') < idxOf('.it-hero-host'),
       },
     },
   };

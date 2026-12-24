@@ -59,10 +59,13 @@ def test_hero_time_and_tight_range(pure: dict) -> None:
     assert ax["crossContainsZero"] is True
     assert ax["topEdge"] is True and ax["botEdge"] is True and ax["midVal"] is True
     assert ax["rightFullTaller"] is True
-    assert ax["ashareCount"] == 6
-    assert ax["ashareDefaults"] == ["880008.SH", "000300.SH"]
+    assert ax["ashareCount"] == 7
+    assert ax["ashareDefaults"] == ["880008.SH", "AMV_ALL", "000300.SH"]
     assert ax["asianCodes"] == ["^N225", "^KS11", "NQ=F"]
     assert ax["usCodes"] == ["^IXIC", "^GSPC", "^DJI"]
+    aa = pure["amvAll"]
+    assert aa["code"] == "AMV_ALL" and aa["ok"] is True and aa["len"] == 241
+    assert aa["lastPct"] == 1.2 and aa["hasPath"] is True and aa["tailNull"] is True
 
 
 def test_hero_paths_and_vol(pure: dict) -> None:
@@ -91,7 +94,7 @@ def test_indexgrid_3x3_matrix_and_kline(pure: dict) -> None:
 
 def test_workbench_summary_strip_and_turnover(pure: dict) -> None:
     wb = pure["workbench"]
-    assert wb["tabs"] == ["index", "sector", "evo", "penetration"]
+    assert wb["tabs"] == ["index", "sector", "penetration"]
     assert wb["stripHasPanic"] is True
     assert wb["stripHasBreadth"] is True
     assert wb["stripHasTurnoverDiff"] is True
@@ -105,14 +108,14 @@ def test_hero_dom_dual_stage_and_bidirectional_sync(dom_out: dict) -> None:
     init = dom_out["initial"]
     assert init["panes"] == 2
     assert init["lTitle"] is None
-    assert init["lTopDirectPills"] == 6
+    assert init["lTopDirectPills"] == 7
     assert init["rTitle"] == "美日韩"
-    assert init["aPills"] == 6
+    assert init["aPills"] == 7
     assert init["mode"] == "intraday"
     assert init["modeLabels"] == ["实时", "美股"]
     assert init["preBandCount"] == 1
     assert init["asianLines"] == 3
-    assert init["leftLines"] == 2
+    assert init["leftLines"] == 3
     assert init["leftZeroLines"] == 0   # 非对称紧贴范围不含 0% 时不画零轴
     assert init["volPaths"] >= 1
     assert init["staleBadges"] >= 1
@@ -120,13 +123,16 @@ def test_hero_dom_dual_stage_and_bidirectional_sync(dom_out: dict) -> None:
 
     kc = dom_out["toggleKc"]
     assert kc["pressed"] == "true"
-    assert kc["leftLinesAfter"] == 3
+    assert kc["leftLinesAfter"] == 4
     assert kc["leftZeroLinesAfter"] == 1
     assert kc["fetchedKc"] is True
+    assert kc["amvVirtualSafe"] is True
+    assert kc["amvNoKlineFetch"] is True
 
     sl = dom_out["syncFromLeft"]
     assert sl["lVisible"] is True and sl["rVisible"] is True
     assert sl["lTipShown"] is True and sl["rTipShown"] is True
+    assert sl["lTipHasAmvAll"] is True
     assert sl["rTipHasAsian"] is True
 
     sr = dom_out["syncFromRightPre"]
@@ -208,13 +214,14 @@ def test_workbench_dom_lazy_tabs(dom_out: dict) -> None:
     wb = dom_out["workbench"]
     b = wb["beforeTabs"]
     assert b["indexVisible"] is True
-    assert b["evoHidden"] is True and b["sectorHidden"] is True and b["penetrationHidden"] is True
+    assert b["sectorHidden"] is True and b["penetrationHidden"] is True
     assert b["selectedCount"] == 1
-    assert wb["activeAfter"] == "evo"
+    assert wb["evoAliasOk"] is True
+    assert wb["activeAfter"] == "sector"
     assert wb["activations"] == [
-        {"id": "evo", "firstMount": True},
         {"id": "sector", "firstMount": True},
-        {"id": "evo", "firstMount": False},
+        {"id": "penetration", "firstMount": True},
+        {"id": "sector", "firstMount": False},
     ]
     assert wb["styleInjected"] is True
     assert wb["stripPills"] == 4
@@ -224,8 +231,12 @@ def test_workbench_dom_lazy_tabs(dom_out: dict) -> None:
 def test_full_card_mount_and_no_audit(mount_out: dict) -> None:
     m = mount_out["mount"]
     assert m["hasAuditDom"] is False
-    assert m["tabs"] == ["index", "sector", "evo", "penetration"]
+    assert m["tabs"] == ["index", "sector", "penetration"]
     assert m["researchCallsBeforeOpen"] == 0
+    assert m["researchCallsAfterSector"] >= 1
+    assert m["trackCallsBeforeSector"] == 0
+    assert m["turnoverKVOnIndex"] >= 2
+    assert m["evoBoardOnly"] is True and m["evoSvgCount"] == 1
     assert m["penetrationCallsBeforeOpen"] == 0
     assert m["penetrationCallsAfterOpen"] == 1
     assert m["penetrationIdxPills"] == 7
@@ -246,7 +257,8 @@ def test_full_card_mount_and_no_audit(mount_out: dict) -> None:
     assert o["navBeforePanels"] is True
     assert o["panicBeforeHero"] is True
     assert o["heroBeforeGrid"] is True
-    assert o["turnoverBeforeSector"] is True
+    assert o["turnoverBeforeHero"] is True
+    assert o["sectorBeforeEvo"] is True
 
 
 def test_file_line_counts_and_zero_bak() -> None:

@@ -124,6 +124,9 @@ const OLD_RULES = `
 .st-qlist .st-ql-val { font-size:0.7rem; text-align:right; min-width:42px; flex:0 0 auto; }
 .st-quad-cel-leg { margin-top:6px; display:flex; align-items:center; flex-wrap:wrap; }
 .st-quad-leg { margin-top:6px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; cursor:help; }
+.st-range-pill { display:inline-flex; align-items:center; padding:1px 8px; border-radius:var(--radius-pill); font-size:0.7rem; font-weight:600; background:var(--accent-bg); color:var(--accent-ink,var(--accent)); border:1px solid color-mix(in srgb,var(--accent) 42%,transparent); white-space:nowrap; }
+.st-quad .st-bub.st-range-hi .st-bub-core { stroke:var(--accent); stroke-width:2.5; }
+.it-sector-top-split .st-quad-wrap { grid-template-columns:minmax(0,1fr) 168px; }
 @media (max-width:860px) { .st-quad-wrap { grid-template-columns:minmax(0,1fr); } }
 @keyframes stFlow { from { stroke-dashoffset:100; } to { stroke-dashoffset:0; } }
 @keyframes rs-pulse { 0%,100% { opacity:.25; transform:scale(.75); } 50% { opacity:1; transform:scale(1); } }
