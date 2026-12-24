@@ -222,7 +222,7 @@ async function main() {
     })()`);
     console.log('  六格视图: ' + JSON.stringify(six, null, 1));
 
-    check('视图条 = 图表/纸面/文档/六格', six.pill.join('|') === '图表|纸面|文档|六格', six.pill);
+    check('视图条 = 复盘正文/板块六格', six.pill.join('|') === '复盘正文|板块六格', six.pill);
     check('六格取数日 = ' + sixDate, String(six.topline).includes(sixDate), six.topline.slice(0, 60));
     check('6 张卡片', six.cards.length === 6, six.cards.length);
     check('编号 01-06', six.cards.map((x) => x.no).join(',') === '01,02,03,04,05,06', six.cards.map((x) => x.no));

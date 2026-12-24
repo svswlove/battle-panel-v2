@@ -38,6 +38,27 @@ export const injectPaperCss = (css) => {
   if (el.textContent !== css) el.textContent = css;
 };
 
+export function normIsoDate(raw) {
+  const m = String(raw == null ? '' : raw).trim().match(/^(\d{4})[-/]?(\d{2})[-/]?(\d{2})$/);
+  return m ? `${m[1]}-${m[2]}-${m[3]}` : '';
+}
+
+export function dateNavHtml(dates, curDate, selDate) {
+  const base = Array.isArray(dates) ? dates.map(normIsoDate).filter(Boolean) : [];
+  const latest = base[0] || '', sel = normIsoDate(selDate), active = sel || normIsoDate(curDate) || latest;
+  const opts = Array.from(new Set((active ? [active] : []).concat(base))).sort().reverse();
+  const idx = active ? opts.indexOf(active) : -1;
+  const hasPrev = idx >= 0 && idx < opts.length - 1, hasNext = idx > 0;
+  const showLatest = Boolean(latest ? (active && active !== latest) : sel);
+  const optHtml = opts.length
+    ? opts.map((d) => `<option value="${esc(d)}"${d === active ? ' selected' : ''}>${esc(d)}</option>`).join('')
+    : '<option value="">暂无复盘</option>';
+  return `<button type="button" class="rv-date-step" data-rvdate-step="prev" title="上一交易日（更早）" aria-label="上一交易日"${hasPrev ? '' : ' disabled'}>‹</button>`
+    + `<span class="rv-date-sel-wrap"><select class="rv-date-sel" data-rvdate-sel="1" aria-label="选择历史复盘日期" title="切换历史复盘日期"${opts.length ? '' : ' disabled'}>${optHtml}</select><i class="rv-date-caret" aria-hidden="true">▾</i></span>`
+    + `<button type="button" class="rv-date-step" data-rvdate-step="next" title="下一交易日（更近）" aria-label="下一交易日"${hasNext ? '' : ' disabled'}>›</button>`
+    + (showLatest ? '<button type="button" class="rv-date-latest" data-rvdate-latest="1" title="回到最新可用复盘日">回最新</button>' : '');
+}
+
 const sgn = (v, n) => (v == null ? '—' : (v > 0 ? '+' : v < 0 ? '−' : '') + Math.abs(v).toFixed(n));
 const fixed = (v, n) => (v == null ? '—' : Number(v).toFixed(n));
 const clsOf = (v) => (v == null ? 'rv-six-plain' : v > 0 ? 'rv-six-up' : v < 0 ? 'rv-six-down' : 'rv-six-plain');

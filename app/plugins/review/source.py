@@ -99,6 +99,12 @@ def pick_latest(date: str | None = None, review_dir=None, *, max_date: str | Non
     return max(picks, key=lambda p: (p.date, p.mtime_ns)) if picks else None
 
 
+def list_dates(review_dir=None, *, force: bool = False, max_date: str | None = None, strict_before: bool = False) -> list[str]:
+    """返回可用复盘交易日降序去重列表（遵守回放防剧透水线）。"""
+    picks = scan_candidates(force=force, review_dir=review_dir, max_date=max_date, strict_before=strict_before)
+    return sorted({p.date for p in picks}, reverse=True)
+
+
 def mainline_version():
     if not MAINLINE_DIR:
         return (0, 0)

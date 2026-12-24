@@ -1,15 +1,15 @@
-// 复盘卡片 · 前端（纸面 / 文档 v6 / 六格 / 龙队穿透）。
+// 复盘卡片 · 前端（复盘正文〔精排纸面 + 原稿降级/按需切换〕 / 板块六格 + 历史日期翻页器）。
 import { esc, errText } from '/web/shared/format.js';
-import { createDragonPenetration } from '/web/shared/dragon_penetration.js';
 import { STYLE_ID, ensureReviewCss } from './frontend/css.js';
 import { CSS_CRAFT } from './frontend/craft_css.js';
 import {
-  guideHtml, curTheme, chartsHtml,
+  guideHtml, curTheme, chartsHtml, normIsoDate, dateNavHtml,
   toplineHtml as topline, injectPaperCss, sixCard, fallbackHeadline, sixTempBar,
 } from './frontend/views.js';
 
 const PAPER_CSS_ID = 'review-paper-css';
-const VIEWS = [['paper', '纸面'], ['doc', '文档'], ['six', '六格'], ['penetration', '龙队穿透']];
+const VIEWS = [['paper', '复盘正文'], ['six', '板块六格']];
+const RENDER_LABELS = { paper: '精排正文', doc: '原稿', six: '板块六格' };
 const NAME_COL_RE = /标的|名称|简称|个股|股票|龙头|核心|代表|领涨/;
 const NON_NAME_COL_RE = /行业|板块|概念|赛道|主线|信号|触发|动作|阶段|催化|逻辑|备注|原因|点评|评级|状态|方向|归因|结论|仓位/;
 const INLINE_STK_RE = /([\u4e00-\u9fa5A-Za-z*][\u4e00-\u9fa5A-Za-z0-9*]{1,9})\s*[（(\[【/\s]\s*([023569]\d{5}(?:\.(?:SH|SZ|BJ))?)\s*[）)\]】]?/g;
@@ -119,11 +119,13 @@ export default {
     async mount(root, ctx) {
       root.textContent = '';
       const api = ctx.api, args = (ctx && ctx.card && ctx.card.args) || {};
+      const initDate = normIsoDate(args.date || safe(() => new URLSearchParams(location.search).get('date') || new URLSearchParams(location.search).get('sixdate')) || '');
       const S = {
-        alive: true, loading: false,
-        view: ['paper', 'doc', 'six', 'penetration'].includes(args.view) ? args.view : 'paper',
-        sixFocus: args.cell || '', sixDate: args.date || safe(() => new URLSearchParams(location.search).get('sixdate')) || '',
-        data: null, ledger: null, ledgerOpen: false, pen: null, html: Object.create(null), el: {}, themeObs: null,
+        alive: true, loading: false, forceScan: false,
+        view: args.view === 'six' ? 'six' : 'paper',
+        rawDoc: false, activeRender: '',
+        sixFocus: args.cell || '', selDate: initDate, dates: [], sixMetaDate: '',
+        data: null, ledger: null, ledgerOpen: false, html: Object.create(null), el: {}, themeObs: null,
       };
       this._rv = S;
 
@@ -135,18 +137,22 @@ export default {
       };
       const wrap = div('rv-card-root');
       wrap.id = 'panel-review';
-      const head = div('rv-card-hd'), vtabs = div('rv-vtabs'), gap = div('rv-sp-gap');
+      const head = div('rv-card-hd'), vtabs = div('rv-vtabs'), dateNav = div('rv-date-nav'), gap = div('rv-sp-gap');
+      const rawBtn = Object.assign(document.createElement('button'), { type: 'button', className: 'rv-btn rv-btn-raw', textContent: '原稿' });
+      rawBtn.setAttribute('data-rv-raw', '1');
+      const syncDates = (arr) => { if (Array.isArray(arr)) S.dates = arr.map(normIsoDate).filter(Boolean); };
+      const activeDate = () => S.selDate || normIsoDate(S.data && (S.data.date || (S.data.meta || {}).trade_date)) || S.sixMetaDate || S.dates[0] || '';
       head.append(
-        vtabs, gap,
+        vtabs, dateNav, gap, rawBtn,
         btn('✨ AI 复盘 / 提示词', '一键调用 API 生成今日复盘，或复制提示词与契约 Skill 给 Workbuddy 等 Agent',
-          () => emit(document, 'panel:open-ai-review', { source: 'review', date: (S.data && S.data.date) || '' }, { bubbles: true, cancelable: true })),
-        btn('刷新', '', async () => { await load(true); emit(document, 'panel:toast', '✓ 复盘已刷新'); }),
+          () => emit(document, 'panel:open-ai-review', { source: 'review', date: activeDate() }, { bubbles: true, cancelable: true })),
+        btn('刷新', '', async () => { S.forceScan = true; await load(true); emit(document, 'panel:toast', '✓ 复盘已刷新'); }),
       );
       const status = div('rv-err'), note = div('rv-note-line'), ledgerBar = div('rv-ledger-bar'), body = div('rv-card-body');
       status.hidden = note.hidden = ledgerBar.hidden = true;
-      wrap.append(head, status, note, ledgerBar, body, div('rv-src-foot', '数据源：本地复盘纸面版 · 文档版 · 板块六格 · 判断台账。本卡只读，零写盘；点击个股名可直达当日历史分时与 K 线。'));
+      wrap.append(head, status, note, ledgerBar, body, div('rv-src-foot', '数据源：本地复盘正文（精排 / 原稿）· 板块六格 · 判断台账。本卡只读，零写盘；支持历史日期翻页，点击个股名可直达当日历史分时与 K 线。'));
       root.append(wrap);
-      S.el = { head, vtabs, status, note, ledgerBar, body };
+      S.el = { head, vtabs, dateNav, rawBtn, status, note, ledgerBar, body };
 
       const setHtml = (el, html, key) => {
         if (!el) return;
@@ -158,61 +164,91 @@ export default {
       const setBanner = (el, t) => { if (el) { el.hidden = !t; el.textContent = t || ''; } };
       const setStatus = (t) => setBanner(S.el.status, t), setNote = (t) => setBanner(S.el.note, t);
       const hitCache = (k, val, sel) => { if (S.html[k] === val && body.querySelector(sel)) return true; S.html[k] = val; return false; };
-      const renderHead = () => setHtml(S.el.vtabs, VIEWS.map(([k, lb]) =>
-        `<button type="button" class="rv-vpill${S.view === k ? ' active' : ''}" data-rvview="${k}" role="tab" aria-selected="${S.view === k}">${lb}</button>`).join(''), 'vtabs');
+      const renderHead = () => {
+        setHtml(S.el.vtabs, VIEWS.map(([k, lb]) =>
+          `<button type="button" class="rv-vpill${S.view === k ? ' active' : ''}" data-rvview="${k}" role="tab" aria-selected="${S.view === k}">${lb}</button>`).join(''), 'vtabs');
+        setHtml(S.el.dateNav, dateNavHtml(S.dates, activeDate(), S.selDate), 'dateNav');
+        rawBtn.hidden = S.view !== 'paper';
+        rawBtn.classList.toggle('is-on', Boolean(S.rawDoc));
+        rawBtn.setAttribute('aria-pressed', String(Boolean(S.rawDoc)));
+        rawBtn.title = S.rawDoc ? '当前查看原始 Markdown 视图，点击切回精排正文' : '按需切换查看原始 Markdown';
+      };
 
       const renderPaper = async () => {
+        const reqDate = S.selDate, q = (reqDate ? '&date=' + encodeURIComponent(reqDate) : '') + '&include_dates=1' + (S._scanNow ? '&refresh=1' : '');
         let p = null;
-        try { const j = await api.get('/api/review.md?paper=1'); if (j && j.paper === true && !j.degraded && j.html) p = j; } catch (_) {}
+        try {
+          const j = await api.get('/api/review.md?paper=1' + q);
+          if (j && Array.isArray(j.dates)) syncDates(j.dates);
+          if (j && j.paper === true && !j.degraded && j.html) p = j;
+        } catch (e) {
+          const st = e && e.status, payload = (e && e.payload) || {};
+          if (st === 404 || st === 423) {
+            S.data = reqDate ? { date: reqDate } : null; S.activeRender = 'paper'; setNote('');
+            setHtml(S.el.body, guideHtml(st === 423 ? '复盘已封存' : '复盘 MD 缺失', payload.detail || errText(e),
+              st === 423 ? '当前处于时光机回放封存保护态，防前视剧透。' : `面板只读夏天-activity/每日复盘/，不会自己造文件；补齐后点右上「刷新」即可。（HTTP ${st}）`,
+              st === 404 ? '<button type="button" class="rv-btn" data-rv-open-ai="1">✨ 打开 AI 复盘与契约提示词工坊</button>' : ''), 'paper-miss');
+            renderHead();
+            return { ok: true };
+          }
+        }
         if (!p) return { ok: false, why: '纸面版不可用' };
-        S.data = p;
+        S.data = p; S.activeRender = 'paper';
         injectPaperCss(p.css || '');
-        if (hitCache('paper-key', [p.file || '', p.mtime_ns || '', (p.html || '').length, (p.css || '').length, 'paper'].join('|'), '.rv-paper')) return { ok: true };
-        setHtml(S.el.body, topline(p, '纸面') + '<nav class="rv-paper-toc" aria-label="章节快速跳转" hidden></nav>'
+        renderHead();
+        if (hitCache('paper-key', [p.date || '', p.file || '', p.mtime_ns || '', (p.html || '').length, (p.css || '').length, 'paper'].join('|'), '.rv-paper')) return { ok: true };
+        setHtml(S.el.body, topline(p, '精排正文') + '<nav class="rv-paper-toc" aria-label="章节快速跳转" hidden></nav>'
           + `<div class="rv-paper"><div class="sheet">${p.masthead || ''}<main class="doc">${p.html || ''}</main>${p.footer || ''}</div></div>`, 'paper');
         buildPaperToc(S.el.body); setNote('');
         return { ok: true };
       };
       const renderDoc = async () => {
-        const theme = curTheme();
+        const theme = curTheme(), reqDate = S.selDate;
+        const q = (reqDate ? '&date=' + encodeURIComponent(reqDate) : '') + '&include_dates=1' + (S._scanNow ? '&refresh=1' : '');
         let d = null;
-        try { d = await api.get('/api/review.md?theme=' + encodeURIComponent(theme)); } catch (e) {
+        try { d = await api.get('/api/review.md?theme=' + encodeURIComponent(theme) + q); } catch (e) {
           const st = e && e.status, payload = (e && e.payload) || {};
-          setNote('');
-          setHtml(S.el.body, guideHtml(st === 404 ? '复盘 MD 缺失' : '复盘暂不可用', payload.detail || errText(e),
-            `面板只读夏天-activity/每日复盘/，不会自己造文件；补齐后点右上「刷新」即可。${st ? `（HTTP ${st}）` : ''}`,
+          S.data = reqDate ? { date: reqDate } : null; S.activeRender = 'doc'; setNote('');
+          setHtml(S.el.body, guideHtml(st === 404 ? '复盘 MD 缺失' : (st === 423 ? '复盘已封存' : '复盘暂不可用'), payload.detail || errText(e),
+            st === 423 ? '当前处于时光机回放封存保护态，防前视剧透。' : `面板只读夏天-activity/每日复盘/，不会自己造文件；补齐后点右上「刷新」即可。${st ? `（HTTP ${st}）` : ''}`,
             st === 404 ? '<button type="button" class="rv-btn" data-rv-open-ai="1">✨ 打开 AI 复盘与契约提示词工坊</button>' : ''), 'doc-miss');
+          renderHead();
           return { ok: true };
         }
         if (!d) return { ok: false, why: '文档数据为空' };
-        S.data = d;
+        if (Array.isArray(d.dates)) syncDates(d.dates);
+        S.data = d; S.activeRender = 'doc'; renderHead();
         const html = convertBlockquotes(d.html || '');
-        if (hitCache('doc-key', [d.file || '', d.mtime_ns || '', html.length, theme].join('|'), '.rv-md')) return { ok: true };
+        if (hitCache('doc-key', [d.date || '', d.file || '', d.mtime_ns || '', html.length, theme].join('|'), '.rv-md')) return { ok: true };
         const deg = d.degraded ? `<div class="warning"><p>⚠ 复盘渲染降级：${esc(d.error || '渲染失败')}（显示上一份成功内容）</p></div>` : '';
-        setHtml(S.el.body, `${topline(d, '文档')}${deg}<div class="rv-md">${html}${chartsHtml(d.charts)}</div>`, 'doc');
+        setHtml(S.el.body, `${topline(d, '原稿')}${deg}<div class="rv-md">${html}${chartsHtml(d.charts)}</div>`, 'doc');
         setNote('');
         return { ok: true };
       };
       const renderSix = async () => {
-        const want = S.sixDate || (S.data && (S.data.date || (S.data.meta || {}).trade_date)) || null;
-        let d = null, usedWant = false, detail = '';
-        try { d = await api.get('/api/review_six.json' + (want ? '?date=' + encodeURIComponent(want) : '')); usedWant = !!want; } catch (e) {
-          detail = ((e && e.payload) || {}).detail || errText(e);
-          if (want) try { d = await api.get('/api/review_six.json'); } catch (e2) { detail = ((e2 && e2.payload) || {}).detail || errText(e2) || detail; }
+        const want = S.selDate || normIsoDate(S.data && (S.data.date || (S.data.meta || {}).trade_date)) || S.dates[0] || '';
+        let d = null, st = 0, detail = '';
+        try { d = await api.get('/api/review_six.json' + (want ? '?date=' + encodeURIComponent(want) : '')); } catch (e) {
+          st = (e && e.status) || 0; detail = ((e && e.payload) || {}).detail || errText(e);
         }
+        S.activeRender = 'six';
         if (!d) {
-          setStatus(''); setNote('');
-          setHtml(S.el.body, guideHtml('六格产物没生成', detail, '六格只读 data/panel 下的产物，面板不自己算、也不拿旧日期顶替；生成后点右上「刷新」。'), 'six-miss');
+          S.sixMetaDate = want; setStatus(''); setNote('');
+          setHtml(S.el.body, guideHtml(st === 423 ? '六格已封存' : '六格产物没生成', detail,
+            st === 423 ? '当前处于时光机回放封存保护态，防前视剧透。' : '六格只读 data/panel 下的产物，面板不自己算、也不拿旧日期顶替；生成后点右上「刷新」。'), 'six-miss');
+          renderHead();
           return { ok: true };
         }
         const meta = d.meta || {};
+        S.sixMetaDate = normIsoDate(meta.target_date) || want;
+        renderHead();
         if (hitCache('six-key', [meta.target_date, (d.cells || []).length, meta.generated_at || ''].join('|'), '.rv-six')) return { ok: true };
         const calTxt = meta.caliber_note ? `${meta.caliber_note}（非活跃市值口径）` : '1日/5日份额变动（百分点）· 板块指数涨跌（%）';
         const top = `<div class="src rv-topline">六格产物: ${esc(meta.target_date || '—')} ｜ 生成: ${esc(meta.generated_at || '—')} ｜ 口径: ${esc(calTxt)} ｜ 源: ${esc(Object.keys(meta.sources || {}).join(' / ') || '—')}</div>`;
         setHtml(S.el.body, `${top}<div class="rv-six"><div class="rv-six-head"><b>${esc(d.headline || fallbackHeadline(d))}</b></div>${sixTempBar(d)}`
           + `<div class="rv-six-grid">${(d.cells || []).map(sixCard).join('')}</div>`
           + `<div class="rv-note">数据源：data/panel/review_six_cells_${esc(String(meta.target_date || '').replace(/-/g, ''))}.json（生成器 tools/review_six_build.py）。每格「依据」由数据层生成，动作字段由夏天写入，未写时显示「待填」。</div></div>`, 'six');
-        setNote(usedWant && want && meta.target_date && meta.target_date !== want ? `六格产物日期 ${meta.target_date} 与复盘日 ${want} 不一致（已显示产物日期）` : '');
+        setNote(want && meta.target_date && meta.target_date !== want ? `六格产物日期 ${meta.target_date} 与选定日 ${want} 不一致` : '');
         if (S.sixFocus) {
           const fk = String(S.sixFocus).replace(/[^A-Za-z0-9_]/g, ''), target = fk && body.querySelector(`.rv-six-card[data-key="${fk}"]`);
           if (target) { safe(() => target.scrollIntoView({ block: 'nearest' })); target.classList.add('focus'); setTimeout(() => safe(() => target.classList.remove('focus')), 1800); }
@@ -224,9 +260,9 @@ export default {
         const box = S.el.ledgerBar, lg = S.ledger;
         if (!box || !lg || !lg.ok) return void (box && (box.hidden = true));
         const st = lg.stats_30d || {}, rateTxt = st.hit_rate_pct != null ? `${st.hit_rate_pct}%（${st.hit || 0}/${st.closed || 0}）` : '—';
-        const curIso = (S.data && S.data.date) || lg.asof || '', showSim = Boolean(lg.has_miss || (curIso && lg.asof && curIso !== lg.asof));
+        const curIso = activeDate() || lg.asof || '', showSim = Boolean(lg.has_miss || (curIso && lg.asof && curIso !== lg.asof) || S.selDate);
         const headHtml = `<div class="rv-lg-hd"><button type="button" class="rv-lg-toggle" data-rvlg-toggle="1" aria-expanded="${S.ledgerOpen}">🎯 判断台账兑现带 · 近30日命中率 <b>${esc(rateTxt)}</b> · 待验 <b>${lg.pending_count || 0}</b> · 当日核销 <b>${(lg.today_verified || []).length}</b>${S.ledgerOpen ? ' ▴' : ' ▾'}</button>`
-          + `<div class="rv-lg-ops"><button type="button" class="rv-lg-btn" data-rvopen="alert.main">🔔 预警台</button>${showSim ? `<button type="button" class="rv-lg-btn" data-rvopen="sim.main" data-rvdate="${esc(curIso)}">⏳ 时光机该日</button>` : ''}</div></div>`;
+          + `<div class="rv-lg-ops"><button type="button" class="rv-lg-btn" data-rvopen="alert.main">🔔 预警台</button>${showSim && curIso ? `<button type="button" class="rv-lg-btn" data-rvopen="sim.main" data-rvdate="${esc(curIso)}">⏳ 时光机该日</button>` : ''}</div></div>`;
         const bodyHtml = !S.ledgerOpen ? '' : `<ul class="rv-lg-list">${
           (lg.today_verified || []).map((x) => `<li><span class="rv-lg-tag ${x.status === 'hit' ? 'is-hit' : (x.status === 'miss' ? 'is-miss' : 'is-void')}">${esc(x.status === 'hit' ? '命中' : (x.status === 'miss' ? '未中' : '作废'))}</span>${esc(x.claim || '')}${x.actual ? ` <small>实测：${esc(x.actual)}</small>` : ''}</li>`).join('')
           + (lg.pending || []).map((x) => `<li><span class="rv-lg-tag is-pend">待验</span><b>${esc(x.due || '')}</b> ${esc(x.claim || '')} <small>(${esc(x.test || '')})</small></li>`).join('')
@@ -234,52 +270,71 @@ export default {
         }</ul>`;
         box.hidden = false; box.innerHTML = headHtml + bodyHtml;
       };
-      const fetchLedger = async () => {
+      const fetchLedger = async (scanNow) => {
         try {
-          const dt = (S.data && S.data.date) || S.sixDate || '';
-          const res = await api.get('/api/review_ledger.json' + (dt ? '?date=' + encodeURIComponent(dt) : ''));
-          if (S.alive) { S.ledger = res; renderLedger(); }
+          const dt = activeDate(), qs = (dt ? ['date=' + encodeURIComponent(dt)] : []).concat(scanNow ? ['refresh=1'] : []);
+          const res = await api.get('/api/review_ledger.json' + (qs.length ? '?' + qs.join('&') : ''));
+          if (!S.alive) return;
+          if (res && Array.isArray(res.dates)) syncDates(res.dates);
+          S.ledger = res; renderLedger(); renderHead();
         } catch (_) {}
       };
-      const destroyPen = () => { if (S.pen) { safe(() => S.pen.destroy()); S.pen = null; } };
-      const renderPenetration = async () => {
-        destroyPen(); setStatus(''); setNote(''); S.el.body.textContent = '';
-        const host = div('rv-pen-host'); S.el.body.appendChild(host);
-        S.pen = createDragonPenetration(host, { api, mode: 'review', reviewDate: S.sixDate || (S.data && (S.data.date || (S.data.meta || {}).trade_date)) || '' });
-        await S.pen.load(true);
-        return { ok: true };
-      };
-      const RENDER = { paper: renderPaper, doc: renderDoc, six: renderSix, penetration: renderPenetration };
-      const CHAIN = { paper: ['paper', 'doc'], doc: ['doc'], six: ['six'], penetration: ['penetration'] };
+      const RENDER = { paper: renderPaper, doc: renderDoc, six: renderSix };
+      const CHAIN = { paper: ['paper', 'doc'], doc: ['doc'], six: ['six'] };
       const load = async (force) => {
         if (!S.alive) return;
-        if (S.loading) return void (S.pending = { force: !!force });
+        if (S.loading) return void (S.pending = { force: !!force || Boolean(S.pending && S.pending.force) });
         S.loading = true;
+        const scanNow = S.forceScan;
+        S.forceScan = false; S._scanNow = scanNow;
         if (force) S.html = Object.create(null);
         renderHead(); setStatus('');
         try {
+          const targetMode = S.view === 'six' ? 'six' : (S.rawDoc ? 'doc' : 'paper');
+          let preLedger = false;
+          if (targetMode === 'six' && !S.selDate && !S.dates.length) {
+            await fetchLedger(scanNow);
+            preLedger = true;
+          }
           const fails = [];
-          for (const view of (CHAIN[S.view] || CHAIN.doc)) {
+          for (const mode of (CHAIN[targetMode] || CHAIN.doc)) {
             if (!S.alive) return;
-            const res = await RENDER[view]();
+            const res = await RENDER[mode]();
             if (!S.alive) return;
             if (res && res.ok) {
-              if (view !== S.view) setNote(`已自动回退到「${(VIEWS.find((v) => v[0] === view) || [view, view])[1]}」：${fails.join('；') || '上一级不可用'}`);
-              return void fetchLedger();
+              if (mode !== targetMode) setNote(`已自动回退到「${RENDER_LABELS[mode] || mode}」：${fails.join('；') || '上一级不可用'}`);
+              if (!preLedger || (activeDate() && (!S.ledger || S.ledger.asof !== activeDate()))) await fetchLedger(preLedger ? false : scanNow);
+              return;
             }
             fails.push((res && res.why) || '不可用');
           }
           setStatus('复盘渲染失败：' + (fails.join('；') || '全部视图不可用'));
           setHtml(S.el.body, `<div class="rv-err">复盘渲染失败：${esc(fails.join('；'))}</div>`, 'allfail');
         } finally {
+          S._scanNow = false;
           S.loading = false;
           if (S.pending) { const p = S.pending; S.pending = null; load(p.force); }
         }
       };
       S.load = load;
+      const selectDate = (nextRaw) => {
+        const norm = normIsoDate(nextRaw), latest = S.dates[0] || '';
+        const nextSel = (!norm || (latest && norm === latest)) ? '' : norm, curEff = activeDate();
+        if (nextSel === S.selDate && ((nextSel && nextSel === curEff) || (!nextSel && (!latest || curEff === latest)))) return;
+        S.selDate = nextSel; S.data = null; S.sixMetaDate = ''; S.html = Object.create(null); body.textContent = '';
+        load(true);
+      };
+      const stepDate = (dir) => {
+        const cur = activeDate();
+        const opts = Array.from(new Set((cur ? [cur] : []).concat(S.dates))).filter(Boolean).sort().reverse();
+        const idx = cur ? opts.indexOf(cur) : -1;
+        if (idx < 0) return;
+        const target = dir === 'prev' ? opts[idx + 1] : opts[idx - 1];
+        if (target) selectDate(target);
+      };
       const openKlineEl = (el, requireDate, target, opts) => {
         const code = (el.getAttribute('data-open-kline') || '').trim(), name = el.getAttribute('data-open-name') || (el.textContent || '').trim();
-        const date8 = String((S.data && S.data.date) || '').replace(/-/g, '').slice(0, 8), hasDate = /^\d{8}$/.test(date8);
+        const date8 = String(activeDate()).replace(/-/g, '').slice(0, 8), hasDate = /^\d{8}$/.test(date8);
         if (!code || (requireDate && !hasDate)) return false;
         emit(target, 'panel:open-kline', hasDate ? { code, name, intradayDate: date8 } : { code, name }, opts);
         return true;
@@ -290,20 +345,32 @@ export default {
         if (kn && openKlineEl(kn, true, kn, { bubbles: true, cancelable: true })) ev.stopPropagation();
       };
       if (typeof window !== 'undefined') { window.addEventListener('click', onWinCaptureClick, true); S.winClick = onWinCaptureClick; }
-      S.onAiGenerated = () => { if (!S.alive) return; destroyPen(); S.view = 'paper'; S.html = Object.create(null); load(true); };
+      S.onAiGenerated = (ev) => {
+        if (!S.alive) return;
+        const genDate = normIsoDate(ev && ev.detail && ev.detail.date);
+        if (genDate) S.selDate = (S.dates[0] && genDate >= S.dates[0]) ? '' : genDate;
+        S.view = 'paper'; S.rawDoc = false; S.forceScan = true; S.data = null; S.html = Object.create(null);
+        load(true);
+      };
       document.addEventListener('panel:review-generated', S.onAiGenerated);
+      wrap.addEventListener('change', (ev) => {
+        const sel = ev.target && ev.target.closest && ev.target.closest('[data-rvdate-sel]');
+        if (sel) selectDate(sel.value);
+      });
       wrap.addEventListener('click', (ev) => {
         const t = ev.target;
         if (!t || !t.closest) return;
         let el;
-        if (t.closest('[data-rv-open-ai]')) return emit(document, 'panel:open-ai-review', { source: 'review-empty', date: S.sixDate || '' }, { bubbles: true, cancelable: true });
+        if (t.closest('[data-rv-open-ai]')) return emit(document, 'panel:open-ai-review', { source: 'review-empty', date: activeDate() }, { bubbles: true, cancelable: true });
+        if (t.closest('[data-rv-raw]')) { S.rawDoc = !S.rawDoc; S.html = Object.create(null); body.textContent = ''; return void load(true); }
+        if ((el = t.closest('[data-rvdate-step]'))) return void stepDate(el.getAttribute('data-rvdate-step'));
+        if (t.closest('[data-rvdate-latest]')) return void selectDate('');
         if (t.closest('[data-rvlg-toggle]')) { S.ledgerOpen = !S.ledgerOpen; return renderLedger(); }
         if ((el = t.closest('[data-rvopen]'))) { const dIso = el.getAttribute('data-rvdate') || '', cardId = el.getAttribute('data-rvopen'); return emit(document, 'panel:open-card', dIso ? { cardId, ctx: { date: dIso } } : { cardId }); }
         if ((el = t.closest('[data-open-kline]'))) return void (openKlineEl(el, false, document) && ev.stopPropagation());
         if ((el = t.closest('[data-rvview]'))) {
           const next = el.getAttribute('data-rvview');
           if (next === S.view) return;
-          if (S.view === 'penetration') destroyPen();
           S.view = next; S.html = Object.create(null); body.textContent = ''; return void load(true);
         }
         if ((el = t.closest('[data-rvjump]'))) {
@@ -313,7 +380,7 @@ export default {
       });
       if (typeof MutationObserver !== 'undefined' && document.documentElement) {
         safe(() => {
-          S.themeObs = new MutationObserver(() => { if (S.alive && S.view === 'doc') { S.html = Object.create(null); load(true); } });
+          S.themeObs = new MutationObserver(() => { if (S.alive && S.view === 'paper' && (S.rawDoc || S.activeRender === 'doc')) { S.html = Object.create(null); load(true); } });
           S.themeObs.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] });
         });
       }
@@ -327,7 +394,6 @@ export default {
       if (S.winClick && typeof window !== 'undefined') safe(() => window.removeEventListener('click', S.winClick, true));
       if (S.onAiGenerated) safe(() => document.removeEventListener('panel:review-generated', S.onAiGenerated));
       if (S.themeObs) safe(() => S.themeObs.disconnect());
-      if (S.pen) { safe(() => S.pen.destroy()); S.pen = null; }
       S.html = Object.create(null);
       const paper = document.getElementById(PAPER_CSS_ID);
       if (paper && paper.parentNode) paper.parentNode.removeChild(paper);
@@ -338,7 +404,7 @@ export default {
     async onSimClockChange(ev) {
       if (!ev || (!ev.dateChanged && !ev.revealChanged)) return;
       const S = this._rv;
-      if (S && S.alive) { S.data = null; await S.load(false); }
+      if (S && S.alive) { S.selDate = ''; S.dates = []; S.data = null; S.sixMetaDate = ''; await S.load(true); }
     },
   }],
 };

@@ -2,6 +2,7 @@
 """review 插件后端：/review.md（v6 + 纸面）、/review_six.json 与 /review_ledger.json。"""
 from __future__ import annotations
 
+import datetime as dt
 import os
 from typing import Any, Dict, Optional
 
@@ -78,6 +79,16 @@ def _review_six_guide(date: Optional[str] = None) -> str:
                       "没数据先看效果：python tools/seed_demo.py；只凑齐必需源的，加 --allow-degraded 降级生成"))
 
 
+def list_review_dates(ctx: Any, *, force: bool = False) -> list[str]:
+    in_replay, max_iso, strict_before = _check_replay_date_or_raise(ctx, None)
+    try:
+        review_dir = ctx.text_dir(TEXT_DIR_NAME)
+    except (FileNotFoundError, PermissionError):
+        return []
+    return (source.list_dates(review_dir, force=force, max_date=max_iso, strict_before=strict_before)
+            if in_replay else source.list_dates(review_dir, force=force))
+
+
 def _pick_review_md(ctx: Any, date: Optional[str]) -> Any:
     in_replay, max_iso, strict_before = _check_replay_date_or_raise(ctx, date)
     try:
@@ -123,9 +134,13 @@ def register(ctx: Any) -> APIRouter:
 
     @router.get("/review.md")
     def review_md(date: Optional[str] = Query(default=None), theme: Optional[str] = Query(default=None),
-                  paper: int = Query(default=0)) -> Any:
+                  paper: int = Query(default=0), include_dates: int = Query(default=0),
+                  refresh: int = Query(default=0)) -> Any:
         try:
-            return build_review_md_paper(ctx, date) if paper else build_review_md(ctx, date, theme)
+            if refresh:
+                source.invalidate_scan()
+            out = build_review_md_paper(ctx, date) if paper else build_review_md(ctx, date, theme)
+            return {**out, "dates": list_review_dates(ctx)} if include_dates else out
         except ReviewSealedError as exc:
             return _sealed_response(exc.detail, as_of_date=exc.as_of_date, reveal=exc.reveal)
         except HTTPException:
@@ -148,7 +163,22 @@ def register(ctx: Any) -> APIRouter:
             raise HTTPException(status_code=400, detail=f"date 参数不合法：{exc}") from exc
 
     @router.get("/review_ledger.json")
-    def review_ledger_json(date: Optional[str] = Query(default=None)) -> Any:
-        return review_ledger_mod.load_summary(date)
+    def review_ledger_json(date: Optional[str] = Query(default=None), refresh: int = Query(default=0)) -> Any:
+        if refresh:
+            source.invalidate_scan()
+        in_replay, max_iso, strict_before = _check_replay_date_or_raise(ctx, None)
+        eff_date = date
+        if in_replay:
+            if not max_iso:
+                eff_date = "1900-01-01"
+            else:
+                try:
+                    max_dt = dt.date.fromisoformat(max_iso)
+                    bound_iso = (max_dt - dt.timedelta(days=1)).isoformat() if strict_before else max_dt.isoformat()
+                except ValueError:
+                    bound_iso = "1900-01-01"
+                req_iso = _norm_req_iso(date)
+                eff_date = min(req_iso, bound_iso) if (req_iso and len(req_iso) == 10) else bound_iso
+        return {**review_ledger_mod.load_summary(eff_date), "dates": list_review_dates(ctx, force=bool(refresh))}
 
     return router

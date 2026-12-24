@@ -76,7 +76,7 @@ def test_manifest_has_no_new_card():
 
 
 def test_frontend_has_six_view():
-    assert "['six', '六格']" in FRONTEND
+    assert "['six', '板块六格']" in FRONTEND
     assert "renderSix" in FRONTEND
     assert "six: ['six']" in FRONTEND
     assert "/api/review_six.json" in FRONTEND
