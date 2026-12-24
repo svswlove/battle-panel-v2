@@ -7,9 +7,10 @@
  * 输出：最后一行 JSON（pytest 取最后一行）。
  */
 import {
-  SLOT_N, MIN_HALF_PCT, VIEW_W, buildSeries, halfSpanOf, lineTonePaths, volBars, ratioText,
+  SLOT_N, MIN_HALF_PCT, VIEW_W, buildSeries, buildAmvSlotSeries, mergeAmvSeries, halfSpanOf, lineTonePaths, volBars, ratioText,
   diffSeries, maxAbsOf, diffAreaPaths, applyOrder, maskByClose, avgLinePath,
 } from '../frontend/indexgrid.js';
+import { amvOverlayPath } from '../frontend/indexgrid_calc.js';
 
 const out = {};
 
@@ -187,6 +188,40 @@ out.avg = {
   pathEmpty: avgLinePath([], 1, 112) === '' && avgLinePath([1], 1, 112) === '',
   halfWithAvg: halfSpanOf([0.1, null].concat(new Array(6).fill(null))) < 1
     && halfSpanOf([0.1, 0.4]) >= 0.43,
+};
+
+// ---- idx_amv 历史分时序列映射、合并与小缺口桥接 ----
+const amvSum = {
+  ok: true,
+  date: '2026-12-24',
+  idx_amv_series: {
+    ts: ['09:30', '11:30', '12:00', '15:00'],
+    codes: { '000300.SH': [0.2, 0.5, 0.6, 0.9] },
+  },
+};
+const mapped = buildAmvSlotSeries(amvSum, '000300.SH', P.session.slots, '20261224');
+const mismatch = buildAmvSlotSeries(amvSum, '000300.SH', P.session.slots, '20261223');
+const missingCode = buildAmvSlotSeries(amvSum, '000001.SH', P.session.slots, '20261224');
+const liveArr = new Array(SLOT_N).fill(null);
+liveArr[120] = 0.77;
+liveArr[150] = 0.88;
+const merged = mergeAmvSeries(mapped, liveArr, SLOT_N);
+const gapSmall = new Array(30).fill(null);
+gapSmall[0] = 0.1; gapSmall[5] = 0.4; gapSmall[10] = 0.2;
+const gapLarge = new Array(30).fill(null);
+gapLarge[0] = 0.1; gapLarge[2] = 0.2; gapLarge[20] = 0.5; gapLarge[22] = 0.6;
+const dSmall = amvOverlayPath(gapSmall, 1, 112);
+const dLarge = amvOverlayPath(gapLarge, 1, 112);
+out.idxAmv = {
+  slot0: mapped ? mapped[0] : null,
+  slot120: mapped ? mapped[120] : null,
+  slot240: mapped ? mapped[240] : null,
+  mismatchNull: mismatch === null,
+  missingNull: missingCode === null,
+  mergedPreservesHist: merged ? (merged[0] === 0.2 && merged[240] === 0.9) : false,
+  mergedOverlaysLive: merged ? (merged[120] === 0.77 && merged[150] === 0.88) : false,
+  smallGapSingleM: (dSmall.match(/M/g) || []).length === 1 && (dSmall.match(/L/g) || []).length === 2,
+  largeGapSplitM: (dLarge.match(/M/g) || []).length === 2,
 };
 
 console.log(JSON.stringify(out));

@@ -288,6 +288,25 @@ def test_summary_nan_treated_as_missing() -> None:
     assert body["leaders"][0]["rel"] == pytest.approx(1.0)
 
 
+def test_summary_idx_amv_series_legacy_and_populated() -> None:
+    legacy = _client(FakeCtx({"amv_live_sector_track": TRACK_DOC})).get("/api/p/intraday/summary").json()
+    assert legacy["idx_amv_series"] == {"ts": [], "codes": {}}
+
+    doc = {"dates": {"20261224": [
+        {"ts": "2026-12-24 09:00:00", "all": 0.1, "boards": {}, "idx_amv": {"000300.SH": 9.9}},
+        {"ts": "2026-12-24 09:30:00", "all": 0.2, "boards": {}, "idx_amv": {"ALL": 0.2, "000300.SH": 0.45, "000852.SH": float("nan")}},
+        {"ts": "2026-12-24 09:31:00", "all": 0.3, "boards": {}, "idx_amv": {"ALL": 0.3, "000300.SH": 0.55, "880823.SH": -0.25}},
+        {"ts": "2026-12-24 15:30:00", "all": 0.4, "boards": {}, "idx_amv": {"000300.SH": -9.9}},
+    ]}}
+    body = _client(FakeCtx({"amv_live_sector_track": doc})).get("/api/p/intraday/summary").json()
+    ias = body["idx_amv_series"]
+    assert ias["ts"] == ["09:30", "09:31"]
+    assert "ALL" not in ias["codes"]
+    assert "000852.SH" not in ias["codes"]
+    assert ias["codes"]["000300.SH"] == [0.45, 0.55]
+    assert ias["codes"]["880823.SH"] == [None, -0.25]
+
+
 # ---------------------------------------------------------------- 4. 静态禁令
 
 def test_backend_no_forbidden_io() -> None:

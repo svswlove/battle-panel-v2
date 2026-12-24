@@ -84,6 +84,18 @@ export async function run() {
       if (p.startsWith('/api/kline/')) {
         return { bars: dates.slice(-20).map((d, i) => ({ t: d.replace(/-/g, ''), c: 3000 + i * 15 })) };
       }
+      if (p.startsWith('/api/p/kline/intraday/')) {
+        return {
+          ok: true,
+          date: '20261224',
+          pre_close: 4000,
+          points: [
+            { t: '09:30', close: 4000, avg: 4000, amount: 0 },
+            { t: '09:35', close: 4010, avg: 4005, amount: 1e8 },
+            { t: '09:40', close: 4020, avg: 4010, amount: 2e8 },
+          ],
+        };
+      }
       return {};
     },
   };
@@ -190,6 +202,22 @@ export async function run() {
   const resetRefetched = resetCalls.some((c) => c.includes('/rank_recent'))
     && resetCalls.some((c) => c.includes('/board_flow'));
 
+  // F5 刷新场景：无实时 amv_live 推送，仅通过 summary.idx_amv_series 即时渲染 AMV 曲线/圆点/读数
+  toolHost.querySelector('[data-ig-mode="grid"]').click();
+  indexgrid.setAmvSummary(st, {
+    ok: true,
+    date: '2026-12-24',
+    idx_amv_series: {
+      ts: ['09:30', '09:35', '09:40'],
+      codes: { '000300.SH': [0.1, 0.35, 0.62] },
+    },
+  });
+  await indexgrid.load(st, [{ code: '000300.SH', name: '沪深300' }], true);
+  const f5Cell = host.querySelector('.ig-cell[data-code="000300.SH"]');
+  const f5AmvLineD = f5Cell?.querySelector('.ig-amv-line')?.getAttribute('d') || '';
+  const f5AmvDotVisible = !!f5Cell && !f5Cell.querySelector('.ig-amv-dot')?.hasAttribute('hidden');
+  const f5AmvReadout = f5Cell?.querySelector('.ig-amv-tag')?.textContent || '';
+
   indexgrid.unbind(st);
 
   // evo boardOnly=true：右键拖拽框选即时刷新 + 20s 轮询重绘保留 + Escape 清除
@@ -270,6 +298,9 @@ export async function run() {
     sparkSolidColored,
     igAmvPathOk,
     igAmvDotOk,
+    f5AmvLineOk: f5AmvLineD.startsWith('M') && f5AmvLineD.includes('L'),
+    f5AmvDotVisible,
+    f5AmvReadoutOk: f5AmvReadout.includes('AMV') && f5AmvReadout.includes('0.62%'),
     liveOverlayOk,
     frozenOverlayOk,
     hasContribBars,

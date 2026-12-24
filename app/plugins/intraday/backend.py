@@ -111,6 +111,20 @@ def _row(code: str, board: Dict[str, Any], all_v: Optional[float]) -> Dict[str, 
     amv = _num(board.get("amv_pct"))
     return {"code": code, "name": board.get("name") or code, "amv_pct": None if amv is None else round(amv, 4), "rel": None if (amv is None or all_v is None) else round(amv - all_v, 4), "chg_e": _num(board.get("chg_e")), "chg_w": _num(board.get("chg_w")), "amt_share": _num(board.get("amt_share"))}
 
+def _idx_amv_series(snaps: List[Dict[str, Any]]) -> Dict[str, Any]:
+    idx_snaps = [s for s in snaps if isinstance(s.get("idx_amv"), dict) and s["idx_amv"]]
+    if not idx_snaps:
+        return {"ts": [], "codes": {}}
+    ts_list = [str(s.get("ts") or "")[11:16] for s in idx_snaps]
+    codes = sorted({k for s in idx_snaps for c in s["idx_amv"] if (k := str(c).strip().upper()) and k != "ALL"})
+    series: Dict[str, List[Optional[float]]] = {}
+    for code in codes:
+        vals = [None if (v := _num(s["idx_amv"].get(code))) is None else round(v, 4) for s in idx_snaps]
+        if any(v is not None for v in vals):
+            series[code] = vals
+    return {"ts": ts_list, "codes": series} if series else {"ts": [], "codes": {}}
+
+
 def build_summary(doc: Any, date: Any = "", top: int = TOP_DEFAULT) -> Dict[str, Any]:
     """把 `amv_live_sector_track` 文档裁成轻量摘要（全A 序列 + 领先/落后板块）。"""
     top = max(1, min(int(top or TOP_DEFAULT), TOP_MAX))
@@ -128,6 +142,7 @@ def build_summary(doc: Any, date: Any = "", top: int = TOP_DEFAULT) -> Dict[str,
     return {
         "ok": True, "date": picked, "asof": meta.get("generated_at") or "", "source": meta.get("source") or "",
         "last_ts": latest.get("ts") or "", "snaps": len(snaps), "boards_total": len(rows), "all_series": series,
+        "idx_amv_series": _idx_amv_series(snaps),
         "first_all": first_all, "last_all": all_v, "all_delta": None if (first_all is None or all_v is None) else round(all_v - first_all, 4),
         "strong": sum(1 for r in rated if (r["rel"] or 0) > 0), "weak": sum(1 for r in rated if (r["rel"] or 0) < 0),
         "leaders": rated[:top], "laggards": list(reversed(rated[-top:])), "top": top,

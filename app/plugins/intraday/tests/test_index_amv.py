@@ -58,6 +58,9 @@ def test_index_amv_dom_interactions_and_replay_reset() -> None:
     assert out["sparkSolidColored"] is True
     assert out["igAmvPathOk"] is True
     assert out["igAmvDotOk"] is True
+    assert out["f5AmvLineOk"] is True
+    assert out["f5AmvDotVisible"] is True
+    assert out["f5AmvReadoutOk"] is True
     assert out["liveOverlayOk"] is True
     assert out["frozenOverlayOk"] is True
     assert out["hasContribBars"] is True

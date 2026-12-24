@@ -255,7 +255,7 @@ export default {
               if (!S.alive || myBg !== bgSeq) return;
               syncHeroShared();
               const bgErrs = errs.slice();
-              if (tr !== undefined) { if (tr?.__error) bgErrs.push('板块轨迹：' + tr.__error); else { S.track = tr; if (S.hero) hero.setAmvSummary(S.hero, S.track); } }
+              if (tr !== undefined) { if (tr?.__error) bgErrs.push('板块轨迹：' + tr.__error); else { S.track = tr; if (S.hero) hero.setAmvSummary(S.hero, S.track); if (S.grid) { indexgrid.setAmvSummary(S.grid, S.track); indexgrid.paint(S.grid); } } }
               if (S.hero) { S.hero.sigs.L = ''; hero.paint(S.hero); }
               render();
               setNotice(status, bgErrs.length ? '部分数据源读取失败 —— ' + bgErrs.join('；') : '');
@@ -306,7 +306,7 @@ export default {
         onAmv: (doc) => {
           if (!S.alive) return;
           S.amv = doc; S.html = Object.create(null); renderHead(); renderSummary();
-          if (tabOn('index')) renderHold(); paintEvo();
+          if (tabOn('index')) { renderHold(); if (S.grid) indexgrid.paint(S.grid); } paintEvo();
         },
         onNote: (text) => setNotice(amvNote, text),
       });

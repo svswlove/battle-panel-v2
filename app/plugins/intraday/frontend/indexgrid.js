@@ -5,12 +5,12 @@ import * as igKline from './indexgrid_kline.js';
 import * as indexAmv from './index_amv.js';
 import {
   COLS_DEFAULT, COLS_KEY, CONCURRENCY, MIN_HALF_PCT, MODE_KEY, ORDER_KEY, PRICE_H, SLOT_N, VIEW_W, VOL_H, HERO_PROMOTED,
-  amvDotPoint, amvOverlayPath, applyOrder, avgLinePath, buildSeries, cumBySlot, diffAreaPaths, diffSeries, finite, halfSpanOf, lineTonePaths, maskByClose, maxAbsOf, normalizeCodes, pool, ratioText, volBars,
+  amvDotPoint, amvOverlayPath, applyOrder, avgLinePath, buildAmvSlotSeries, buildSeries, cumBySlot, diffAreaPaths, diffSeries, finite, halfSpanOf, lineTonePaths, maskByClose, maxAbsOf, mergeAmvSeries, normalizeCodes, pool, ratioText, volBars,
 } from './indexgrid_calc.js';
 
 export {
   SLOT_N, MIN_HALF_PCT, VIEW_W, CONCURRENCY, COLS_DEFAULT, COLS_KEY, MODE_KEY, ORDER_KEY, HERO_PROMOTED,
-  buildSeries, halfSpanOf, lineTonePaths, avgLinePath, volBars, ratioText, diffSeries, maskByClose, maxAbsOf, diffAreaPaths, cumBySlot, applyOrder,
+  buildSeries, buildAmvSlotSeries, mergeAmvSeries, halfSpanOf, lineTonePaths, avgLinePath, volBars, ratioText, diffSeries, maskByClose, maxAbsOf, diffAreaPaths, cumBySlot, applyOrder,
 };
 
 const readStore = (k, fb) => { try { const v = localStorage.getItem(k); return v == null ? fb : v; } catch (e) { return fb; } };
@@ -29,7 +29,7 @@ export function createState(host, opts) {
     getQuotes: typeof o.getQuotes === 'function' ? o.getQuotes : null,
     cols: (colsRaw >= 1 && colsRaw <= 4) ? colsRaw : COLS_DEFAULT, mode: initMode,
     order: readOrder(), codes: [], today: Object.create(null), base: Object.create(null), kBars: Object.create(null),
-    amvTrace: Object.create(null), amvTraceDate: '',
+    amvTrace: Object.create(null), amvTraceDate: '', amvSummary: null,
     kCells: [], kCursor: null, kLoading: false, kAc: null, todayDate: '', baseDate: '', baseLoading: false, clockSeq: 0,
     cells: [], cursors: null, inflight: null, alive: true, dom: {}, raf: 0, note: '', dragTs: null, dropTs: null, dropEl: null, amv: null,
   };
@@ -87,7 +87,7 @@ function ensureCells(st) {
     return {
       ts: st.codes[i].ts, name: st.codes[i].name, el, ro: q('.ig-ro'), cur: q('.ig-cur'), main: q('.ig-main'),
       yax: Array.from(el.querySelectorAll('.ig-yax span')), lup: q('.ig-line-up'), ldown: q('.ig-line-down'), lavg: q('.ig-avg'),
-      lamv: q('.ig-amv-line'), damv: q('.ig-amv-dot'),
+      lamv: q('.ig-amv-line'), damv: q('.ig-amv-dot'), amvMerged: null,
       dup: q('.ig-diff-up'), ddown: q('.ig-diff-down'), vup: q('.ig-vup'), vdown: q('.ig-vdown'), sig: '', roSig: '',
     };
   });
@@ -119,6 +119,33 @@ function slotOfAsof(asof, slotCount) {
   return Math.max(0, (slotCount || SLOT_N) - 1);
 }
 
+function lookupMergedAmv(merged, at) {
+  if (!Array.isArray(merged) || !merged.length) return null;
+  if (at == null) {
+    for (let i = merged.length - 1; i >= 0; i -= 1) {
+      const v = finite(merged[i]);
+      if (v != null) return v;
+    }
+    return null;
+  }
+  const exact = finite(merged[at]);
+  if (exact != null) return exact;
+  for (let d = 1; d <= 2; d += 1) {
+    if (at - d >= 0 && finite(merged[at - d]) != null) return finite(merged[at - d]);
+    if (at + d < merged.length && finite(merged[at + d]) != null) return finite(merged[at + d]);
+  }
+  return null;
+}
+
+function lastMergedPoint(merged) {
+  if (!Array.isArray(merged)) return null;
+  for (let i = merged.length - 1; i >= 0; i -= 1) {
+    const v = finite(merged[i]);
+    if (v != null) return { idx: i, val: v };
+  }
+  return null;
+}
+
 function setReadout(st, cell, at, liveAmv) {
   const s = st.today[cell.ts], base = st.base[cell.ts];
   let html = '<b>—</b>';
@@ -128,7 +155,8 @@ function setReadout(st, cell, at, liveAmv) {
     else {
       const v = isLive ? s.lastPct : s.pct[at], tone = v > 0 ? 'it-up' : (v < 0 ? 'it-down' : '');
       const bIdx = isLive ? (s.filled > 0 ? s.filled - 1 : 0) : at, cumV = isLive ? s.lastCum : s.cum?.[at];
-      const amvTag = (isLive && liveAmv != null) ? `<span class="ig-amv-tag">AMV ${esc(pct(liveAmv, 2))}</span>` : '';
+      const amvShow = isLive ? (liveAmv != null ? liveAmv : lookupMergedAmv(cell.amvMerged, null)) : lookupMergedAmv(cell.amvMerged, at);
+      const amvTag = amvShow != null ? `<span class="ig-amv-tag">AMV ${esc(pct(amvShow, 2))}</span>` : '';
       html = (isLive ? `<b>${esc(num(c, 2))}</b>` : `<b>${esc(s.slots[at] || '')}</b><span>${esc(num(c, 2))}</span>`)
         + `<i class="ig-pct ${tone}">${esc(pct(v, 2))}</i>`
         + amvTag
@@ -158,18 +186,28 @@ export function paint(st) {
   if (liveInfo.date) st.amvTraceDate = liveInfo.date;
   st.cells.forEach((cell) => {
     const s = st.today[cell.ts], ok = !!s?.ok, nSlots = ok ? s.slots.length : SLOT_N;
+    const sDate8 = s ? String(s.date || '').replace(/\D/g, '').slice(0, 8) : '';
+    const dateMatch = !liveInfo.date || !sDate8 || liveInfo.date === sDate8;
     const amvVal = liveInfo.map[cell.ts] ?? null;
     const curSlot = ok ? Math.max(0, Math.min(nSlots - 1, s.filled > 0 ? s.filled - 1 : slotOfAsof(liveInfo.asof, nSlots))) : slotOfAsof(liveInfo.asof, nSlots);
+    const hist = ok ? buildAmvSlotSeries(st.amvSummary, cell.ts, s.slots, sDate8) : null;
     let trace = st.amvTrace[cell.ts];
-    if (amvVal != null && ok && (!liveInfo.date || !s.date || liveInfo.date === String(s.date).replace(/\D/g, '').slice(0, 8))) {
+    if (amvVal != null && ok && dateMatch) {
       if (!Array.isArray(trace) || trace.length !== nSlots) trace = st.amvTrace[cell.ts] = new Array(nSlots).fill(null);
       trace[curSlot] = amvVal;
     }
-    const spanArr = (s ? s.pct.concat(s.avg) : []).concat(Array.isArray(trace) ? trace : [], amvVal != null ? [amvVal] : []);
+    const merged = ok ? mergeAmvSeries(hist, trace, nSlots) : null;
+    cell.amvMerged = merged;
+    const spanArr = (s ? s.pct.concat(s.avg) : []).concat(Array.isArray(merged) ? merged : [], (amvVal != null && dateMatch) ? [amvVal] : []);
     const half = halfSpanOf(spanArr);
     const lp = ok ? lineTonePaths(s.pct, half, PRICE_H) : { up: '', down: '' }, ap = ok ? avgLinePath(s.avg, half, PRICE_H) : '';
-    const amvD = (ok && Array.isArray(trace)) ? amvOverlayPath(trace, half, PRICE_H) : '';
-    const dot = (ok && amvVal != null && (!liveInfo.date || !s.date || liveInfo.date === String(s.date).replace(/\D/g, '').slice(0, 8))) ? amvDotPoint(curSlot, amvVal, half, PRICE_H, nSlots) : null;
+    const amvD = (ok && merged) ? amvOverlayPath(merged, half, PRICE_H) : '';
+    const lastPt = (ok && merged) ? lastMergedPoint(merged) : null;
+    const dot = ok
+      ? ((amvVal != null && dateMatch)
+        ? amvDotPoint(curSlot, amvVal, half, PRICE_H, nSlots)
+        : (lastPt ? amvDotPoint(lastPt.idx, lastPt.val, half, PRICE_H, nSlots) : null))
+      : null;
     const bars = ok ? volBars(s.amt, s.close, s.maxAmt, VOL_H) : { up: '', down: '' }, base = st.base[cell.ts];
     const diffs = (ok && base) ? maskByClose(diffSeries(s.cum, base), s.close) : [], dp = diffAreaPaths(diffs, maxAbsOf(diffs), PRICE_H);
     const sig = [s ? s.date : '', s ? s.filled : 0, half, lp.up.length, lp.down.length, ap.length, amvD.length, dot ? `${dot.x.toFixed(1)},${dot.y.toFixed(1)}` : '', bars.up.length, bars.down.length, dp.up.length, dp.down.length].join('|');
@@ -184,7 +222,7 @@ export function paint(st) {
       const sign = half.toFixed(2);
       [`+${sign}%`, '0.00%', `-${sign}%`].forEach((txt, i) => { cell.yax[i].textContent = txt; });
     }
-    setReadout(st, cell, st.cursors, amvVal);
+    setReadout(st, cell, st.cursors, dateMatch ? amvVal : null);
   });
 }
 
@@ -333,14 +371,20 @@ export function unbind(st) {
   st.kCells = []; st.cells = []; st.kCursor = st.cursors = null; st.dom = {};
 }
 
+export function setAmvSummary(st, summary) {
+  if (!st) return;
+  st.amvSummary = summary?.ok ? summary : null;
+  (st.cells || []).forEach((c) => { c.sig = ''; c.roSig = ''; });
+}
+
 export function resetForClockChange(st, dateChanged) {
   if (!st || !dateChanged) return;
   st.clockSeq = (st.clockSeq || 0) + 1; abortRef(st, 'inflight');
   st.today = Object.create(null); st.base = Object.create(null); st.kBars = Object.create(null);
-  st.amvTrace = Object.create(null); st.amvTraceDate = '';
+  st.amvTrace = Object.create(null); st.amvTraceDate = ''; st.amvSummary = null;
   st.todayDate = st.baseDate = ''; st.baseLoading = st.kLoading = false; st.cursors = st.kCursor = null;
   if (st.amv) indexAmv.resetCache(st.amv);
-  (st.cells || []).forEach((c) => { c.sig = c.roSig = ''; }); (st.kCells || []).forEach((c) => { c.sig = ''; });
+  (st.cells || []).forEach((c) => { c.sig = c.roSig = ''; c.amvMerged = null; }); (st.kCells || []).forEach((c) => { c.sig = ''; });
 }
 
 export const syncMode = (st) => { if (st?.alive && st.dom.tool) applyMode(st); };
