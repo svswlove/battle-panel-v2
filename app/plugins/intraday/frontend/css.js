@@ -43,7 +43,7 @@ const CSS = [
   '.it-macro-top>.it-sec{display:flex;flex-direction:column;padding:10px 12px}.it-macro-top .it-sec-hd{margin-bottom:6px}',
   '.it-macro-top .it-panic{grid-template-columns:108px minmax(0,1fr);gap:8px 10px;align-items:center;flex:1 1 auto}.it-macro-top .it-panic-val{font-size:2.15rem}',
   '.it-macro-top .it-pitems{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:5px 6px;align-content:center}',
-  '.it-macro-top .it-pchart-box{grid-column:1 / -1}.it-macro-top .it-pchart{max-height:155px}.it-macro-top .it-pfoot{margin-top:4px;gap:2px 12px}',
+  '.it-macro-top .it-pchart-box{grid-column:1 / -1;justify-content:flex-start}.it-macro-top .it-pchart{max-height:228px}.it-macro-top .it-pfoot{margin-top:4px;gap:2px 12px}',
   '.it-sector-top-split{display:grid;grid-template-columns:minmax(0,1.08fr) minmax(0,1fr);gap:10px;align-items:stretch}',
   '.it-sector-top-split>.it-sec{display:flex;flex-direction:column;padding:10px 12px}.it-sector-top-split .it-sec-hd{margin-bottom:6px}',
   '.it-sector-top-split .st-body,.it-sector-top-split .evo-body{display:flex;flex-direction:column;flex:1 1 auto;min-height:0}',

@@ -124,7 +124,7 @@ await new Promise((r) => setTimeout(r, 40));
 // 验证外盘 sim_sealed 温柔提示且无红错
 const rFootText = (host.querySelector('[data-hero-ft="R"]') || {{}}).textContent || '';
 const heroGlobalErr = card._it.hero.globalErr;
-const hs300PctFrame1 = card._it.hero.aSeries['000300.SH'] ? card._it.hero.aSeries['000300.SH'].lastPct : null;
+const hs300PctFrame1 = card._it.hero.aSeries['880008.SH'] ? card._it.hero.aSeries['880008.SH'].lastPct : null;
 const firstCell = host.querySelector('.ig-cell');
 const cellCtx = firstCell ? {{
   ctx: firstCell.getAttribute('data-ctx'),
@@ -145,7 +145,7 @@ const callsBeforeTick = calls.length;
 frame = 2;
 await card.onSimClockChange({{ dateChanged: false, revealChanged: false }});
 const tickCalls = calls.slice(callsBeforeTick);
-const hs300PctFrame2 = card._it.hero.aSeries['000300.SH'] ? card._it.hero.aSeries['000300.SH'].lastPct : null;
+const hs300PctFrame2 = card._it.hero.aSeries['880008.SH'] ? card._it.hero.aSeries['880008.SH'].lastPct : null;
 const panicValAfterTick = card._it.panic ? card._it.panic.value : null;
 const activeTabBtn = host.querySelector('[data-wb-tab][aria-selected="true"]');
 const activeTabAfterTick = activeTabBtn ? activeTabBtn.getAttribute('data-wb-tab') : '';
@@ -190,7 +190,7 @@ console.log(JSON.stringify({{
     assert "回放态已封存外盘" in out["rFootText"]
     assert out["heroGlobalErr"] == ""
     assert out["hs300PctFrame1"] is not None and out["hs300PctFrame2"] is not None
-    assert out["hs300PctFrame2"] != out["hs300PctFrame1"], "第 2 帧起共享指数 000300.SH 必须同步更新"
+    assert out["hs300PctFrame2"] != out["hs300PctFrame1"], "第 2 帧起共享指数 880008.SH 必须同步更新"
     assert out["panicValAfterTick"] == 32, "同日推进必须静默刷新 /api/panic 更新恐慌读数"
     assert out["cellCtx"] and out["cellCtx"]["ctx"] == "stock" and out["cellCtx"]["code"] and out["cellCtx"]["name"]
     assert out["keptKBarsOnSameDay"] is True

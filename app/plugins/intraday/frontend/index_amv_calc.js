@@ -35,10 +35,10 @@ function sparkFromWeight(weightMat, totalArr, j, dayB, span = 30) {
     for (let k = a; k < vals.length; k += 1) s += vals[k];
     mas.push(s / (vals.length - a));
   }
-  if (vals.length < 2) return { amv: '', ma10: '' };
+  if (vals.length < 2) return { amv: '', ma10: '', isBull: null };
   const all = vals.concat(mas), mn = Math.min(...all), rg = (Math.max(...all) - mn) || 1;
   const path = (arr) => arr.map((v, i) => `${i ? 'L' : 'M'}${((i / (vals.length - 1)) * 100).toFixed(1)},${(22 - ((v - mn) / rg) * 20).toFixed(1)}`).join(' ');
-  return { amv: path(vals), ma10: path(mas) };
+  return { amv: path(vals), ma10: path(mas), isBull: vals[vals.length - 1] >= mas[mas.length - 1] };
 }
 
 export function buildIndexRows(catalog, rankRecent, boardFlow, winN) {
@@ -133,13 +133,117 @@ function linePath(vals, X, Y) {
   return d.trim();
 }
 
+export function applyLiveOverlay(rows, rankRecent, boardFlow, winN, amvLive, quotes, klineMap, opts = {}) {
+  const arr = Array.isArray(rows) ? rows : [];
+  const rr = rankRecent && typeof rankRecent === 'object' ? rankRecent : {};
+  const dates = Array.isArray(rr.dates) ? rr.dates : [];
+  const rrCodes = Array.isArray(rr.codes) ? rr.codes : [];
+  const weight = Array.isArray(rr.weight) ? rr.weight : [];
+  const total = Array.isArray(rr.total) ? rr.total : [];
+  const dayB = dates.length - 1, win = Math.max(1, Number(winN) || AMV_DEFAULT_WIN);
+  const dbLastD8 = dayB >= 0 ? normD8(dates[dayB]) : '';
+  const liveD8 = normD8(amvLive?.trade_date || amvLive?.asof);
+  const inReplay = opts.isReplay != null ? !!opts.isReplay : (typeof window !== 'undefined' && !!window.__v2SimShell?.isReplay?.());
+  const isLive = opts.forceLive != null ? !!opts.forceLive : Boolean(!inReplay && liveD8 && dbLastD8 && liveD8 > dbLastD8);
+  if (!isLive || !amvLive) return { rows: arr, liveMode: false, asof: dates[dayB] || '' };
+
+  const liveAllAmv = isFin(amvLive?.all?.amv) ? Number(amvLive.all.amv) : null;
+  const liveIdxMap = new Map();
+  if (amvLive?.all && isFin(amvLive.all.amv_pct)) liveIdxMap.set('ALL', { amv: liveAllAmv, amv_pct: Number(amvLive.all.amv_pct) });
+  (Array.isArray(amvLive?.indices) ? amvLive.indices : []).forEach((it) => {
+    const c = it?.code ? String(it.code).trim().toUpperCase() : '';
+    if (c) liveIdxMap.set(c, { amv: isFin(it.amv) ? Number(it.amv) : null, amv_pct: isFin(it.amv_pct) ? Number(it.amv_pct) : null });
+  });
+  const quotePctMap = new Map();
+  (Array.isArray(quotes) ? quotes : []).forEach((q) => {
+    const c = q?.code ? String(q.code).trim().toUpperCase() : '';
+    const v = isFin(q?.change_pct) ? Number(q.change_pct) : (isFin(q?.pct) ? Number(q.pct) : null);
+    if (c && v != null) { quotePctMap.set(c, v); if (c === '880008.SH') quotePctMap.set('ALL', v); }
+  });
+  if (boardFlow?.real_pct_live && boardFlow?.real_pct) {
+    Object.entries(boardFlow.real_pct).forEach(([c, v]) => { if (isFin(v) && !quotePctMap.has(c)) quotePctMap.set(c, Number(v)); });
+  }
+  const idxByCode = new Map(rrCodes.map((c, i) => [c, i]));
+  const baseIdx = Math.max(0, dayB - (win - 1));
+  const baseD8 = dates[baseIdx] ? normD8(dates[baseIdx]) : '';
+  const overlaid = arr.map((r) => {
+    const j = idxByCode.has(r.code) ? idxByCode.get(r.code) : -1;
+    const lr = liveIdxMap.get(r.code) || null;
+    let weightPct = r.weightPct, dwPp = r.dwPp, amvPct = r.amvPct, realPct = r.realPct;
+    if (r.code === 'ALL') { weightPct = 100; dwPp = 0; }
+    else if (lr?.amv != null && lr.amv > 0 && liveAllAmv != null && liveAllAmv > 0) {
+      weightPct = (lr.amv / liveAllAmv) * 100;
+      if (j >= 0 && isFin(weight[baseIdx]?.[j])) dwPp = weightPct - Number(weight[baseIdx][j]) / 1e4;
+    }
+    if (lr?.amv_pct != null) {
+      if (win === 1) amvPct = round2(lr.amv_pct);
+      else if (j >= 0 && isFin(weight[dayB]?.[j]) && isFin(total[dayB]) && isFin(weight[baseIdx]?.[j]) && isFin(total[baseIdx])) {
+        const aCur = (Number(weight[dayB][j]) / 1e6) * Number(total[dayB]);
+        const aBase = (Number(weight[baseIdx][j]) / 1e6) * Number(total[baseIdx]);
+        if (aCur > 0 && aBase > 0) amvPct = round2(((aCur / aBase) * (1 + lr.amv_pct / 100) - 1) * 100);
+      }
+    }
+    const q1 = quotePctMap.has(r.code) ? quotePctMap.get(r.code) : (quotePctMap.has(r.klineCode) ? quotePctMap.get(r.klineCode) : null);
+    if (q1 != null) {
+      if (win === 1) realPct = round2(q1);
+      else {
+        const kb = klineMap?.get?.(r.klineCode);
+        const cBase = kb && baseD8 ? kb.get(baseD8) : null;
+        const cPrev = kb && dbLastD8 ? kb.get(dbLastD8) : null;
+        if (cBase > 0 && cPrev > 0) realPct = round2(((cPrev * (1 + q1 / 100)) / cBase - 1) * 100);
+        else if (isFin(r.realPct)) realPct = round2(((1 + Number(r.realPct) / 100) * (1 + q1 / 100) - 1) * 100);
+      }
+    }
+    const diverge = (amvPct != null && realPct != null) ? round2(amvPct - realPct) : r.diverge;
+    return { ...r, weightPct, dwPp, amvPct, realPct, diverge };
+  });
+  return { rows: overlaid, liveMode: true, asof: String(amvLive.asof || liveD8) };
+}
+
+function ribbonPaths(amv, ma, X, Y) {
+  const n = Math.min(amv.length, ma.length), valid = (k) => amv[k] != null && ma[k] != null && isFinite(amv[k]) && isFinite(ma[k]);
+  const cross = (k0, k1) => {
+    const d0 = amv[k0] - ma[k0], t = d0 / ((d0 - (amv[k1] - ma[k1])) || 1e-9);
+    return [X(k0) + (X(k1) - X(k0)) * t, Y(amv[k0] + (amv[k1] - amv[k0]) * t)];
+  };
+  let up = '', dn = '';
+  for (let i = 0; i < n;) {
+    if (!valid(i)) { i += 1; continue; }
+    const tag = amv[i] >= ma[i] ? 1 : -1;
+    let j = i;
+    while (j + 1 < n && valid(j + 1) && (amv[j + 1] >= ma[j + 1] ? 1 : -1) === tag) j += 1;
+    const A = [], B = [];
+    if (i > 0 && valid(i - 1)) { const p = cross(i - 1, i); A.push(p); B.push(p); }
+    for (let k = i; k <= j; k += 1) { A.push([X(k), Y(amv[k])]); B.push([X(k), Y(ma[k])]); }
+    if (j + 1 < n && valid(j + 1)) { const p = cross(j, j + 1); A.push(p); B.push(p); }
+    if (A.length >= 2) {
+      const seg = `M${A.map((q) => `${q[0].toFixed(1)},${q[1].toFixed(1)}`).join('L')}L${B.slice().reverse().map((q) => `${q[0].toFixed(1)},${q[1].toFixed(1)}`).join('L')}Z`;
+      if (tag > 0) up += seg; else dn += seg;
+    }
+    i = j + 1;
+  }
+  return { up, dn };
+}
+
+function areaBelow(vals, X, Y, baseY) {
+  const segs = [];
+  let run = [];
+  for (let i = 0; i < vals.length; i += 1) {
+    const v = vals[i];
+    if (v == null || !isFinite(v)) { if (run.length >= 2) segs.push(run); run = []; continue; }
+    run.push([X(i), Y(v)]);
+  }
+  if (run.length >= 2) segs.push(run);
+  return segs.map((pts) => `M${pts.map(([x, y]) => `${x.toFixed(1)},${y.toFixed(1)}`).join('L')}L${pts[pts.length - 1][0].toFixed(1)},${baseY.toFixed(1)}L${pts[0][0].toFixed(1)},${baseY.toFixed(1)}Z`).join(' ');
+}
+
 export function buildDetailChart(seriesDoc, klineDoc) {
   const sr = seriesDoc && !seriesDoc.error && !seriesDoc.__error ? seriesDoc : null;
   const dates = Array.isArray(sr?.dates) ? sr.dates : [];
   const amv = dates.map((_, i) => (isFin(sr.amv?.[i]) ? Number(sr.amv[i]) / 10 : null));
   const ma = dates.map((_, i) => (isFin(sr.ma?.[i]) ? Number(sr.ma[i]) / 10 : null));
   const validAmv = amv.filter((v) => v != null);
-  if (!dates.length || validAmv.length < 2) return { ok: false, svgHtml: '', n: 0, dates: [], amv: [], ma: [], close: [], plotL: 48, plotW: 462 };
+  if (!dates.length || validAmv.length < 2) return { ok: false, svgHtml: '', n: 0, dates: [], amv: [], ma: [], close: [], plotL: 48, plotW: 498 };
 
   const kBars = Array.isArray(klineDoc?.bars) ? klineDoc.bars : [];
   const kMap = new Map();
@@ -151,43 +255,52 @@ export function buildDetailChart(seriesDoc, klineDoc) {
   const close = dates.map((d) => (kMap.has(normD8(d)) ? kMap.get(normD8(d)) : null));
   const validClose = close.filter((v) => v != null);
 
-  const W = 560, H = 190, ML = 48, MR = 50, MT = 14, MB = 22;
-  const plotW = W - ML - MR, plotH = H - MT - MB, n = dates.length;
+  const W = 560, H = 232, ML = 48, MR = 14, MT = 18, topH = 108, botT = 146, botH = 60, plotW = W - ML - MR, n = dates.length;
   const allAmv = validAmv.concat(ma.filter((v) => v != null));
   let aLo = Math.min(...allAmv), aHi = Math.max(...allAmv);
-  const aPad = (aHi - aLo) * 0.10 || 1;
+  const aPad = (aHi - aLo) * 0.12 || 1;
   aLo -= aPad; aHi += aPad;
 
   let cLo = 0, cHi = 1;
   if (validClose.length >= 2) {
     cLo = Math.min(...validClose); cHi = Math.max(...validClose);
-    const cPad = (cHi - cLo) * 0.10 || 1;
+    const cPad = (cHi - cLo) * 0.14 || 1;
     cLo -= cPad; cHi += cPad;
   }
 
   const X = (i) => ML + (n <= 1 ? plotW / 2 : (i / (n - 1)) * plotW);
-  const YA = (v) => MT + plotH * (1 - (v - aLo) / ((aHi - aLo) || 1));
-  const YC = (v) => MT + plotH * (1 - (v - cLo) / ((cHi - cLo) || 1));
+  const YA = (v) => MT + topH * (1 - (v - aLo) / ((aHi - aLo) || 1));
+  const YC = (v) => botT + botH * (1 - (v - cLo) / ((cHi - cLo) || 1));
 
-  const grid = [0, 0.5, 1].map((f) => {
-    const y = MT + plotH * f, av = aHi - (aHi - aLo) * f;
-    const rTxt = validClose.length >= 2 ? `<text class="iamv-ytx iamv-ytx-r" x="${W - MR + 5}" y="${(y + 3).toFixed(1)}" text-anchor="start">${num(cHi - (cHi - cLo) * f, 0)}</text>` : '';
+  const topGrid = [0, 0.5, 1].map((f) => {
+    const y = MT + topH * f, av = aHi - (aHi - aLo) * f;
     return `<line class="iamv-grid" x1="${ML}" y1="${y.toFixed(1)}" x2="${W - MR}" y2="${y.toFixed(1)}"/>`
-      + `<text class="iamv-ytx" x="${ML - 5}" y="${(y + 3).toFixed(1)}" text-anchor="end">${num(av, 0)}亿</text>${rTxt}`;
+      + `<text class="iamv-ytx" x="${ML - 5}" y="${(y + 3).toFixed(1)}" text-anchor="end">${num(av, 0)}亿</text>`;
   }).join('');
+  const rib = ribbonPaths(amv, ma, X, YA);
+  const pAmv = linePath(amv, X, YA), pMa = linePath(ma, X, YA);
+  let lastIdx = -1;
+  for (let i = n - 1; i >= 0; i -= 1) if (amv[i] != null) { lastIdx = i; break; }
+  const lastV = lastIdx >= 0 ? amv[lastIdx] : null, lastM = lastIdx >= 0 ? ma[lastIdx] : null;
+  const isBull = lastV != null && lastM != null ? lastV >= lastM : true;
+  const bias = (lastV != null && lastM != null && lastM > 0) ? (lastV / lastM - 1) * 100 : null;
+  const biasSvg = bias == null ? '' : `<text class="iamv-panel-lbl ${bias >= 0 ? 'iamv-bias-up' : 'iamv-bias-dn'}" x="${W - MR}" y="${MT - 5}" text-anchor="end">${bias >= 0 ? '高于 MA10 +' : '低于 MA10 '}${bias.toFixed(1)}%</text>`;
+  const endDot = lastIdx >= 0 ? `<circle class="iamv-end-dot ${isBull ? 'is-bull' : 'is-bear'}" cx="${X(lastIdx).toFixed(1)}" cy="${YA(lastV).toFixed(1)}" r="2.8"/>` : '';
 
-  const barW = Math.max(1.5, Math.min(6, (plotW / Math.max(1, n)) * 0.62));
-  const baseY = MT + plotH;
-  const bars = amv.map((v, i) => {
-    if (v == null) return '';
-    const m = ma[i], cls = (m != null && v < m) ? 'iamv-bar-dn' : 'iamv-bar-up';
-    const y = YA(v), h = Math.max(1, baseY - y);
-    return `<rect class="${cls}" x="${(X(i) - barW / 2).toFixed(1)}" y="${y.toFixed(1)}" width="${barW.toFixed(1)}" height="${h.toFixed(1)}" rx="1"/>`;
-  }).join('');
-
-  const pAmv = linePath(amv, X, YA);
-  const pMa = linePath(ma, X, YA);
+  const botGrid = validClose.length >= 2 ? [0, 1].map((f) => {
+    const y = botT + botH * f, cv = cHi - (cHi - cLo) * f;
+    return `<line class="iamv-grid" x1="${ML}" y1="${y.toFixed(1)}" x2="${W - MR}" y2="${y.toFixed(1)}"/>`
+      + `<text class="iamv-ytx" x="${ML - 5}" y="${(y + 3).toFixed(1)}" text-anchor="end">${num(cv, 0)}</text>`;
+  }).join('') : '';
   const pClose = validClose.length >= 2 ? linePath(close, X, YC) : '';
+  const cArea = validClose.length >= 2 ? areaBelow(close, X, YC, botT + botH) : '';
+  const botSvg = validClose.length >= 2
+    ? `<line class="iamv-div-line" x1="${ML}" y1="${(botT - 10).toFixed(1)}" x2="${W - MR}" y2="${(botT - 10).toFixed(1)}"/>`
+      + `<text class="iamv-panel-lbl" x="${ML}" y="${(botT - 3).toFixed(1)}">指数收盘价</text>${botGrid}`
+      + (cArea ? `<defs><linearGradient id="iamv-cl-grad" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="var(--accent)" stop-opacity="0.16"/><stop offset="100%" stop-color="var(--accent)" stop-opacity="0.01"/></linearGradient></defs><path class="iamv-cl-area" d="${cArea}" fill="url(#iamv-cl-grad)"/>` : '')
+      + `<path class="iamv-ln-close" d="${pClose}"/>`
+    : '';
+
   const xLabels = [0, Math.floor((n - 1) / 2), n - 1]
     .filter((v, idx, arr) => arr.indexOf(v) === idx)
     .map((idx, pos, arr) => {
@@ -195,12 +308,13 @@ export function buildDetailChart(seriesDoc, klineDoc) {
       return `<text class="iamv-xtx" x="${X(idx).toFixed(1)}" y="${H - 5}" text-anchor="${anchor}">${esc(String(dates[idx] || '').slice(5))}</text>`;
     }).join('');
 
-  const svgHtml = `<svg class="iamv-svg" viewBox="0 0 ${W} ${H}" preserveAspectRatio="xMidYMid meet" role="img" aria-label="近60日AMV与MA10趋势图">`
-    + `${grid}${bars}`
+  const svgHtml = `<svg class="iamv-svg" viewBox="0 0 ${W} ${H}" preserveAspectRatio="xMidYMid meet" role="img" aria-label="近60日AMV多空丝带与指数收盘价双联图">`
+    + `<text class="iamv-panel-lbl" x="${ML}" y="${MT - 5}">AMV 活跃市值 / MA10</text>${biasSvg}${topGrid}`
+    + (rib.up ? `<path class="iamv-band-up" d="${rib.up}"/>` : '')
+    + (rib.dn ? `<path class="iamv-band-dn" d="${rib.dn}"/>` : '')
     + (pMa ? `<path class="iamv-ln-ma" d="${pMa}"/>` : '')
-    + (pAmv ? `<path class="iamv-ln-amv" d="${pAmv}"/>` : '')
-    + (pClose ? `<path class="iamv-ln-close" d="${pClose}"/>` : '')
-    + `${xLabels}<g class="iamv-cross" hidden><line class="iamv-cross-v" x1="0" y1="${MT}" x2="0" y2="${baseY}"/></g></svg>`;
+    + (pAmv ? `<path class="iamv-ln-amv ${isBull ? 'is-bull' : 'is-bear'}" d="${pAmv}"/>` : '')
+    + `${endDot}${botSvg}${xLabels}<g class="iamv-cross" hidden><line class="iamv-cross-v" x1="0" y1="${MT}" x2="0" y2="${botT + botH}"/></g></svg>`;
 
   return { ok: true, n, dates, amv, ma, close, plotL: ML, plotW, viewW: W, svgHtml };
 }

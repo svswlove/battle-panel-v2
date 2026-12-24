@@ -3,11 +3,11 @@ import { esc, num, pct, pp, clsUp, errText } from './format.js';
 import { subscribeTheme } from '../../../web/shared/theme.js';
 import { injectIndexAmvCss } from './index_amv.css.js';
 import {
-  AMV_DEFAULT_WIN, AMV_PERIODS, buildDetailChart, buildIndexRows,
+  AMV_DEFAULT_WIN, AMV_PERIODS, applyLiveOverlay, buildDetailChart, buildIndexRows,
   dpIdOf, formatRegimeBadge, klineCodeOf, sortIndexRows,
 } from './index_amv_calc.js';
 
-export { AMV_PERIODS, AMV_DEFAULT_WIN, buildIndexRows, sortIndexRows, formatRegimeBadge, klineCodeOf, dpIdOf };
+export { AMV_PERIODS, AMV_DEFAULT_WIN, applyLiveOverlay, buildIndexRows, sortIndexRows, formatRegimeBadge, klineCodeOf, dpIdOf };
 
 const TTL_MS = 60000;
 const fmtUp = (v) => (v == null ? '' : (Number(v) > 0 ? 'iamv-up' : (Number(v) < 0 ? 'iamv-dn' : '')));
@@ -20,6 +20,8 @@ export function createState(host, opts = {}) {
     api: opts.api || null,
     regimeEl: opts.regimeEl || null,
     getSpark: typeof opts.getSpark === 'function' ? opts.getSpark : null,
+    getAmvLive: typeof opts.getAmvLive === 'function' ? opts.getAmvLive : null,
+    getQuotes: typeof opts.getQuotes === 'function' ? opts.getQuotes : null,
     alive: true,
     winN: AMV_PERIODS.includes(Number(opts.winN)) ? Number(opts.winN) : AMV_DEFAULT_WIN,
     sortKey: 'dw',
@@ -32,6 +34,10 @@ export function createState(host, opts = {}) {
     sparkCache: Object.create(null),
     sparkAt: 0,
     detailCache: new Map(),
+    klineBaseCache: new Map(),
+    klinePrefetching: false,
+    liveMode: false,
+    liveAsof: '',
     summary: null,
     summaryAt: 0,
     chartMeta: null,
@@ -47,15 +53,17 @@ export function createState(host, opts = {}) {
 function updateRegimeBadge(st) {
   if (!st.regimeEl) return;
   const info = formatRegimeBadge(st.summary);
-  st.regimeEl.textContent = info.text;
+  const modeTag = st.liveMode ? ` · 盘中实时${st.liveAsof.length >= 16 ? ' ' + st.liveAsof.slice(11, 16) : ''}` : (st.liveAsof ? ` · 收盘固定 ${st.liveAsof.slice(0, 10)}` : '');
+  st.regimeEl.textContent = info.text + modeTag;
   st.regimeEl.className = 'ig-amv-regime' + (info.cls ? ' ' + info.cls : '');
 }
 
-function sparkSvgHtml(sp) {
+function sparkSvgHtml(sp, isBull) {
   if (!sp?.amv) return '<span class="iamv-code">—</span>';
+  const toneCls = isBull === true ? ' is-bull' : (isBull === false ? ' is-bear' : '');
   return `<svg class="iamv-sp" viewBox="0 0 100 24" preserveAspectRatio="none" aria-hidden="true">`
     + (sp.ma10 ? `<path class="iamv-sp-m" d="${esc(sp.ma10)}"/>` : '')
-    + `<path class="iamv-sp-a" d="${esc(sp.amv)}"/></svg>`;
+    + `<path class="iamv-sp-a${toneCls}" d="${esc(sp.amv)}"/></svg>`;
 }
 
 function renderMasterHtml(st, rows) {
@@ -69,6 +77,7 @@ function renderMasterHtml(st, rows) {
     const sel = r.code === st.selCode ? ' is-sel' : '';
     const dk = r.bull === true ? '<span class="iamv-dk bull">多</span>' : (r.bull === false ? '<span class="iamv-dk bear">空</span>' : '');
     const sp = st.sparkCache[r.code] || r.fallbackSpark;
+    const isBull = r.bull === true ? true : (r.bull === false ? false : (r.fallbackSpark?.isBull ?? null));
     return `<tr class="iamv-row${sel}" data-iamv-row="${esc(r.code)}" data-ctx="stock" data-code="${esc(r.klineCode)}" data-name="${esc(r.name)}">`
       + `<td class="l">${dk}<span class="iamv-nm" data-open-kline="${esc(r.klineCode)}" data-open-name="${esc(r.name)}" title="${esc(r.klineCode)} · 点名称开K线">${esc(r.name)}</span><span class="iamv-code">${esc(r.code)}</span></td>`
       + `<td>${r.weightPct == null ? '—' : num(r.weightPct, 2) + '%'}</td>`
@@ -76,7 +85,7 @@ function renderMasterHtml(st, rows) {
       + `<td class="${fmtUp(r.amvPct)}">${r.amvPct == null ? '—' : pct(r.amvPct, 2)}</td>`
       + `<td class="${fmtUp(r.realPct)}">${r.realPct == null ? '—' : pct(r.realPct, 2)}</td>`
       + `<td class="${fmtUp(r.diverge)}">${r.diverge == null ? '—' : pp(r.diverge, 2)}</td>`
-      + `<td>${sparkSvgHtml(sp)}</td></tr>`;
+      + `<td>${sparkSvgHtml(sp, isBull)}</td></tr>`;
   }).join('');
   return `<div class="iamv-tbl-wrap"><table class="iamv-tbl"><thead><tr>`
     + th('name', '指数名称', true) + th('weight', '权重') + th('dw', '权重变化')
@@ -125,20 +134,48 @@ function renderDetailHtml(st, selRow) {
   const chart = entry ? buildDetailChart(entry.series, entry.kline) : null;
   st.chartMeta = chart?.ok ? chart : null;
   const chartHtml = chart?.ok
-    ? `<div class="iamv-chart-box">${chart.svgHtml}<div class="iamv-tip" hidden></div><div class="iamv-leg"><span><i></i>AMV</span><span><i class="ma"></i>MA10</span><span><i class="cl"></i>收盘价</span></div></div>`
+    ? `<div class="iamv-chart-box">${chart.svgHtml}<div class="iamv-tip" hidden></div><div class="iamv-leg"><span><i class="up"></i>AMV 多头</span><span><i class="dn"></i>AMV 空头</span><span><i class="ma"></i>MA10</span><span><i class="cl"></i>收盘价</span></div></div>`
     : `<div class="iamv-empty">${entry ? '暂无近60日趋势数据' : '正在加载体检图…'}</div>`;
   const ctHtml = entry ? renderContribHtml(entry.contrib) : '';
   return `<div class="iamv-hd"><div class="iamv-hd-l"><span class="iamv-title">${esc(selRow.name)}</span><span class="iamv-code">${esc(selRow.code)}</span></div>${dpBtn}</div>${kpi}${chartHtml}${ctHtml}`;
 }
 
+function cacheKlineBars(st, klineCode, klineDoc) {
+  const bars = Array.isArray(klineDoc?.bars) ? klineDoc.bars : [];
+  if (!bars.length) return;
+  const m = new Map();
+  bars.forEach((b) => {
+    const d8 = String(b?.t ?? b?.date ?? '').replace(/\D/g, '').slice(0, 8);
+    const c = Number(b?.c ?? b?.close);
+    if (d8 && isFinite(c) && c > 0) m.set(d8, c);
+  });
+  if (m.size) st.klineBaseCache.set(klineCode, m);
+}
+
+async function prefetchLiveKlines(st, rows) {
+  if (!st?.alive || !st.api || st.klinePrefetching) return;
+  const miss = rows.map((r) => r.klineCode).filter((kc, i, a) => kc && a.indexOf(kc) === i && !st.klineBaseCache.has(kc));
+  if (!miss.length) return;
+  st.klinePrefetching = true;
+  const seq = st.reqSeq;
+  try {
+    await Promise.all(miss.slice(0, 12).map((kc) => safeGet(st.api, `/api/kline/${encodeURIComponent(kc)}?limit=25`).then((d) => { if (d && !d.__error) cacheKlineBars(st, kc, d); })));
+    if (st.alive && seq === st.reqSeq) paint(st);
+  } finally { st.klinePrefetching = false; }
+}
+
 export function paint(st) {
   if (!st?.alive || !st.host) return;
-  updateRegimeBadge(st);
   const flow = st.flowCache.get(st.winN)?.data || null;
-  const rows = sortIndexRows(buildIndexRows(st.catalog, st.rankRecent, flow, st.winN), st.sortKey, st.sortDir);
+  const baseRows = buildIndexRows(st.catalog, st.rankRecent, flow, st.winN);
+  const ov = applyLiveOverlay(baseRows, st.rankRecent, flow, st.winN, st.getAmvLive?.(), st.getQuotes?.(), st.klineBaseCache);
+  st.liveMode = ov.liveMode; st.liveAsof = ov.asof;
+  updateRegimeBadge(st);
+  const rows = sortIndexRows(ov.rows, st.sortKey, st.sortDir);
   if (rows.length && !rows.some((r) => r.code === st.selCode)) st.selCode = rows[0].code;
   const selRow = rows.find((r) => r.code === st.selCode) || rows[0] || null;
   st.host.innerHTML = `<div class="iamv-split"><div class="iamv-master">${renderMasterHtml(st, rows)}</div><div class="iamv-detail">${renderDetailHtml(st, selRow)}</div></div>`;
+  if (st.liveMode && st.winN > 1 && rows.length) prefetchLiveKlines(st, rows);
 }
 
 async function loadDetail(st, code, force = false) {
@@ -153,6 +190,7 @@ async function loadDetail(st, code, force = false) {
   ]);
   if (!st.alive || seq !== st.detailSeq) return;
   st.detailCache.set(key, { series, contrib, kline, at: Date.now() });
+  cacheKlineBars(st, klineCodeOf(code), kline);
   paint(st);
 }
 
@@ -220,7 +258,7 @@ export function resetCache(st) {
   if (!st) return;
   st.reqSeq += 1; st.detailSeq += 1; st.inflight = null;
   st.rankRecent = null; st.rankAt = 0;
-  st.flowCache.clear(); st.detailCache.clear();
+  st.flowCache.clear(); st.detailCache.clear(); st.klineBaseCache.clear(); st.klinePrefetching = false;
   st.sparkCache = Object.create(null); st.sparkAt = 0;
   st.summary = null; st.summaryAt = 0;
 }

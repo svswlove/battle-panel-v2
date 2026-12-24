@@ -147,3 +147,26 @@ export function applyOrder(codes, order) {
   const ord = Array.isArray(order) ? order : [], rank = (ts) => { const i = ord.indexOf(ts); return i < 0 ? Number.MAX_SAFE_INTEGER : i; };
   return (codes || []).map((c, i) => ({ c, i })).sort((a, b) => (rank(a.c.ts) - rank(b.c.ts)) || (a.i - b.i)).map((x) => x.c);
 }
+
+export function amvOverlayPath(pts, half, h = PRICE_H, w = VIEW_W) {
+  const arr = pts || [], n = arr.length;
+  if (n < 2) return '';
+  const span = half > 0 ? half : MIN_HALF_PCT;
+  let d = '', count = 0, pen = false;
+  for (let i = 0; i < n; i += 1) {
+    const v = finite(arr[i]);
+    if (v == null) { pen = false; continue; }
+    count += 1;
+    d += `${pen ? 'L' : 'M'}${xOf(i, n, w).toFixed(1)} ${yOf(v, span, h).toFixed(1)} `;
+    pen = true;
+  }
+  return count >= 2 ? d.trim() : '';
+}
+
+export function amvDotPoint(slotIdx, val, half, h = PRICE_H, n = SLOT_N, w = VIEW_W) {
+  const v = finite(val);
+  if (v == null) return null;
+  const span = half > 0 ? half : MIN_HALF_PCT;
+  const idx = Math.max(0, Math.min(Math.max(1, n - 1), Math.round(slotIdx || 0)));
+  return { x: xOf(idx, n, w), y: yOf(v, span, h) };
+}

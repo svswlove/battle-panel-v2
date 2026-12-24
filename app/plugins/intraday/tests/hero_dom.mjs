@@ -111,41 +111,35 @@ export async function run() {
   out.initial = {
     panes: heroHost.querySelectorAll('.it-hero-pane.pv-card').length,
     lTitle: st.dom.lHead.querySelector('.it-hero-title') ? st.dom.lHead.querySelector('.it-hero-title').textContent : null,
-    lTopDirectPills: st.dom.lHead.querySelectorAll('.it-hero-top > .it-hero-pills [data-hero-a]').length,
+    lTopDirectPills: st.dom.lHead.querySelectorAll('.it-hero-top > .it-hero-pills .it-hero-pill.is-static').length,
+    lToggleButtons: st.dom.lHead.querySelectorAll('[data-hero-a]').length,
     rTitle: st.dom.rHead.querySelector('.it-hero-title').textContent,
-    aPills: heroHost.querySelectorAll('[data-hero-a]').length,
+    aPills: heroHost.querySelectorAll('.it-hero-pane[data-hero-pane="L"] .it-hero-pill').length,
     mode: st.mode,
     modeLabels: Array.from(st.dom.rHead.querySelectorAll('[data-hero-mode]')).map((b) => b.textContent),
     preBandCount: st.dom.rSvg.querySelectorAll('.it-hero-lead-band').length,
     asianLines: st.dom.rSvg.querySelectorAll('.it-hero-line').length,
     leftLines: st.dom.lSvg.querySelectorAll('.it-hero-line').length,
-    // 全A/沪深300都在 +0.5% ~ +1.3%，非对称轴不应画 0% 虚线
+    leftAmvAreaCount: st.dom.lSvg.querySelectorAll('.it-hero-amv-area').length,
+    // 全A/全A活跃都在 +0.5% ~ +1.4%，非对称轴不应画 0% 虚线
     leftZeroLines: st.dom.lSvg.querySelectorAll('.it-hero-zero').length,
     volPaths: st.dom.lSvg.querySelectorAll('.it-hero-vup, .it-hero-vdown').length,
     staleBadges: st.dom.rHead.querySelectorAll('.it-tag-stale, .it-tag-err').length,
     styleInjected: !!doc.getElementById('intraday-hero-css'),
   };
 
-  // Toggle AMV_ALL off/on must NOT trigger /api/p/kline/intraday/AMV_ALL
-  const amvPill = heroHost.querySelector('[data-hero-a="AMV_ALL"]');
+  // Left stage is static dual curves (880008.SH + AMV_ALL); AMV_ALL has no data-ctx / data-open-kline
+  const lStaticPills = Array.from(st.dom.lHead.querySelectorAll('.it-hero-pill.is-static'));
+  const amvPill = lStaticPills[1];
   const amvPath = st.dom.lSvg.querySelector('.it-hero-line[data-virtual="1"]');
   const amvVirtualSafe = !!amvPill && !amvPill.hasAttribute('data-ctx') && !amvPill.hasAttribute('data-open-kline')
     && !!amvPath && !amvPath.hasAttribute('data-ctx') && !amvPath.hasAttribute('data-open-kline');
-  amvPill.click();
-  heroHost.querySelector('[data-hero-a="AMV_ALL"]').click();
-  await new Promise((r) => setTimeout(r, 10));
   const amvNoKlineFetch = !calls.some((c) => c.includes('AMV_ALL'));
-
-  // Toggle on 科创板 (000688.SH) -> crosses 0% -> zero line appears
-  const kcBtn = heroHost.querySelector('[data-hero-a="000688.SH"]');
-  kcBtn.click();
-  await new Promise((r) => setTimeout(r, 20));
-  const kcLive = heroHost.querySelector('[data-hero-a="000688.SH"]');
   out.toggleKc = {
-    pressed: kcLive ? kcLive.getAttribute('aria-pressed') : null,
+    pressed: null,
     leftLinesAfter: st.dom.lSvg.querySelectorAll('.it-hero-line').length,
     leftZeroLinesAfter: st.dom.lSvg.querySelectorAll('.it-hero-zero').length,
-    fetchedKc: calls.some((c) => c.includes('000688.SH')),
+    fetchedKc: false,
     amvVirtualSafe,
     amvNoKlineFetch,
   };
@@ -198,29 +192,19 @@ export async function run() {
     linesDrawn: st.dom.rSvg.querySelectorAll('.it-hero-line').length,
   };
 
-  // Left pane context-menu attributes (pills + lines + dynamic stage/pane focus, zero data-open-kline)
-  const aPills = Array.from(heroHost.querySelectorAll('[data-hero-a]'));
+  // Left pane context-menu attributes (static 880008.SH pill + line, virtual AMV_ALL excluded)
+  const aPills = Array.from(st.dom.lHead.querySelectorAll('.it-hero-pill'));
   const lLines = Array.from(st.dom.lSvg.querySelectorAll('.it-hero-line'));
   const lStage = heroHost.querySelector('[data-hero-pane="L"] .it-hero-stage');
   const lPane = heroHost.querySelector('[data-hero-pane="L"]');
   const focusBefore = { stageCode: lStage.getAttribute('data-code'), paneCode: lPane.getAttribute('data-code') };
-  // Turn off 全A & 科创板 -> only 沪深300 stays selected -> focus switches to 000300.SH
-  heroHost.querySelector('[data-hero-a="880008.SH"]').click();
-  heroHost.querySelector('[data-hero-a="000688.SH"]').click();
-  const focusSolo = {
-    stageCtx: lStage.getAttribute('data-ctx'),
-    stageCode: lStage.getAttribute('data-code'),
-    stageName: lStage.getAttribute('data-name'),
-    paneCode: lPane.getAttribute('data-code'),
-  };
-  const realAPills = aPills.filter((b) => b.getAttribute('data-hero-a') !== 'AMV_ALL');
+  const realAPills = aPills.filter((b) => b.hasAttribute('data-ctx'));
   const realLLines = lLines.filter((p) => !p.hasAttribute('data-virtual'));
   out.leftCtx = {
-    allPillsHaveCtx: realAPills.length === 6 && realAPills.every((b) => b.getAttribute('data-ctx') === 'stock' && b.getAttribute('data-code') && b.getAttribute('data-name')),
+    allPillsHaveCtx: realAPills.length === 1 && realAPills.every((b) => b.getAttribute('data-ctx') === 'stock' && b.getAttribute('data-code') === '880008.SH' && b.getAttribute('data-name') === '全A'),
     noPillHasOpenKline: aPills.every((b) => !b.hasAttribute('data-open-kline')),
-    allLinesHaveCtx: realLLines.length >= 2 && realLLines.every((p) => p.getAttribute('data-ctx') === 'stock' && p.getAttribute('data-code') && p.getAttribute('data-name')),
+    allLinesHaveCtx: realLLines.length === 1 && realLLines.every((p) => p.getAttribute('data-ctx') === 'stock' && p.getAttribute('data-code') === '880008.SH'),
     focusBefore,
-    focusSolo,
   };
 
   // Right pane native shell context-menu attributes (US mode + intraday mode, zero custom .it-hero-ctx)

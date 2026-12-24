@@ -78,7 +78,7 @@ export default {
       S.hero = hero.createState(heroHost, { api }); hero.bind(S.hero);
       const gridHost = div('ig-host');
       mountSec(secQuotes, '各大指数 · 分时 / 日K / AMV 矩阵', '核心指数实时分时 / 日K 55根 / 12大宽基 AMV 迁移三模', '<span class="ig-toolhost"></span>', quotesBody, gridHost);
-      S.grid = indexgrid.createState(gridHost, { api, compactEl: quotesBody, toolHost: secQuotes.querySelector('.ig-toolhost'), getSpark: () => S.spark });
+      S.grid = indexgrid.createState(gridHost, { api, compactEl: quotesBody, toolHost: secQuotes.querySelector('.ig-toolhost'), getSpark: () => S.spark, getAmvLive: () => S.amv, getQuotes: () => S.intraday && S.intraday.market_quotes });
       indexgrid.bind(S.grid);
       const amvNote = div('it-src', ''); amvNote.hidden = true;
       mountSec(secHold, '持仓实时状态', '只读展示（/api/p/amv/live）', '', amvNote, holdBody);
@@ -130,7 +130,7 @@ export default {
         setHtml(turnoverBody, turnoverHtml(to, S.breadth, { chart: turnoverChart(to), breadth: breadthHtml(S.breadth) }), 'turnover');
       };
       const renderIndexPanel = () => {
-        setHtml(secPanic, secHead('冰点监控 · 恐慌广度', '跌停占比 / 上涨占比 / 全A中位 三项 250 日滚动分位') + panicHtml(S.panic, S.allA), 'panic');
+        setHtml(secPanic, panicHtml(S.panic, S.allA), 'panic');
         bindPanicCursor(secPanic, S.panic, S.allA, S.breadth); renderTurnover(); renderHold();
       };
       const renderSectorPanel = () => { if (S.sector) sector.paint(S.sector); paintEvo(); };

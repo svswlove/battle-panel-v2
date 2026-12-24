@@ -5,7 +5,7 @@ import { injectHeroCss } from './hero.css.js';
 import {
   AMV_ALL_CODE, ASHARE_SLOTS, ASIAN_SPECS, FULL_PLOT_H, HERO_ASHARE_SPECS, HERO_H, HERO_MB, HERO_ML, HERO_MR, HERO_MT,
   HERO_VOL_H, HERO_W, LEFT_PRICE_H, LEFT_VOL_TOP, US_SPECS, aShareSlotToTime, asianPointsPath,
-  asianTimeAtX, asianX, buildAmvAllSeries, heroVolBars, lookupPointAtTime, slotAtX, slotLinePath, slotX, tightRange, timeToAShareSlot, yAtRange,
+  asianTimeAtX, asianX, buildAmvAllSeries, heroVolBars, lookupPointAtTime, slotAreaPath, slotAtX, slotLinePath, slotX, tightRange, timeToAShareSlot, yAtRange,
 } from './hero_calc.js';
 
 const HERO_MODE_KEY = 'it_hero_mode_v2', PLOT_W = HERO_W - HERO_ML - HERO_MR;
@@ -56,18 +56,24 @@ function gridSvg(range, plotH, xLabels) {
 function renderLeftHeader(st) {
   if (!st.dom.lHead) return;
   const pills = HERO_ASHARE_SPECS.map((c) => {
-    const on = !!st.selected[c.ts], s = st.aSeries[c.ts], ok = !!s?.ok;
-    return pillBtn(c.ts, c.name, c.tone, ok ? pct(s.lastPct, 2) : (on ? '—' : null), ok ? clsIt(s.lastPct) : '', on, 'data-hero-a', '', c.virtual);
+    const s = st.aSeries[c.ts], ok = !!s?.ok;
+    const valStr = ok ? pct(s.lastPct, 2) : '—', valCls = ok ? clsIt(s.lastPct) : '';
+    return `<span class="it-hero-pill is-static" style="--pill-tone:${c.tone}"${c.virtual ? '' : ' ' + ctxAttrs(c.ts, c.name)}><i class="it-dot"></i><span>${esc(c.name)}</span><b class="${valCls}">${esc(valStr)}</b></span>`;
   }).join('');
   st.dom.lHead.innerHTML = `<div class="it-hero-top"><div class="it-hero-pills">${pills}</div></div>`;
 }
 
 function renderLeftChart(st) {
   if (!st.dom.lSvg) return;
-  const active = HERO_ASHARE_SPECS.filter((c) => !!st.selected[c.ts]);
+  const active = HERO_ASHARE_SPECS;
   const range = tightRange(active.map((c) => st.aSeries[c.ts]).filter((s) => s?.ok).map((s) => s.pct));
   const sFallback = active.map((c) => st.aSeries[c.ts]).find((s) => s?.ok && s.maxAmt > 0) || null;
   const vol = heroVolBars(st.aSeries['880008.SH'], sFallback, st.aBase['880008.SH'], HERO_ML, PLOT_W, LEFT_VOL_TOP, HERO_VOL_H);
+  const amvSer = st.aSeries[AMV_ALL_CODE];
+  const amvArea = amvSer?.ok ? slotAreaPath(amvSer.pct, range, HERO_ML, PLOT_W, HERO_MT, LEFT_PRICE_H, HERO_MT + LEFT_PRICE_H) : '';
+  const amvFill = amvArea
+    ? `<defs><linearGradient id="it-hero-amv-grad" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="var(--mf-yellow)" stop-opacity="0.22"/><stop offset="100%" stop-color="var(--mf-yellow)" stop-opacity="0.02"/></linearGradient></defs><path class="it-hero-amv-area" d="${amvArea}" fill="url(#it-hero-amv-grad)"/>`
+    : '';
   const rankTop = (ts) => (ts === '880008.SH' ? 2 : (ts === AMV_ALL_CODE ? 1 : 0));
   const pathLens = [], ordered = active.slice().sort((a, b) => rankTop(a.ts) - rankTop(b.ts));
   const lines = ordered.map((c) => {
@@ -78,12 +84,12 @@ function renderLeftChart(st) {
     const sw = c.ts === '880008.SH' ? '2.1' : (c.ts === AMV_ALL_CODE ? '1.9' : '1.6');
     return `<path class="it-hero-line"${c.virtual ? ' data-virtual="1"' : ' ' + ctxAttrs(c.ts, c.name)} d="${d}" stroke="${c.tone}" stroke-width="${sw}"${dash}/>`;
   }).join('');
-  const sig = [range.lo, range.hi, pathLens.join(','), vol.up.length, vol.down.length].join('|');
+  const sig = [range.lo, range.hi, pathLens.join(','), amvArea.length, vol.up.length, vol.down.length].join('|');
   if (sig === st.sigs.L) return;
   st.sigs.L = sig;
   const xLabels = [[0, 'start', '09:30'], [0.25, 'middle', '10:30'], [0.5, 'middle', '11:30·13:00'], [0.75, 'middle', '14:00'], [1, 'end', '15:00']]
     .map(([f, anchor, text]) => ({ x: HERO_ML + PLOT_W * f, anchor, text }));
-  st.dom.lSvg.innerHTML = gridSvg(range, LEFT_PRICE_H, xLabels) + `<path class="it-hero-vup" d="${vol.up}"/><path class="it-hero-vdown" d="${vol.down}"/>${lines}${crossSvg(HERO_H - HERO_MB)}`;
+  st.dom.lSvg.innerHTML = gridSvg(range, LEFT_PRICE_H, xLabels) + amvFill + `<path class="it-hero-vup" d="${vol.up}"/><path class="it-hero-vdown" d="${vol.down}"/>${lines}${crossSvg(HERO_H - HERO_MB)}`;
   if (st.dom.lFoot) {
     const txt = (st.aDate ? `数据日 ${st.aDate}` : '分时待就绪') + (vol.ratio != null ? ` · 较昨同刻量比 ×${vol.ratio.toFixed(2)}` : '');
     st.dom.lFoot.innerHTML = `<span>${esc(txt)}</span><span>底部柱：全A分钟成交额</span>`;
@@ -208,13 +214,8 @@ export function bind(st) {
   st.host.addEventListener('click', (ev) => {
     const t = ev.target;
     if (!t?.closest) return;
-    const ab = t.closest('[data-hero-a]'), mb = t.closest('[data-hero-mode]'), sb = t.closest('[data-hero-series]');
-    if (ab) {
-      const code = ab.getAttribute('data-hero-a');
-      const spec = HERO_ASHARE_SPECS.find((x) => x.ts === code);
-      st.selected[code] = !st.selected[code]; st.sigs.L = ''; paint(st);
-      if (st.selected[code] && !spec?.virtual && !st.aSeries[code]) loadOneAShare(st, code);
-    } else if (mb) {
+    const mb = t.closest('[data-hero-mode]'), sb = t.closest('[data-hero-series]');
+    if (mb) {
       const m = mb.getAttribute('data-hero-mode') === 'us' ? 'us' : 'intraday';
       if (m !== st.mode) { st.mode = m; writeMode(m); st.sigs.R = ''; st.sync = null; applySyncCrosshair(st); paint(st); }
     } else if (sb) {
@@ -244,15 +245,6 @@ function applyAShare(st, ts, raw) {
   const s = raw ? buildSeries(raw) : null;
   if (!s?.ok) return false;
   st.aSeries[ts] = s; if (s.date) st.aDate = s.date; return true;
-}
-
-async function loadOneAShare(st, tsCode) {
-  if (!st?.alive || !st.api) return;
-  const seq = st.loadSeq;
-  try {
-    const raw = await st.api.get('/api/p/kline/intraday/' + encodeURIComponent(tsCode));
-    if (st.alive && seq === st.loadSeq && applyAShare(st, tsCode, raw)) { st.sigs.L = ''; paint(st); }
-  } catch (e) {}
 }
 
 async function loadBaseVol(st, seq) {

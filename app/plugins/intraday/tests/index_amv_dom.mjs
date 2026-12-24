@@ -13,6 +13,8 @@ const jsdomMod = await import(new URL('file:///' + JSDOM_API.replace(/\\/g, '/')
 const JSDOM = jsdomMod.JSDOM || (jsdomMod.default && jsdomMod.default.JSDOM);
 const indexgrid = await import(new URL('../frontend/indexgrid.js', import.meta.url).href);
 const evo = await import(new URL('../frontend/evo.js', import.meta.url).href);
+const amvCalc = await import(new URL('../frontend/index_amv_calc.js', import.meta.url).href);
+const igCalc = await import(new URL('../frontend/indexgrid_calc.js', import.meta.url).href);
 
 const CODES = ['ALL', '000001.SH', '399001.SZ', '399006.SZ', '000688.SH', '000016.SH',
   '000300.SH', '000905.SH', '000852.SH', '399303.SZ', '000510.CSI', '880823.SH'];
@@ -100,6 +102,37 @@ export async function run() {
   const regimeText = toolHost.querySelector('.ig-amv-regime').textContent;
   const rowsCount = host.querySelectorAll('.iamv-row').length;
   const hasDetailChart = !!host.querySelector('.iamv-svg');
+  const hasRibbon = !!host.querySelector('.iamv-band-up, .iamv-band-dn');
+  const hasClosePanel = !!host.querySelector('.iamv-ln-close');
+  const hasNoisyBars = !!host.querySelector('.iamv-bar-up, .iamv-bar-dn');
+  const sparkSolidColored = host.querySelectorAll('.iamv-sp-a.is-bull, .iamv-sp-a.is-bear').length === 12;
+  const igAmvPathOk = igCalc.amvOverlayPath([0.1, null, 0.3, 0.5], 1.0, 112).startsWith('M');
+  const igAmvDotOk = !!igCalc.amvDotPoint(120, 0.4, 1.0, 112);
+
+  // applyLiveOverlay: live mode overrides weight/dw/amv_pct/real_pct/diverge; post-close freezes to DB
+  const rrMock = {
+    dates: ['2026-12-22', '2026-12-23'],
+    codes: ['ALL', '000300.SH'],
+    names: ['沪深全A', '沪深300'],
+    total: [1e12, 1.1e12],
+    weight: [[1000000, 300000], [1000000, 310000]],
+  };
+  const baseRows = amvCalc.buildIndexRows({ index: [{ code: 'ALL', name: '沪深全A' }, { code: '000300.SH', name: '沪深300' }] }, rrMock, { amv_pct: { ALL: 1.0, '000300.SH': 2.0 }, real_pct: { ALL: 0.5, '000300.SH': 1.0 }, diverge: { ALL: 0.5, '000300.SH': 1.0 } }, 1);
+  const liveOv = amvCalc.applyLiveOverlay(baseRows, rrMock, {}, 1, {
+    trade_date: '2026-12-24', asof: '2026-12-24 14:30:00',
+    all: { amv: 1.2e12, amv_pct: 3.0 },
+    indices: [{ code: '000300.SH', amv: 4.2e11, amv_pct: 4.5 }],
+  }, [{ code: '880008.SH', change_pct: 1.2 }, { code: '000300.SH', change_pct: 2.0 }], null);
+  const frozenOv = amvCalc.applyLiveOverlay(baseRows, rrMock, {}, 1, {
+    trade_date: '2026-12-23', asof: '2026-12-23 15:00:00',
+    all: { amv: 1.2e12, amv_pct: 9.9 },
+    indices: [{ code: '000300.SH', amv: 4.2e11, amv_pct: 9.9 }],
+  }, [{ code: '000300.SH', change_pct: 9.9 }], null);
+  const hsLive = liveOv.rows.find((r) => r.code === '000300.SH');
+  const hsFrozen = frozenOv.rows.find((r) => r.code === '000300.SH');
+  const liveOverlayOk = liveOv.liveMode === true && Math.abs(hsLive.weightPct - 35) < 0.01 && Math.abs(hsLive.dwPp - 4) < 0.01 && hsLive.amvPct === 4.5 && hsLive.realPct === 2.0 && hsLive.diverge === 2.5;
+  const frozenOverlayOk = frozenOv.liveMode === false && hsFrozen.amvPct === 2.0 && hsFrozen.realPct === 1.0 && hsFrozen.diverge === 1.0;
+
   const hasContribBars = host.querySelectorAll('.iamv-ctb-row').length >= 5;
   const hasTopStock = !!host.querySelector('.iamv-top-nm[data-open-kline="600519.SH"]');
 
@@ -231,6 +264,14 @@ export async function run() {
     forceRefetched,
     noteHiddenAfterForce,
     hasDetailChart,
+    hasRibbon,
+    hasClosePanel,
+    hasNoisyBars,
+    sparkSolidColored,
+    igAmvPathOk,
+    igAmvDotOk,
+    liveOverlayOk,
+    frozenOverlayOk,
     hasContribBars,
     hasTopStock,
     win10Fetched,

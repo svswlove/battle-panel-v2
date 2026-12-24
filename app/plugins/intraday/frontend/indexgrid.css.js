@@ -52,6 +52,9 @@ const CSS = `
 .it-card .ig-line-up, .it-card .ig-vup, .it-card .ig-kw-up { stroke:var(--up); }
 .it-card .ig-line-down, .it-card .ig-vdown, .it-card .ig-kw-dn { stroke:var(--down); }
 .it-card .ig-avg { stroke:var(--warn); stroke-width:1.25; opacity:0.95; }
+.it-card .ig-amv-line { fill:none; stroke:var(--mf-yellow,var(--warn)); stroke-width:1.25; stroke-dasharray:3 2; stroke-linejoin:round; stroke-linecap:round; vector-effect:non-scaling-stroke; }
+.it-card .ig-amv-dot { fill:var(--mf-yellow,var(--warn)); stroke:var(--card); stroke-width:1; }
+.it-card .ig-amv-tag { font-size:0.64rem; color:var(--dim); font-variant-numeric:tabular-nums; }
 .it-card .ig-vup, .it-card .ig-vdown { stroke-width:2.2; opacity:0.78; }
 .it-card .ig-cur { position:absolute; top:0; bottom:0; left:0; width:1px; background:var(--accent); opacity:0.72; pointer-events:none; display:none; }
 .it-card .ig-cell.ig-on .ig-cur { display:block; }

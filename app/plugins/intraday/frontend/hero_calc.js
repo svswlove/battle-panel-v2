@@ -8,10 +8,8 @@ export const ASIAN_START_MIN = 480, ASIAN_END_MIN = 900, ASIAN_SPAN_MIN = 420, A
 
 export const AMV_ALL_CODE = 'AMV_ALL';
 export const HERO_ASHARE_SPECS = [
-  ['880008.SH', '全A', 'var(--accent)', true], ['AMV_ALL', '全A活跃', 'var(--mf-yellow)', true],
-  ['000016.SH', '上证50', 'var(--mf-orange)', false], ['000300.SH', '沪深300', 'var(--cyan-300)', true],
-  ['000905.SH', '中证500', 'var(--purple-300)', false], ['399006.SZ', '创业板', 'var(--up)', false],
-  ['000688.SH', '科创板', 'var(--warn)', false],
+  ['880008.SH', '全A', 'var(--accent)', true],
+  ['AMV_ALL', '全A活跃', 'var(--mf-yellow)', true],
 ].map(([ts, name, tone, defaultOn]) => ({ ts, name, tone, defaultOn, virtual: ts === AMV_ALL_CODE }));
 export const ASIAN_SPECS = [['^N225', '日本', 'var(--up)'], ['^KS11', '韩国', 'var(--cyan-300)'], ['NQ=F', '纳指期货', 'var(--mf-orange)']].map(([code, name, tone]) => ({ code, name, tone }));
 export const US_SPECS = [['^IXIC', '纳斯达克', 'var(--accent)'], ['^GSPC', '标普500', 'var(--cyan-300)'], ['^DJI', '道琼斯', 'var(--purple-300)']].map(([code, name, tone]) => ({ code, name, tone }));
@@ -75,6 +73,21 @@ export function slotLinePath(vals, range, plotL, plotW, plotT, plotH) {
     d += `${pen ? 'L' : 'M'}${slotX(i, n, plotL, plotW).toFixed(1)} ${yAtRange(v, range, plotT, plotH).toFixed(1)} `; pen = true;
   }
   return d.trim();
+}
+
+export function slotAreaPath(vals, range, plotL, plotW, plotT, plotH, baseY) {
+  const arr = vals || [], n = arr.length;
+  if (n < 2) return '';
+  const floorY = baseY != null ? baseY : plotT + plotH;
+  const segs = [];
+  let run = [];
+  for (let i = 0; i < n; i += 1) {
+    const v = finite(arr[i]);
+    if (v == null) { if (run.length >= 2) segs.push(run); run = []; continue; }
+    run.push([slotX(i, n, plotL, plotW), yAtRange(v, range, plotT, plotH)]);
+  }
+  if (run.length >= 2) segs.push(run);
+  return segs.map((pts) => `M${pts.map(([x, y]) => `${x.toFixed(1)} ${y.toFixed(1)}`).join('L')}L${pts[pts.length - 1][0].toFixed(1)} ${floorY.toFixed(1)}L${pts[0][0].toFixed(1)} ${floorY.toFixed(1)}Z`).join(' ');
 }
 
 export function asianPointsPath(points, range, plotL, plotW, plotT, plotH) {

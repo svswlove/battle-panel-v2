@@ -14,6 +14,8 @@ export const HERO_CSS = `
 .it-card .it-hero-pill:hover { border-color:color-mix(in srgb,var(--pill-tone) 65%,var(--line)); }
 .it-card .it-hero-pill[aria-pressed="true"] { background:color-mix(in srgb,var(--pill-tone) 15%,var(--card2)); border-color:color-mix(in srgb,var(--pill-tone) 55%,var(--line)); }
 .it-card .it-hero-pill[aria-pressed="false"] { opacity:0.55; }
+.it-card .it-hero-pill.is-static { cursor:default; background:color-mix(in srgb,var(--pill-tone) 12%,var(--card2)); border-color:color-mix(in srgb,var(--pill-tone) 42%,var(--line)); }
+.it-card .it-hero-amv-area { pointer-events:none; }
 .it-card .it-hero-pill .it-dot, .it-card .it-hero-tip-k i { width:7px; height:7px; border-radius:50%; background:var(--pill-tone); flex:0 0 auto; display:inline-block; }
 .it-card .it-hero-pill .it-tag-stale, .it-card .it-hero-pill .it-tag-err { font-size:0.64rem; padding:0 5px; border-radius:var(--radius-pill); }
 .it-card .it-hero-pill .it-tag-stale { background:var(--warn-bg); color:var(--warn-ink,var(--warn)); }

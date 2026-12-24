@@ -40,7 +40,7 @@ def test_index_amv_dom_interactions_and_replay_reset() -> None:
     out = _run_node(TESTS / "index_amv_dom.mjs")
     assert out["colsHiddenInAmv"] is True
     assert out["amvBarShownInAmv"] is True
-    assert out["regimeText"] == "大盘多头 · 仓位上限 80%"
+    assert out["regimeText"].startswith("大盘多头 · 仓位上限 80%")
     assert out["rowsCount"] == 12
     assert out["firstRowDefault"] == "ALL"
     assert out["secondRowCode"] and out["secondRowCode"] != "ALL"
@@ -52,6 +52,14 @@ def test_index_amv_dom_interactions_and_replay_reset() -> None:
     assert out["forceRefetched"] is True
     assert out["noteHiddenAfterForce"] is True
     assert out["hasDetailChart"] is True
+    assert out["hasRibbon"] is True
+    assert out["hasClosePanel"] is True
+    assert out["hasNoisyBars"] is False
+    assert out["sparkSolidColored"] is True
+    assert out["igAmvPathOk"] is True
+    assert out["igAmvDotOk"] is True
+    assert out["liveOverlayOk"] is True
+    assert out["frozenOverlayOk"] is True
     assert out["hasContribBars"] is True
     assert out["hasTopStock"] is True
     assert out["win10Fetched"] is True

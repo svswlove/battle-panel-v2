@@ -4,7 +4,7 @@ import { esc, num, clsIt as cls, dShort } from './format.js';
 export const PANIC_CLS = { '极冰': 'ice', '冰点': 'cold', '正常': 'normal', '乐观': 'warm', '过热': 'hot' };
 const ICE_THRESHOLD = 10;
 const ICE_COLD_MAX = 25, PANIC_VIEW_KEY = 'it_panic_view', PANIC_DAYS = 60, GAP_MIN = 3;
-const W = 600, H = 150, T = 10, B = 20, IH = H - T - B;
+const W = 640, H = 186, T = 8, B = 18, IH = H - T - B, L_TREND = 30, R_TREND = 22;
 const VOL_MARK = { forecast: '预估', actual: '实际', up_day: '上涨日不计入', no_amount: '无数据', thin_sample: '样本不足' };
 const VOL_KIND = { forecast: '预估', actual: '实际' };
 
@@ -37,7 +37,7 @@ const gradLayer = (id, tone, ops, area, y0, L, R, zeroOp) =>
 function panicChart(p, allA) {
   const pts = trendPts(p);
   if (pts.length < 2) return '<p class="it-muted">趋势序列不足（需 ≥2 个交易日）</p>';
-  const L = 40, R = 26, iw = W - L - R, n = pts.length, last = pts[n - 1], X = (i) => L + iw * i / (n - 1);
+  const L = L_TREND, R = R_TREND, iw = W - L - R, n = pts.length, last = pts[n - 1], X = (i) => L + iw * i / (n - 1);
   const LDC = (x) => (x.q_limit_down_count == null ? null : 100 - x.q_limit_down_count);
   const line = (fn) => pts.map((pt, i) => `${i ? 'L' : 'M'}${X(i).toFixed(1)} ${yPct(fn(pt) ?? 0).toFixed(1)}`).join(' ');
   const amap = Object.create(null);
@@ -121,7 +121,7 @@ export function bindPanicCursor(host, p, allA, br) {
   const pts = trendPts(p);
   if (!svg || !tip || !g || svg.dataset.cur === '1' || pts.length < 2) return;
   svg.dataset.cur = '1';
-  const L = 40, R = 26, iw = W - L - R, n = pts.length, X = (i) => L + iw * i / (n - 1), amap = Object.create(null);
+  const L = L_TREND, R = R_TREND, iw = W - L - R, n = pts.length, X = (i) => L + iw * i / (n - 1), amap = Object.create(null);
   for (const row of (allA?.rows || [])) if (row?.date) amap[String(row.date)] = row;
   const pcts = pts.map((pt) => amap[String(pt.date)]?.pct).filter((v) => v != null).map(Number);
   const M = pcts.length >= 2 ? Math.max(2, Math.ceil(Math.max(...pcts.map(Math.abs)))) : null;
@@ -205,7 +205,7 @@ function panicBoxHtml(p, allA) {
   const allAPct = allARow?.pct != null ? Number(allARow.pct) : null;
   return `<div class="it-pchart-box" title="点击切换：当日的冰点情况"><div class="it-pchart-legend"><span class="it-lg"><i class="lg-panic"></i>恐慌广度</span><span class="it-lg"><i class="lg-ldc"></i>跌停家数分位（反向）</span>`
     + (allAPct == null ? '' : `<span class="it-lg"><i class="lg-alla" style="background:var(--${allAPct >= 0 ? 'up' : 'down'})"></i>全A 880008 <b style="color:var(--${allAPct >= 0 ? 'up' : 'down'})">${sgnPct(allAPct)}</b>（面积=累计）</span>`)
-    + `<span class="it-lg"><i class="lg-ice"></i>冰点（&lt;${ICE_THRESHOLD}）</span><span>两线同向：低值=恐慌</span><span>参考线 10 / 90</span><span>近 ${trendPts(p).length} 个交易日</span></div>${panicChart(p, allA)}</div>`;
+    + `<span class="it-lg"><i class="lg-ice"></i>冰点（&lt;${ICE_THRESHOLD}）</span><span>两线同向：低值=恐慌</span><span>参考线 10 / 90</span></div>${panicChart(p, allA)}</div>`;
 }
 
 export function panicHtml(p, allA) {

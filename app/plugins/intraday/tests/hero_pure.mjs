@@ -24,6 +24,7 @@ import {
   tightRange,
   yAtRange,
   slotLinePath,
+  slotAreaPath,
   asianPointsPath,
   lookupPointAtTime,
   heroVolBars,
@@ -107,6 +108,7 @@ out.amvAll = {
   len: amvSer?.pct?.length || 0,
   lastPct: amvSer?.lastPct ?? null,
   hasPath: !!amvSer && slotLinePath(amvSer.pct, { lo: -1, hi: 2 }, 0, 400, 0, 100).startsWith('M'),
+  hasArea: !!amvSer && slotAreaPath(amvSer.pct, { lo: -1, hi: 2 }, 0, 400, 0, 100, 100).endsWith('Z'),
   tailNull: amvSer?.pct?.[240] === null,
 };
 

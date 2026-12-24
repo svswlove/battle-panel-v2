@@ -21,8 +21,10 @@ export const INDEX_AMV_CSS = `
 .it-card .iamv-dk.bull { background:var(--up-bg); color:var(--up-ink,var(--up)); border:1px solid color-mix(in srgb,var(--up) 40%,transparent); }
 .it-card .iamv-dk.bear { background:var(--down-bg); color:var(--down-ink,var(--down)); border:1px solid color-mix(in srgb,var(--down) 40%,transparent); }
 .it-card .iamv-sp { display:block; width:74px; height:22px; margin-left:auto; }
-.it-card .iamv-sp-a { fill:none; stroke:var(--accent); stroke-width:1.4; stroke-linecap:round; stroke-linejoin:round; }
-.it-card .iamv-sp-m { fill:none; stroke:var(--dim); stroke-width:1; stroke-dasharray:2 2; }
+.it-card .iamv-sp-a { fill:none; stroke:var(--accent); stroke-width:1.65; stroke-linecap:round; stroke-linejoin:round; }
+.it-card .iamv-sp-a.is-bull { stroke:var(--up); }
+.it-card .iamv-sp-a.is-bear { stroke:var(--down); }
+.it-card .iamv-sp-m { fill:none; stroke:var(--dim); stroke-opacity:0.32; stroke-width:0.9; }
 .it-card .iamv-up { color:var(--up); }
 .it-card .iamv-dn { color:var(--down); }
 .it-card .iamv-hd { display:flex; align-items:center; justify-content:space-between; gap:8px; flex-wrap:wrap; margin-bottom:8px; }
@@ -39,18 +41,29 @@ export const INDEX_AMV_CSS = `
 .it-card .iamv-grid { stroke:var(--line-soft); stroke-width:1; vector-effect:non-scaling-stroke; }
 .it-card .iamv-ytx, .it-card .iamv-xtx { fill:var(--dim); font-size:9px; font-family:var(--font-mono); }
 .it-card .iamv-ytx-r { fill:var(--mf-yellow,var(--warn)); }
-.it-card .iamv-bar-up { fill:var(--up); fill-opacity:0.22; }
-.it-card .iamv-bar-dn { fill:var(--down); fill-opacity:0.22; }
+.it-card .iamv-panel-lbl { fill:var(--dim); font-size:9px; font-weight:600; }
+.it-card .iamv-bias-up { fill:var(--up); }
+.it-card .iamv-bias-dn { fill:var(--down); }
+.it-card .iamv-div-line { stroke:var(--line-soft); stroke-width:1; vector-effect:non-scaling-stroke; }
+.it-card .iamv-band-up { fill:var(--up); fill-opacity:0.16; }
+.it-card .iamv-band-dn { fill:var(--down); fill-opacity:0.16; }
 .it-card .iamv-ln-amv { fill:none; stroke:var(--accent); stroke-width:1.65; vector-effect:non-scaling-stroke; stroke-linejoin:round; stroke-linecap:round; }
-.it-card .iamv-ln-ma { fill:none; stroke:var(--dim); stroke-width:1.1; stroke-dasharray:3 2; vector-effect:non-scaling-stroke; }
-.it-card .iamv-ln-close { fill:none; stroke:var(--mf-yellow,var(--warn)); stroke-width:1.35; vector-effect:non-scaling-stroke; stroke-linejoin:round; stroke-linecap:round; }
+.it-card .iamv-ln-amv.is-bull { stroke:var(--up); }
+.it-card .iamv-ln-amv.is-bear { stroke:var(--down); }
+.it-card .iamv-end-dot.is-bull { fill:var(--up); }
+.it-card .iamv-end-dot.is-bear { fill:var(--down); }
+.it-card .iamv-ln-ma { fill:none; stroke:var(--dim); stroke-width:1.05; stroke-dasharray:3 2; stroke-opacity:0.75; vector-effect:non-scaling-stroke; }
+.it-card .iamv-cl-area { pointer-events:none; }
+.it-card .iamv-ln-close { fill:none; stroke:var(--accent); stroke-width:1.45; vector-effect:non-scaling-stroke; stroke-linejoin:round; stroke-linecap:round; }
 .it-card .iamv-cross-v { stroke:var(--fg); stroke-opacity:0.55; stroke-width:1; stroke-dasharray:3 3; vector-effect:non-scaling-stroke; }
 .it-card .iamv-tip { position:absolute; top:8px; left:52px; z-index:8; pointer-events:none; padding:5px 8px; border-radius:var(--radius-sm); border:1px solid var(--line); background:color-mix(in srgb,var(--card) 94%,transparent); box-shadow:var(--shadow-pop); font-size:0.68rem; line-height:1.45; color:var(--fg); font-variant-numeric:tabular-nums; white-space:nowrap; }
 .it-card .iamv-tip[hidden] { display:none; }
 .it-card .iamv-leg { display:flex; align-items:center; gap:10px; flex-wrap:wrap; font-size:0.66rem; color:var(--dim); padding:2px 4px 0; }
 .it-card .iamv-leg i { display:inline-block; width:10px; height:2px; vertical-align:middle; margin-right:3px; background:var(--accent); }
-.it-card .iamv-leg i.ma { background:var(--dim); }
-.it-card .iamv-leg i.cl { background:var(--mf-yellow,var(--warn)); }
+.it-card .iamv-leg i.up { background:var(--up); }
+.it-card .iamv-leg i.dn { background:var(--down); }
+.it-card .iamv-leg i.ma { background:var(--dim); opacity:0.65; }
+.it-card .iamv-leg i.cl { background:var(--accent); }
 .it-card .iamv-ctb { display:flex; flex-direction:column; gap:4px; margin-bottom:8px; }
 .it-card .iamv-ctb-row { display:grid; grid-template-columns:68px minmax(0,1fr) 58px; align-items:center; gap:8px; font-size:0.71rem; }
 .it-card .iamv-ctb-k { color:var(--dim); white-space:nowrap; }
