@@ -288,7 +288,9 @@ def test_preopen_0905_does_not_disguise_yesterday_as_fresh_close_and_checks_epoc
     now_pre = datetime(2026, 12, 23, 9, 5, 0, tzinfo=TZ_SH)
     ov = build_market_overview(pc, compact=True, now_dt=now_pre, normalize_series_fn=normalize_time_series)
     lt = ov["latest"]
-    assert lt["phase"] == "AFTERNOON"
+    assert lt["phase"] == "CLOSE"
+    assert lt["asof"] == "2026-12-22 15:00:00"
+    assert lt["amv_pct"] == -1.92
     assert lt["amv_stale"] is True
     assert "amv_prev_trading_day" in lt["freshness_reason"]
 

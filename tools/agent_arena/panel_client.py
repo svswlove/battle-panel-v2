@@ -9,7 +9,7 @@ from urllib.parse import urlencode, urlsplit
 
 import httpx
 
-from tools.agent_arena import market_overview_ops as _mkt_ops
+from tools.agent_arena import auction_ops as _auc_ops, market_overview_ops as _mkt_ops
 from tools.agent_arena.auth import ArenaError, ArenaValidationError
 from tools.agent_arena.wake_context_pack import format_daily_bars_compact
 from tools.agent_arena.style_profiles import (
@@ -364,22 +364,30 @@ class PanelClient:
             if cur_sh.weekday() >= 5 or not ((555 <= _hm <= 695) or (775 <= _hm <= 905)): fresh, fresh_reason = False, "off_hours_cached_quote"
         qt_match = re.search(r"(\d{2}:\d{2})", str(q5_doc.get("quote_time") or "")) if isinstance(q5_doc, dict) else None
         qt_hm = qt_match.group(1) if qt_match else (cur_hm if (sim_session is None and cur_sh.weekday() < 5) else "")
-        is_auction_breadth = bool(sim_session is None and do_q5 and ts in ("880005.SH", "880006.SH") and ("09:15" <= qt_hm < "09:30"))
+        is_breadth_idx = ts in _auc_ops.BREADTH_INDEX_CODES
+        is_auction_breadth = bool(sim_session is None and do_q5 and is_breadth_idx and ("09:15" <= qt_hm < "09:30"))
         if is_auction_breadth:
             fresh, fresh_reason = False, "auction_breadth_unsettled"
-        quote_view = {
-            "ts_code": ts, "last": None if is_auction_breadth else q5_doc.get("last"), "pre_close": q5_doc.get("pre_close"),
-            "change_pct": None if is_auction_breadth else q5_doc.get("change_pct"),
-            "high": None if is_auction_breadth else q5_doc.get("high"),
-            "low": None if is_auction_breadth else q5_doc.get("low"),
-            "limit_up": q5_doc.get("limit_up"), "limit_down": q5_doc.get("limit_down"),
-            "quote_time": q5_doc.get("quote_time"), "asof": q5_doc.get("asof"),
-            "asks": (q5_doc.get("asks") or [])[: (3 if compact else 5)],
-            "bids": (q5_doc.get("bids") or [])[: (3 if compact else 5)],
-            "stats": q5_doc.get("stats") or {},
-            "ticks": [] if compact else (q5_doc.get("ticks") or [])[:MAX_TICKS_LIMIT],
-            "fresh": fresh, "freshness_reason": fresh_reason,
-        }
+        if is_breadth_idx and do_q5:
+            quote_view = _auc_ops.format_breadth_index_quote(
+                ts, q5_doc if isinstance(q5_doc, dict) else {}, bars_series,
+                is_auction_breadth=is_auction_breadth, fresh=fresh, fresh_reason=fresh_reason,
+                cur_sh=cur_sh, sim_date=sim_date,
+            )
+        else:
+            quote_view = {
+                "ts_code": ts, "last": None if is_auction_breadth else q5_doc.get("last"), "pre_close": q5_doc.get("pre_close"),
+                "change_pct": None if is_auction_breadth else q5_doc.get("change_pct"),
+                "high": None if is_auction_breadth else q5_doc.get("high"),
+                "low": None if is_auction_breadth else q5_doc.get("low"),
+                "limit_up": q5_doc.get("limit_up"), "limit_down": q5_doc.get("limit_down"),
+                "quote_time": q5_doc.get("quote_time"), "asof": q5_doc.get("asof"),
+                "asks": (q5_doc.get("asks") or [])[: (3 if compact else 5)],
+                "bids": (q5_doc.get("bids") or [])[: (3 if compact else 5)],
+                "stats": q5_doc.get("stats") or {},
+                "ticks": [] if compact else (q5_doc.get("ticks") or [])[:MAX_TICKS_LIMIT],
+                "fresh": fresh, "freshness_reason": fresh_reason,
+            }
         sections_viewed = [s for s, flag in (("bars", do_bars), ("quote5", do_q5)) if flag]
         if do_f10 and not f10_doc.get("_error"):
             sections_viewed.append("f10")
@@ -400,12 +408,21 @@ class PanelClient:
         }
         if compact:
             out["compact"] = True
+        if is_breadth_idx:
+            out["quote_kind"] = "breadth_index"
+            if do_q5 and quote_view.get("breadth"):
+                out["breadth"] = quote_view["breadth"]
         if lim != req_dl:
             out["daily_limit_requested"], out["daily_limit_effective"], out["daily_limit_clamped"] = req_dl, lim, True
+            if do_bars and lim < req_dl:
+                out["bars_truncated"] = True
         if do_q5:
             out["quote"] = quote_view
         if do_bars:
+            out["bars_vol_unit"] = str(bars_doc.get("vol_unit") or "shares")
             out["daily_bars"] = format_daily_bars_compact(bars_series) if compact else bars_series
+            if out.get("bars_truncated") and isinstance(out["daily_bars"], dict):
+                out["daily_bars"]["bars_truncated"] = True
         if do_f10:
             out["f10"] = f10_out
         if do_chips:
@@ -413,6 +430,15 @@ class PanelClient:
         if do_news:
             out["news"] = news_series
         return out
+
+    def get_auction_snapshot(
+        self, ts_codes: list[str], *, date: str = "", sim_session: str | None = None,
+        sim_date: str = "", sim_time: str = "", now_dt: datetime | None = None,
+    ) -> dict[str, Any]:
+        return _auc_ops.build_auction_snapshot(
+            self, ts_codes, normalize_code_fn=normalize_ts_code, date=date,
+            sim_session=sim_session, sim_date=sim_date, sim_time=sim_time, now_dt=now_dt,
+        )
 
     def get_news_brief(
         self,

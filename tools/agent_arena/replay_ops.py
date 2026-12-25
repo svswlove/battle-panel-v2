@@ -227,7 +227,7 @@ def _paused_response(
     storage: ArenaStorage, seat: dict[str, Any], uid: str, camp: dict[str, Any],
 ) -> dict[str, Any]:
     out: dict[str, Any] = {
-        "ok": True, "paused_by_viewer": True, "replay_uid": uid,
+        "ok": True, "advanced": False, "retry_after_sec": 3, "paused_by_viewer": True, "replay_uid": uid,
         "blind_mode": bool(camp.get("blind_mode")),
         "notice": "⏸ 主人当前已暂停观战正在查看盘面/K线，时钟暂未推进；请稍候几秒再继续步进。",
         "session": {k: camp.get(k) for k in ("name", "trade_date", "sim_time", "day_index", "campaign_days", "phase", "phase_label", "equity", "cash", "return_pct")},
@@ -356,7 +356,7 @@ def replay_step(
             _log_ev(storage, seat["agent_id"], uid, epoch, camp, "COND_TRIGGER", {"replay_uid": uid, **ev})
 
     out: dict[str, Any] = {
-        "ok": True, "replay_uid": uid, "blind_mode": bool(camp.get("blind_mode")),
+        "ok": True, "advanced": True, "replay_uid": uid, "blind_mode": bool(camp.get("blind_mode")),
         "breakpoint_hit": bool(res.get("breakpoint_hit", False)), "breakpoint_msg": res.get("breakpoint_msg") or "",
         "news_auto_paused": bool(res.get("news_auto_paused", False)),
         "notice": res.get("notice") or "", "events": events,
@@ -416,7 +416,7 @@ def replay_jump_anomaly(
         "thought": _pacing.clean_thought(thought),
     })
     out = {
-        "ok": True, "replay_uid": uid, "blind_mode": bool(camp.get("blind_mode")),
+        "ok": True, "advanced": bool(res.get("found", False)), "replay_uid": uid, "blind_mode": bool(camp.get("blind_mode")),
         "found": bool(res.get("found", False)), "anomaly": anomaly, "notice": res.get("notice") or "",
         "events": res.get("events") or [], "triggered_news": trig_news, "triggered_alerts": trig_alerts, "session": session,
     }
@@ -464,7 +464,7 @@ def replay_reveal(
     is_blind = bool(camp.get("blind_mode") and isinstance(camp.get("blind_spec"), dict))
     can_next = bool((session or {}).get("can_next_day", False))
     out: dict[str, Any] = {
-        "ok": True, "replay_uid": uid, "blind_mode": is_blind,
+        "ok": True, "advanced": True, "replay_uid": uid, "blind_mode": is_blind,
         "notice": res.get("notice") or "", "reveal": reveal, "session": session,
         "day_reports": copy.deepcopy(camp.get("day_reports") or []),
     }
@@ -522,7 +522,7 @@ def replay_next_day(
         "trade_date": camp.get("trade_date"), "notice": str(res.get("notice") or ""),
         "thought": _pacing.clean_thought(thought),
     }, sim_time="08:30:00")
-    out = {"ok": True, "replay_uid": uid, "blind_mode": bool(camp.get("blind_mode")), "roll_result": res.get("roll_result"), "notice": res.get("notice") or "", "session": session}
+    out = {"ok": True, "advanced": True, "replay_uid": uid, "blind_mode": bool(camp.get("blind_mode")), "roll_result": res.get("roll_result"), "notice": res.get("notice") or "", "session": session}
     return _maybe_mask_and_save(storage, seat["agent_id"], camp, out)
 
 

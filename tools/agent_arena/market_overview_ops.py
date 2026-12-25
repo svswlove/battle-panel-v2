@@ -78,12 +78,13 @@ def _maybe_refresh_live_amv(client: Any, amv: dict[str, Any], emo: dict[str, Any
     asof_dt = _parse_sh_dt(amv.get("asof"))
     asof_hms = asof_dt.strftime("%H:%M:%S") if asof_dt else ""
     in_win = now_dt.weekday() < 5 and "09:25" <= hm <= "15:15"
-    need_clock = in_win and (
+    post_close_catchup = now_dt.weekday() < 5 and hm > "15:15" and (reg_d8 != today_d8 and (amv_d8 != today_d8 or asof_hms < "15:00:00"))
+    need_clock = (in_win and (
         amv_d8 != today_d8
         or asof_dt is None
         or (now_dt - asof_dt).total_seconds() > AMV_LIVE_MAX_AGE_S
         or (hm >= "15:00" and asof_hms < "15:00:00")
-    )
+    )) or post_close_catchup
     need_emo = bool(emo_d8 == today_d8 and (not amv_d8 or amv_d8 < emo_d8) and (not reg_d8 or reg_d8 < today_d8))
     if not (need_clock or need_emo):
         return amv, False
@@ -146,6 +147,7 @@ def build_market_overview(
         if isinstance(retry_amv, dict) and not retry_amv.get("_error"):
             amv = retry_amv
     emo = client._get_optional("/api/p/emotion/meta", use_cache=True, sim_session=sim_session, **day_kw) if need_emo else {}
+    emo_pay = client._get_optional("/api/p/emotion/payload", params={"history_days": 3}, use_cache=True, sim_session=sim_session, **day_kw) if need_emo else {}
     panic = client._get_optional("/api/panic", use_cache=True, sim_session=sim_session, **day_kw) if need_panic else {}
 
     cur_now = now_dt or datetime.now(TZ_SH)
@@ -173,11 +175,14 @@ def build_market_overview(
     reg_gen_dt = _parse_sh_dt(reg_obj.get("generated_at"))
     reg_eod_confirmed = bool(cap_d8 == reg_d8 or (reg_gen_dt and reg_gen_dt.strftime("%H:%M:%S") >= "15:00:00") or (reg_obj.get("pct") is not None and reg_d8 == today_d8 and hm >= "15:05"))
     has_eod_metrics = bool(reg_d8 and reg_eod_confirmed)
-    # 仅在「当日 15:05 后 EOD 已落盘（reg_d8==today_d8）」或「周末休市且最近交易日 EOD 已确权落盘」时合成 CLOSE；
-    # 工作日 00:00–15:05 新交易日尚未收盘时绝不把前日残影或未收盘快照包装成 CLOSE！
+    # 当日 15:05 后 EOD 已落盘、周末休市、或新交易日盘前（上游尚未写入今日新快照且前一日 EOD 已确权）均合成正式 CLOSE 基线
     allow_eod_close = bool(
-        sim_session is None and need_amv and has_eod_metrics
-        and ((reg_d8 == today_d8 and hm >= "15:05") or ((not is_weekday) and (not amv_d8 or reg_d8 >= amv_d8)))
+        sim_session is None and need_amv and has_eod_metrics and amv_probe_asof is None
+        and (
+            (reg_d8 == today_d8 and hm >= "15:05")
+            or ((not is_weekday) and (not amv_d8 or reg_d8 >= amv_d8))
+            or (is_weekday and reg_d8 < today_d8 and (not amv_d8 or reg_d8 >= amv_d8))
+        )
         and (not amv_d8 or reg_d8 > amv_d8 or (str(eff_phase or "").upper() not in ("CLOSE", "POST_CLOSE") and (not asof_hms or asof_hms < "15:00:00")))
     )
     breadth_lag_on_close = False
@@ -235,6 +240,8 @@ def build_market_overview(
             reasons.append(str(amv["stale_reason"]))
         if amv_d8 and cap_d8 and cap_d8 != amv_d8:
             reasons.append(f"position_cap_eod_lag: 仓位上限沿用 {cap_obj.get('trade_date')} 盘后日结档位（盘中不重算）")
+        if sim_session and breadth.get("limit_down") is None and breadth.get("limit_down_note"):
+            reasons.append(f"replay_intraday_limit_down_unavailable: {breadth['limit_down_note']}")
         fresh_reason = "；".join(reasons) if reasons else "ok"
 
     mixed_asof = bool(breadth_lag_on_close or (amv_d8 and emo_d8 and amv_d8 != emo_d8) or (amv_d8 and cap_d8 and amv_d8 != cap_d8))
@@ -244,6 +251,31 @@ def build_market_overview(
     if "非盘中涨跌家数" not in cap_note:
         cap_note = (f"{cap_note}；" if cap_note else "") + neutral_tail
 
+    ref_today_d8 = _d8(sim_day) if sim_session else (today_d8 if is_weekday else amv_d8)
+    emo_is_prev = bool(emo_d8 and not emo.get("is_live") and ((ref_today_d8 and emo_d8 < ref_today_d8) or (amv_d8 and emo_d8 < amv_d8)))
+    zt_prev = zb_prev = max_lb_prev = promo_pct = None
+    if isinstance(emo_pay, dict) and not emo_pay.get("_error"):
+        hist_e = [r for r in (emo_pay.get("history") or []) if isinstance(r, dict)]
+        td_e = emo_pay.get("today") if isinstance(emo_pay.get("today"), dict) else None
+        all_e = hist_e + ([td_e] if td_e and (not hist_e or _d8(td_e.get("date")) != _d8(hist_e[-1].get("date"))) else [])
+        prev_cands = [r for r in all_e if ref_today_d8 and _d8(r.get("date")) and _d8(r.get("date")) < ref_today_d8]
+        prev_er = prev_cands[-1] if prev_cands else (hist_e[-1] if len(all_e) >= 2 and hist_e else None)
+        cur_er = next((r for r in reversed(all_e) if ref_today_d8 and _d8(r.get("date")) == ref_today_d8), None)
+        if isinstance(prev_er, dict):
+            if prev_er.get("zt_total") is not None: zt_prev = int(round(float(prev_er["zt_total"])))
+            if prev_er.get("height") is not None: max_lb_prev = int(round(float(prev_er["height"])))
+            zt_ev = float(prev_er.get("zt_ever") or 0.0)
+            if zt_ev > 0 and zt_prev is not None:
+                zb_prev = round(max(0.0, (zt_ev - zt_prev) / zt_ev * 100.0), 2)
+            elif prev_er.get("reseal_rate") is not None:
+                zb_prev = round(max(0.0, 100.0 - float(prev_er["reseal_rate"])), 2)
+        if isinstance(cur_er, dict) and cur_er.get("promotion_2b") is not None and (not sim_session or eff_phase not in ("pre_open", "open_auction")):
+            if sim_session or not is_weekday or hm >= "09:30" or cur_er.get("is_live") or str(cur_er.get("live_phase") or "").upper() == "CLOSE":
+                promo_pct = round(float(cur_er["promotion_2b"]) * 100.0, 2)
+
+    is_intraday_snap = str(eff_phase or "").upper() not in ("CLOSE", "POST_CLOSE", "")
+    eod_backfilled_on_intraday = bool(sim_session is None and is_intraday_snap and amv_d8 and cap_d8 == amv_d8)
+
     latest: dict[str, Any] = {
         "trade_date": eff_trade_date or emo.get("asof") or panic.get("trade_date"),
         "asof": eff_asof or panic.get("asof"),
@@ -251,13 +283,14 @@ def build_market_overview(
         "amv_regime": reg_obj.get("state"),
         "amv_pct": eff_amv_pct,
         "amv_asof": eff_asof,
-        "position_cap_pct": cap_pct,
-        "trend_baseline_ref_pct": cap_pct,
-        "position_cap_date": cap_obj.get("trade_date") or eff_trade_date,
+        "position_cap_pct": None if eod_backfilled_on_intraday else cap_pct,
+        "trend_baseline_ref_pct": None if eod_backfilled_on_intraday else cap_pct,
+        "position_cap_date": None if eod_backfilled_on_intraday else (cap_obj.get("trade_date") or eff_trade_date),
+        "position_cap_is_reference": True,
         "emotion_score": emo.get("score"),
         "emotion_stage": emo.get("stage") or emo.get("band"),
         "emotion_asof": emo.get("asof"),
-        "emotion_is_prev_close": bool(amv_d8 and emo_d8 and emo_d8 < amv_d8 and not emo.get("is_live")),
+        "emotion_is_prev_close": emo_is_prev,
         "amv_stale": amv_stale,
         "mixed_asof": mixed_asof,
         "freshness_reason": fresh_reason,
@@ -266,6 +299,19 @@ def build_market_overview(
         "panic_state": panic.get("state") or panic.get("stage"),
         "breadth": breadth,
     }
+    if has_eod_metrics:
+        latest["eod"] = {
+            "trade_date": cap_obj.get("trade_date") or _d8_to_iso(reg_d8),
+            "position_cap_date": cap_obj.get("trade_date") or _d8_to_iso(reg_d8),
+            "position_cap_pct": cap_pct,
+            "amv_regime": reg_obj.get("state"),
+            "amv_pct": reg_obj.get("pct"),
+        }
+    if zt_prev is not None or max_lb_prev is not None or promo_pct is not None:
+        latest["zt_count_prev_day"] = zt_prev
+        latest["zb_rate_prev_day"] = zb_prev
+        latest["max_lianban_prev_day"] = max_lb_prev
+        latest["lianban_promotion_pct"] = promo_pct
     if cap_note and not compact:
         latest["position_cap_note"] = cap_note
     if amv_refreshing:
@@ -321,16 +367,45 @@ def build_sector_leaders(
     raw_sectors = ml.get("sectors") if isinstance(ml.get("sectors"), list) else []
     lead_lim, mid_lim = (2, 1) if compact else (5, 3)
     mainline_top: list[dict[str, Any]] = []
-    for idx, s in enumerate(raw_sectors[:eff_top_n], 1):
+    rep_meta: list[tuple[str, set[str]]] = []
+    for s in raw_sectors:
         if not isinstance(s, dict):
             continue
-        mainline_top.append({
-            "rank": idx, "code": s.get("code"), "name": s.get("name"), "level": s.get("level"),
-            "grade": s.get("grade"), "state": s.get("state"), "lifecycle_cn": s.get("lifecycle_cn"),
-            "mainline_score": s.get("mainline_score"), "pct": s.get("pct"),
+        m_tid = str(s.get("macro_theme_id") or "").strip()
+        m_tnm = str(s.get("macro_theme_name") or "").strip()
+        s_lcodes = {str(x["code6"]).strip() for x in (s.get("leaders") or [])[:4] if isinstance(x, dict) and x.get("code6")}
+        matched_idx: int | None = None
+        for r_idx, (r_tid, r_codes) in enumerate(rep_meta):
+            same_chain = bool(m_tid and r_tid and m_tid == r_tid)
+            min_n = min(len(s_lcodes), len(r_codes))
+            high_overlap = bool(min_n >= 2 and (len(s_lcodes & r_codes) / float(min_n)) >= 0.5)
+            if same_chain or high_overlap:
+                matched_idx = r_idx
+                break
+        if matched_idx is not None:
+            mainline_top[matched_idx].setdefault("folded_siblings", []).append({
+                "code": s.get("code"), "name": s.get("name"), "grade": s.get("grade"), "pct": s.get("pct"),
+            })
+            rep_meta[matched_idx] = (rep_meta[matched_idx][0], rep_meta[matched_idx][1] | s_lcodes)
+            continue
+        if len(mainline_top) >= eff_top_n:
+            continue
+        s_pct = s.get("pct")
+        s_grade = s.get("grade")
+        is_div = bool(s_grade in ("S", "A") and isinstance(s_pct, (int, float)) and float(s_pct) <= -1.5)
+        item_ml: dict[str, Any] = {
+            "rank": len(mainline_top) + 1, "code": s.get("code"), "name": s.get("name"), "level": s.get("level"),
+            "grade": s_grade, "grade_basis": "multi_day_structure", "intraday_divergence": is_div,
+            "state": s.get("state"), "lifecycle_cn": s.get("lifecycle_cn"),
+            "mainline_score": s.get("mainline_score"), "pct": s_pct,
             "crowd_score": s.get("crowd_score"), "echelon_health": s.get("echelon_health"),
             "leaders": (s.get("leaders") or [])[:lead_lim], "core_mids": (s.get("core_mids") or [])[:mid_lim],
-        })
+        }
+        if m_tid or m_tnm:
+            item_ml["chain_id"] = m_tid or s.get("code")
+            item_ml["chain_name"] = m_tnm or s.get("name")
+        mainline_top.append(item_ml)
+        rep_meta.append((m_tid, s_lcodes))
     rank_rows = [r for r in (rank.get("rows") or []) if isinstance(r, dict)]
     rank_rows.sort(key=lambda r: int(r.get("rank") or 9999))
     intraday_pct_top = sorted(

@@ -14,6 +14,8 @@ from tools.agent_arena.storage import now_str
 VALID_WAKE_RULE_TYPES: tuple[str, ...] = (
     "price_above",
     "price_below",
+    "auction_price_above",
+    "auction_price_below",
     "pct_change",
     "volume_spike",
     "sector_move",
@@ -371,7 +373,7 @@ def validate_wake_rules(rules: list[dict[str, Any]]) -> list[dict[str, Any]]:
             raise ArenaValidationError(f"rules[{idx}] 非法 type={rtype!r}（允许 {VALID_WAKE_RULE_TYPES}）")
         rid = str(r.get("rule_id") or f"rule_{idx + 1}").strip()
         ts = normalize_ts_code(str(r.get("ts_code") or "")) if r.get("ts_code") else ""
-        if rtype in ("price_above", "price_below", "pct_change", "volume_spike") and not ts:
+        if rtype in ("price_above", "price_below", "auction_price_above", "auction_price_below", "pct_change", "volume_spike") and not ts:
             raise ArenaValidationError(f"rules[{idx}] ({rtype}) 必须指定合法 ts_code")
         if rtype == "schedule_time" and not str(r.get("at") or "").strip():
             raise ArenaValidationError(f"rules[{idx}] (schedule_time) 必须指定 at（如 '14:40'）")
@@ -424,5 +426,7 @@ def validate_wake_rules(rules: list[dict[str, Any]]) -> list[dict[str, Any]]:
                 row["attach_sections"] = norm_as
         if r.get("one_shot"):
             row["one_shot"] = True
+        if "adjust_for_corp_action" in r and r.get("adjust_for_corp_action") is not None:
+            row["adjust_for_corp_action"] = bool(r.get("adjust_for_corp_action"))
         cleaned.append(row)
     return cleaned

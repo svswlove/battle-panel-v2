@@ -16,6 +16,7 @@ from urllib.parse import urlparse
 
 import httpx
 
+from tools.agent_arena.auction_ops import evaluate_sector_move_rule, evaluate_stock_wake_rule
 from tools.agent_arena.auth import ArenaError, TokenRedactingFilter
 from tools.agent_arena.hana_wake import deliver_bound_session_wake
 from tools.agent_arena.nightly_review import is_evening_pulse_window, run_evening_reviews, update_wake_state_atomic
@@ -100,7 +101,7 @@ def _is_rule_cooled_down(rule: dict[str, Any], state: dict[str, Any], now_dt: _d
 
 def _is_sell_side_rule(rule: dict[str, Any]) -> bool:
     rtype = str(rule.get("type") or "").strip().lower()
-    if str(rule.get("side") or "").strip().upper() == "SELL" or rtype == "price_below":
+    if str(rule.get("side") or "").strip().upper() == "SELL" or rtype in ("price_below", "auction_price_below"):
         return True
     if rtype == "pct_change":
         try:
@@ -136,6 +137,7 @@ def _extract_vol_ratio(brief: dict[str, Any]) -> float | None:
 def evaluate_rule(
     rule: dict[str, Any], *, now_dt: _dt.datetime,
     stock_brief: dict[str, Any] | None = None, sector_doc: dict[str, Any] | None = None,
+    prev_raw_close: float | None = None,
 ) -> tuple[bool, str, dict[str, Any]]:
     if not rule.get("enabled", True):
         return False, "", {}
@@ -154,46 +156,15 @@ def evaluate_rule(
         return False, "", {}
 
     if rtype == "sector_move":
-        sec_key = str(rule.get("sector_code") or "").strip().lower()
-        rows = [r for b in ("mainline_top", "intraday_pct_top", "rank_top") for r in ((sector_doc or {}).get(b) or []) if isinstance(r, dict)]
-        for r in rows:
-            code_s = str(r.get("code") or r.get("sector_code") or "").strip().lower()
-            name_s = str(r.get("name") or r.get("sector_name") or "").strip().lower()
-            if sec_key and sec_key not in (code_s, name_s) and sec_key not in name_s:
-                continue
-            pct_v = r.get("pct") if r.get("pct") is not None else r.get("change_pct")
-            if pct_v not in (None, ""):
-                pct_f = float(pct_v)
-                if (thr >= 0 and pct_f >= thr) or (thr < 0 and pct_f <= thr):
-                    nm = r.get("name") or r.get("code") or sec_key
-                    return True, f"板块异动 {nm} 涨跌幅 {pct_f:+.2f}% 触发阈值 {thr:+.2f}%", {"sector_code": r.get("code") or sec_key, "sector_name": nm, "pct": pct_f, "grade": r.get("grade")}
-        return False, "", {}
+        return evaluate_sector_move_rule(rule, thr, sector_doc)
 
     ts = normalize_ts_code(str(rule.get("ts_code") or ""))
     if not ts or not isinstance(stock_brief, dict):
         return False, "", {}
-    quote = stock_brief.get("quote") if isinstance(stock_brief.get("quote"), dict) else {}
-    latest = stock_brief.get("latest") if isinstance(stock_brief.get("latest"), dict) else {}
-    last_px = quote.get("last") if quote.get("last") not in (None, "") else latest.get("last")
-    chg_pct = quote.get("change_pct") if quote.get("change_pct") not in (None, "") else latest.get("change_pct")
-    snap = {
-        "ts_code": ts, "last": last_px, "change_pct": chg_pct,
-        "fresh": bool(quote.get("fresh", latest.get("fresh", False))),
-        "quote_time": quote.get("quote_time") or latest.get("quote_time"),
-        "bid1": (quote.get("bids") or [None])[0], "ask1": (quote.get("asks") or [None])[0],
-    }
-    if rtype == "price_above" and last_px not in (None, "") and float(last_px) >= thr:
-        return True, f"{ts} 现价 {float(last_px):.2f} 突破上沿 {thr:.2f}", snap
-    if rtype == "price_below" and last_px not in (None, "") and float(last_px) <= thr:
-        return True, f"{ts} 现价 {float(last_px):.2f} 跌破下沿 {thr:.2f}", snap
-    if rtype == "pct_change" and chg_pct not in (None, ""):
-        cf = float(chg_pct)
-        if (thr >= 0 and cf >= thr) or (thr < 0 and cf <= thr):
-            return True, f"{ts} 涨跌幅 {cf:+.2f}% 触发阈值 {thr:+.2f}%", snap
-    if rtype == "volume_spike" and (vr := _extract_vol_ratio(stock_brief)) is not None and vr >= thr:
-        snap["vol_ratio"] = vr
-        return True, f"{ts} 放量倍数 {vr:.2f}x >= 阈值 {thr:.2f}x", snap
-    return False, "", {}
+    return evaluate_stock_wake_rule(
+        rule, ts=ts, rtype=rtype, thr=thr, now_dt=now_dt, stock_brief=stock_brief,
+        vol_ratio_fn=_extract_vol_ratio, prev_raw_close=prev_raw_close,
+    )
 
 
 def build_wake_packet(
@@ -355,7 +326,16 @@ def run_once(
     market_cache: dict[str, Any] | None = None
     sector_cache: dict[str, Any] | None = None
     stock_cache: dict[str, dict[str, Any]] = {}
+    prev_raw_cache: dict[str, float | None] = {}
     hits, t1_muted, ap_exhausted = [], [], []
+
+    def _get_prev_raw(ts: str) -> float | None:
+        if ts not in prev_raw_cache:
+            fn = getattr(panel, "_get_optional", None)
+            doc = fn(f"/api/p/kline/bars/{ts}", params={"limit": 3, "adjust": "raw"}, use_cache=True) if callable(fn) else {}
+            bars = [b for b in (doc.get("bars") or []) if isinstance(b, dict) and str(b.get("date") or b.get("trade_date") or "").replace("-", "")[:8] < trade_date]
+            prev_raw_cache[ts] = float(bars[-1]["close"]) if (bars and bars[-1].get("close") is not None) else None
+        return prev_raw_cache[ts]
 
     def _get_market() -> dict[str, Any]:
         nonlocal market_cache
@@ -424,9 +404,22 @@ def run_once(
             if ts_code and _is_sell_side_rule(rule) and _is_t1_locked(positions, ts_code):
                 t1_muted.append({"agent_id": aid, "rule_id": rid, "ts_code": ts_code})
                 continue
-            brief = _get_stock(ts_code) if ts_code and rtype in ("price_above", "price_below", "pct_change", "volume_spike") else None
-            matched, summary, snap = evaluate_rule(rule, now_dt=now_dt, stock_brief=brief, sector_doc=_get_sector() if rtype == "sector_move" else None)
+            brief = _get_stock(ts_code) if ts_code and rtype in ("price_above", "price_below", "auction_price_above", "auction_price_below", "pct_change", "volume_spike") else None
+            prc_v = None
+            if rtype == "price_below" and isinstance(brief, dict):
+                q_b = brief.get("quote") if isinstance(brief.get("quote"), dict) else {}
+                try:
+                    if q_b.get("pre_close") and float(rule.get("threshold")) > float(q_b["pre_close"]):
+                        prc_v = _get_prev_raw(ts_code)
+                except (TypeError, ValueError):
+                    prc_v = None
+            matched, summary, snap = evaluate_rule(rule, now_dt=now_dt, stock_brief=brief, sector_doc=_get_sector() if rtype == "sector_move" else None, prev_raw_close=prc_v)
             if matched:
+                if snap.get("corporate_action_suspected"):
+                    corp_key = f"corp_{rid}"
+                    if (wstate.get("fired") or {}).get(corp_key):
+                        continue
+                    costs_ap = False
                 matched_items.append((rule, summary, snap, brief, is_fixed_pulse, costs_ap))
 
         if not matched_items:
@@ -508,7 +501,12 @@ def run_once(
         if delivery.get("transport") != "inbox_only":
             rec = redact_tokens({"ts": now_dt.strftime("%Y-%m-%d %H:%M:%S"), "rule_id": m_rids[0], "transport": delivery.get("transport"), "delivered": bool(delivery.get("delivered")), "session_id": delivery.get("session_id") or "", "reason": delivery.get("reason") or ""})
             storage.mutate_seat(aid, lambda s, r=rec: s.__setitem__("last_wake_delivery", r))
-        fired_now = {rid_i: now_dt.isoformat() for rid_i in m_rids}
+        fired_now = {
+            (f"corp_{r.get('rule_id')}" if sn.get("corporate_action_suspected") else str(r.get("rule_id") or "")): now_dt.isoformat()
+            for r, _, sn, *_ in matched_items
+        }
+        if any(sn.get("corporate_action_suspected") for _, _, sn, *_ in matched_items):
+            packet["corporate_action_suspected"] = True
         in_push = dict(packet.get("inline_pushed") or {})
         ml_now = (mkt_ov or {}).get("latest") if isinstance(mkt_ov, dict) else {}
         mkt_snap = {"emotion_score": ml_now.get("emotion_score"), "breadth": ml_now.get("breadth") or {}}

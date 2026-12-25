@@ -202,21 +202,55 @@ def _extract_vr(brief: dict[str, Any]) -> float | None:
     return round(vols[-1] / avg, 2) if (len(vols) >= 2 and (avg := sum(vols[:-1]) / len(vols[:-1])) > 0) else None
 
 
-def _fmt_stock_line(ts: str, brief: dict[str, Any] | None, *, include_5d: bool = True, extra: dict[str, Any] | None = None) -> tuple[list[str], list[str]]:
+def _fmt_stock_line(
+    ts: str, brief: dict[str, Any] | None, *, include_5d: bool = True,
+    extra: dict[str, Any] | None = None, now_dt: _dt.datetime | None = None,
+) -> tuple[list[str], list[str]]:
     if not isinstance(brief, dict) or not brief: return [f"  - {ts}: 暂无实时快照"], ["quote"]
     q = brief.get("quote") if isinstance(brief.get("quote"), dict) else {}
     lt = brief.get("latest") if isinstance(brief.get("latest"), dict) else {}
-    last, pct = q.get("last", lt.get("last")), q.get("change_pct", lt.get("change_pct"))
+    if q.get("quote_kind") == "breadth_index" or brief.get("quote_kind") == "breadth_index" or ts in ("880005.SH", "880006.SH"):
+        br_i = q.get("breadth") or brief.get("breadth") or {}
+        if ts == "880005.SH":
+            b_txt = f"上涨={br_i.get('up')} 下跌={br_i.get('down')} 平盘={br_i.get('flat')} 总家数={br_i.get('total')}" if br_i.get("up") is not None else "竞价未定格/统计暂空"
+        else:
+            b_txt = f"涨停={br_i.get('limit_up')} 跌停={br_i.get('limit_down')}" if br_i.get("limit_up") is not None else "竞价未定格/统计暂空"
+        return [f"  - {ts}(宽度统计指数): {b_txt} 时点={br_i.get('asof') or q.get('asof') or '-'}"], ["quote"]
+    q_fresh = q.get("fresh")
+    last = q.get("last") if ("last" in q) else lt.get("last")
+    pct = q.get("change_pct") if ("change_pct" in q) else lt.get("change_pct")
     pct_s = f"{float(pct):+.2f}%" if isinstance(pct, (int, float)) else "-"
     sec = ((brief.get("f10") or {}).get("sector") if isinstance(brief.get("f10"), dict) else "") or ""
-    lines = [f"  - {ts}: 现价 {last}({pct_s}) 高/低 {q.get('high')}/{q.get('low')} 涨跌停 {q.get('limit_up')}/{q.get('limit_down')} 量比 {_extract_vr(brief) or '-'}" + (f" 板块 {sec}" if sec else "")]
+    if last is None and q_fresh is False:
+        st_vol = (q.get("stats") or {}).get("total_vol") if isinstance(q.get("stats"), dict) else None
+        lines = [f"  - {ts}: 今日未开盘/竞价中(价=None, pre_close={q.get('pre_close') or '-'}, 已成交={st_vol if st_vol is not None else '-'}手)" + (f" 板块 {sec}" if sec else "")]
+    else:
+        stale_tag = "(非实时)" if q_fresh is False else ""
+        lines = [f"  - {ts}: 现价 {last}{stale_tag}({pct_s}) 高/低 {q.get('high')}/{q.get('low')} 涨跌停 {q.get('limit_up')}/{q.get('limit_down')} 量比 {_extract_vr(brief) or '-'}" + (f" 板块 {sec}" if sec else "")]
     if q.get("bids") or q.get("asks"): lines.append(f"    买1-3: {_fmt_levels(q.get('bids'))} | 卖1-3: {_fmt_levels(q.get('asks'))}")
     secs = ["quote"]
     if include_5d:
         db = brief.get("daily_bars") if isinstance(brief.get("daily_bars"), dict) else {}
-        rows = db.get("rows") if isinstance(db.get("rows"), list) else format_daily_bars_compact(db).get("rows") or []
-        if rows:
-            lines.append("    近5日CSV(d,o,h,l,c,pct,v): " + " ; ".join(rows[-5:]))
+        rows = list(db.get("rows") if isinstance(db.get("rows"), list) else (format_daily_bars_compact(db).get("rows") or []))
+        today_d8 = now_dt.strftime("%Y%m%d") if now_dt else ""
+        is_unclosed = bool(now_dt and now_dt.weekday() < 5 and now_dt.strftime("%H:%M") < "15:00")
+        vol_is_shares = str(brief.get("bars_vol_unit") or "").lower() in ("shares", "股")
+        clean_rows: list[str] = []
+        anchor_d8 = ""
+        for r in rows:
+            ps = str(r).split(",")
+            rd8 = _fmt_d8(ps[0]) if ps else ""
+            if is_unclosed and today_d8 and rd8 >= today_d8:
+                continue
+            if len(ps) >= 7 and ps[6] and vol_is_shares:
+                try: ps[6] = str(int(round(float(ps[6]) / 100.0)))
+                except ValueError: pass
+            if rd8: anchor_d8 = rd8
+            clean_rows.append(",".join(ps))
+        if clean_rows:
+            v_lbl = "v手" if vol_is_shares else "v"
+            qfq_tag = f"qfq_base={anchor_d8}," if anchor_d8 else "qfq,"
+            lines.append(f"    近5日日线CSV({qfq_tag}d,o,h,l,c,pct,{v_lbl}): " + " ; ".join(clean_rows[-5:]))
             secs.append("bars")
     for sk, sv in (extra or {}).items():
         if sv: lines.append(f"    [{sk}] {sv}"); secs.append(sk)
@@ -244,9 +278,14 @@ def build_tiered_wake_packet(
     if skill_sync_note: route_line = f"{route_line}\n- {skill_sync_note}"
     br = ml.get("breadth") if isinstance(ml.get("breadth"), dict) else {}
     adv, dec, emo_s = br.get("advance", br.get("up")), br.get("decline", br.get("down")), ml.get("emotion_score")
+    today_d8_w, hm_w = now_dt.strftime("%Y%m%d"), now_dt.strftime("%H:%M")
+    emo_lag_tag = "(昨收)" if ml.get("emotion_is_prev_close") else ""
+    br_d8 = _fmt_d8(br.get("asof") or ml.get("trade_date"))
+    br_lag_tag = "(昨收)" if ((adv is not None or dec is not None) and ((br_d8 and br_d8 < today_d8_w) or (hm_w < "09:30" and ml.get("amv_stale")))) else ""
     stale_sfx = f"（⚠ AMV快照滞后于 {ml.get('asof')}）" if ml.get("amv_stale") else ""
+    lb_sfx = f" 昨涨停={ml['zt_count_prev_day']}/最高{ml.get('max_lianban_prev_day') or '-'}板" if ml.get("zt_count_prev_day") is not None else ""
     macro3 = _macro_3tier(ml, sector_doc)
-    uni = (acct_detail or {}).get("universe") if isinstance(acct_detail, dict) else {}
+    uni = ((acct_detail or {}).get("universe") or {}) if isinstance(acct_detail, dict) else {}
     cash, positions = uni.get("cash"), ((acct_detail or {}).get("positions_list") if isinstance(acct_detail, dict) else [])
     inline_pushed: dict[str, list[str]] = {}
     briefs = stock_briefs or {}
@@ -255,22 +294,33 @@ def build_tiered_wake_packet(
         lines = [
             f"[ROUTE:{r_tag}] [Agent Arena 定时脉冲全景包] {name} (`{aid}`) · epoch={epoch} · 剩余AP={ap_rem}/{ap_b}",
             route_line, f"- 触发: {' | '.join(summaries[:4])}",
-            f"- 大盘气象: [{macro3}] AMV={ml.get('amv_regime')} 情绪={emo_s}/{ml.get('emotion_stage') or '-'} 涨跌={adv or '-'}/{dec or '-'} 恐慌={ml.get('panic_state')}{stale_sfx}",
+            f"- 大盘气象: [{macro3}] AMV={ml.get('amv_regime')} 情绪={emo_s}/{ml.get('emotion_stage') or '-'}{emo_lag_tag} 涨跌={adv or '-'}/{dec or '-'}{br_lag_tag} 恐慌={ml.get('panic_state')}{lb_sfx}{stale_sfx}",
         ]
         if secs := ((sector_doc or {}).get("mainline_top") or (sector_doc or {}).get("intraday_pct_top") or [])[:5]:
-            s_rows = [f"{s.get('code') or ''}/{s.get('name') or ''}|{s.get('grade') or '-'}|{s.get('pct', s.get('real_pct', '-'))}%|" + (" ".join(f"{x.get('name') or x.get('code6')}({x.get('pct', '-')}%)" for x in (s.get("leaders") or [])[:2] if isinstance(x, dict)) or "-") for s in secs]
+            s_rows = []
+            for s in secs:
+                g_raw = s.get("grade") or "-"
+                g_lbl = f"评级{g_raw}(多日趋势·今日分歧)" if s.get("intraday_divergence") else (f"评级{g_raw}(多日)" if g_raw != "-" else "-")
+                p_val = s.get("pct", s.get("real_pct", "-"))
+                sibs = [str(x.get("name") or "") for x in (s.get("folded_siblings") or [])[:2] if isinstance(x, dict) and x.get("name")]
+                sib_s = f"(同链:{','.join(sibs)})" if sibs else ""
+                ld_s = " ".join(f"{x.get('name') or x.get('code6')}({x.get('pct', '-')}%)" for x in (s.get("leaders") or [])[:2] if isinstance(x, dict)) or "-"
+                s_rows.append(f"{s.get('code') or ''}/{s.get('name') or ''}{sib_s}|{g_lbl}|今日{p_val}%|{ld_s}")
             lines.append("- 主线Top5: " + " ; ".join(s_rows))
         eq = ((acct_detail or {}).get("summary") or {}).get("equity") if isinstance(acct_detail, dict) else None
         mv = sum(float(p.get("market_value") or (int(p.get("qty") or 0) * float(p.get("last_price") or p.get("avg_cost") or 0))) for p in (positions or []) if isinstance(p, dict))
         pos_pct = f"{mv / float(eq) * 100:.1f}%" if eq and float(eq) > 0 else "-"
         p_txt = ", ".join(f"{p.get('ts_code')}(量{p.get('qty')}/可卖{p.get('available_qty')}/锁{p.get('t1_locked_qty', 0)}/浮盈{p.get('pnl_pct', '-')}%/1R:{p.get('stop_loss_1r', '-')})" for p in (positions or [])[:6] if isinstance(p, dict)) or "空仓"
         pend_n = len((uni.get("pending_orders") or []) if isinstance(uni, dict) else [])
-        cond_n = sum(1 for c in ((uni.get("cond_orders") or []) if isinstance(uni, dict) else []) if isinstance(c, dict) and str(c.get("status") or "").upper() == "ACTIVE")
-        lines.append(f"- 账本: 现金={cash} 总仓={pos_pct} 挂单={pend_n} 活跃条件单={cond_n} | 持仓: {p_txt}")
+        all_conds = (uni.get("cond_orders") or []) if isinstance(uni, dict) else []
+        cond_n = sum(1 for c in all_conds if isinstance(c, dict) and str(c.get("status") or "").upper() == "ACTIVE")
+        q_t1_n = sum(1 for c in all_conds if isinstance(c, dict) and str(c.get("status") or "").upper() == "QUEUED_T1")
+        cond_lbl = f"{cond_n}(+预挂T1:{q_t1_n})" if q_t1_n > 0 else f"{cond_n}"
+        lines.append(f"- 账本: 现金={cash} 总仓={pos_pct} 挂单={pend_n} 活跃条件单={cond_lbl} | 持仓: {p_txt}")
         if focus_quotes: lines.append("- 焦点现价: " + " ; ".join(focus_quotes[:6]))
         for r, sn in zip(rules, target_snapshots):
             if (ts_r := _norm_code(r.get("ts_code") or sn.get("ts_code") or "")) and ts_r in briefs:
-                sl_lines, sl_secs = _fmt_stock_line(ts_r, briefs[ts_r], include_5d=False, extra=(attach_extras or {}).get(ts_r))
+                sl_lines, sl_secs = _fmt_stock_line(ts_r, briefs[ts_r], include_5d=False, extra=(attach_extras or {}).get(ts_r), now_dt=now_dt)
                 lines.extend(sl_lines); inline_pushed[ts_r] = sorted(set(inline_pushed.get(ts_r, []) + sl_secs))
         if attach_quotes:
             lines.append("- 关联标的: " + " ; ".join(attach_quotes[:6]))
@@ -288,13 +338,13 @@ def build_tiered_wake_packet(
         lot_hint = f"{max(0, min(int(float(cash) // (float(px_ref) * 100.0)) * 100, int((float(eq or cash) * 0.01) // (float(px_ref) * 4.0)) * 100))}股(1%R/4%止损参考)" if (px_ref and float(px_ref) > 0 and cash not in (None, "")) else "-"
         lines = [
             f"[ROUTE:{r_tag}] [Agent Arena 哨兵靶向包] {name} (`{aid}`) · epoch={epoch} · 剩余AP={ap_rem}/{ap_b}" + (f" · 合并{len(rules)}条" if len(rules) > 1 else ""),
-            route_line, f"- 温差: [{macro3}] 情绪={emo_s}{delta} 涨跌={adv or '-'}/{dec or '-'}{stale_sfx}",
+            route_line, f"- 温差: [{macro3}] 情绪={emo_s}{emo_lag_tag}{delta} 涨跌={adv or '-'}/{dec or '-'}{br_lag_tag}{stale_sfx}",
             f"- 资金试算: 可用={cash} {first_ts or '目标'}持仓={p_hit.get('qty', 0)}/可卖={p_hit.get('available_qty', 0)} 整手上限参考={lot_hint}",
         ]
         for r, sm, sn in zip(rules, summaries, target_snapshots):
             lines.append(f"- 触发[{r.get('rule_id')}]: {sm}" + (f"（{str(r.get('note')).strip()[:60]}）" if str(r.get("note") or "").strip() else ""))
             if ts_r := _norm_code(r.get("ts_code") or sn.get("ts_code") or ""):
-                sl_lines, sl_secs = _fmt_stock_line(ts_r, briefs.get(ts_r), include_5d=True, extra=(attach_extras or {}).get(ts_r))
+                sl_lines, sl_secs = _fmt_stock_line(ts_r, briefs.get(ts_r), include_5d=True, extra=(attach_extras or {}).get(ts_r), now_dt=now_dt)
                 lines.extend(sl_lines); inline_pushed[ts_r] = sorted(set(inline_pushed.get(ts_r, []) + sl_secs))
         if attach_quotes:
             lines.append("- 关联标的: " + " ; ".join(attach_quotes[:6]))
