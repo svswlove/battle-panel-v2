@@ -20,7 +20,7 @@ _TRANSITIONS: Dict[str, Tuple[str, ...]] = {
 
 EXIT_L1, EXIT_L2 = "L1", "L2"
 ALERT_EXITS: Tuple[str, ...] = (EXIT_L1, EXIT_L2)
-EXIT_CN: Dict[str, str] = {EXIT_L1: "唤醒夏天", EXIT_L2: "直推主人"}
+EXIT_CN: Dict[str, str] = {EXIT_L1: "唤醒夏天+QQ直推", EXIT_L2: "直推主人"}
 EXIT_STATE: Dict[str, str] = {EXIT_L1: WOKEN, EXIT_L2: PUSHED}
 
 DELIVERY_QUEUED, DELIVERY_SENT, DELIVERY_CONFIRMED, DELIVERY_FAILED, DELIVERY_SILENT = ("queued", "sent", "confirmed", "failed", "silent")
@@ -65,7 +65,8 @@ def normalize_delivery(delivery: Dict[str, Any], exit_: Optional[str] = None) ->
     out = dict(delivery or {})
     if out.get("silent"):
         return {**out, "status": DELIVERY_SILENT, "status_cn": DELIVERY_CN[DELIVERY_SILENT]}
-    key = "wake" if str(exit_ or out.get("exit") or EXIT_L2).upper() == EXIT_L1 else "qq"
+    ex = str(exit_ or out.get("exit") or EXIT_L2).upper()
+    key = ("qq" if isinstance(out.get("qq"), dict) else "wake") if ex == EXIT_L1 else "qq"
     ch = out.get(key)
     if not isinstance(ch, dict):
         return out

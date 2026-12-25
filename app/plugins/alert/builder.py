@@ -222,9 +222,9 @@ def structural_check(entry: Dict[str, Any]) -> List[str]:
     sev, ex_, cp, c = entry.get("severity"), str(entry.get("exit") or "").upper(), entry.get("confirm_points"), entry.get("condition") or {}
     terms = c.get("terms") or []
     errs.extend(msg for bad, msg in (
-        (sev not in ("notify", "alert"), f"severity 须为 notify（L2 直推）或 alert（L1 唤醒），收到 {sev}"),
-        (ex_ == "L1" and sev != "alert", "exit=L1 的条目 severity 必须为 alert（系统级只唤醒夏天）"),
-        (ex_ == "L2" and sev == "alert", "severity=alert 的条目不能挂 L2（互斥：不能既唤醒又直推）"),
+        (sev not in ("notify", "alert"), f"severity 须为 notify（L2 直推）或 alert（L1 唤醒+QQ直推），收到 {sev}"),
+        (ex_ == "L1" and sev != "alert", "exit=L1 的条目 severity 必须为 alert（系统级=唤醒夏天+QQ直推）"),
+        (ex_ == "L2" and sev == "alert", "severity=alert 的条目不能挂 L2（L2 只直推不唤醒；系统级走 L1：唤醒夏天+QQ直推）"),
         ("hysteresis_exit" in entry, "预警条目禁止写 hysteresis_exit（破坏「每天最多 1 次」语义）"),
         (not isinstance(cp, int) or isinstance(cp, bool) or cp < 1, f"confirm_points 须 ≥1 整数，收到 {cp}"),
         (str(c.get("logic") or "").upper() not in LOGICS, f"condition.logic 非法：{c.get('logic')}"),

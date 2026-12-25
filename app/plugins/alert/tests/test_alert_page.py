@@ -526,3 +526,62 @@ def test_condition_text_pure_chinese_no_snake_case(env):
     assert V._format_condition_cn([{"metric": "amv_ma_gap", "op": "<", "value": -2.5}]) == "活跃市值距10日线低于 -2.5"
     assert V._format_condition_cn([{"metric": "stock_price", "op": "cross_up", "line": "ek_close", "value": 0}]) == "股价突破动能K上沿"
     assert not re.search(r"[a-z]+_[a-z]+", V._format_condition_cn([{"metric": "unknown_field_x", "op": "==", "value": 1}]))
+
+
+def test_panel_l1_delivery_prefers_qq_with_legacy_wake_fallback():
+    from app.plugins.alert import schema as AS
+    from app.plugins.alert import views as V
+
+    # A1 + A4: exit=L1 且 qq 为 dict → 顶层与 _delivery_view 均取 qq 格
+    dv_both = {
+        "page": {"ok": True},
+        "wake": {"ok": True, "via": "agent_wake"},
+        "qq": {
+            "ok": True,
+            "status": "confirmed",
+            "msg_id": "MSG-L1-99",
+            "msg_ts": "2026-12-25T13:00:02+08:00",
+            "sent_at": "2026-12-25 13:00:02",
+            "via": "panel_notify",
+        },
+        "exit": "L1",
+    }
+    norm_ok = AS.normalize_delivery(dv_both, "L1")
+    assert norm_ok["status"] == AS.DELIVERY_CONFIRMED
+    assert norm_ok["status_cn"] == "已确认"
+    assert norm_ok["msg_id"] == "MSG-L1-99"
+    assert norm_ok["msg_ts"] == "2026-12-25T13:00:02+08:00"
+
+    view_ok = V._delivery_view({"exit": "L1", "last_hit": {"ts": "2026-12-25 13:00:02", "delivery": dv_both}})
+    assert view_ok["status"] == AS.DELIVERY_CONFIRMED
+    assert view_ok["msg_id"] == "MSG-L1-99"
+    assert view_ok["sent_at"] == "2026-12-25 13:00:02"
+    assert view_ok["via"] == "panel_notify"
+    assert view_ok["ok"] is True
+
+    # wake 成功但 qq 失败 → 如实记未送达
+    dv_qq_fail = {
+        "wake": {"ok": True, "via": "agent_wake"},
+        "qq": {"ok": False, "status": "failed", "via": "panel_notify"},
+        "exit": "L1",
+    }
+    norm_fail = AS.normalize_delivery(dv_qq_fail, "L1")
+    assert norm_fail["status"] == AS.DELIVERY_FAILED
+    view_fail = V._delivery_view({"exit": "L1", "last_hit": {"ts": "2026-12-25 13:00:02", "delivery": dv_qq_fail}})
+    assert view_fail["status"] == AS.DELIVERY_FAILED
+    assert view_fail["ok"] is False
+
+    # A2: exit=L1 无 qq 格（老数据）→ 仍读 wake 格
+    dv_legacy = {"wake": {"ok": True, "via": "agent_wake"}, "exit": "L1"}
+    norm_leg = AS.normalize_delivery(dv_legacy, "L1")
+    assert norm_leg["status"] == AS.DELIVERY_QUEUED
+    view_leg = V._delivery_view({"exit": "L1", "last_hit": {"ts": "2026-12-20 10:00:00", "delivery": dv_legacy}})
+    assert view_leg["status"] == AS.DELIVERY_QUEUED
+    assert view_leg["via"] == "agent_wake"
+    assert view_leg["ok"] is True
+
+    # A3: exit=L2 与 silent 分支不变
+    norm_l2 = AS.normalize_delivery({"qq": {"ok": True, "msg_id": "M2"}, "exit": "L2"}, "L2")
+    assert norm_l2["status"] == AS.DELIVERY_CONFIRMED and norm_l2["msg_id"] == "M2"
+    norm_sil = AS.normalize_delivery({"silent": {"ok": True}, "exit": "L1"}, "L1")
+    assert norm_sil["status"] == AS.DELIVERY_SILENT

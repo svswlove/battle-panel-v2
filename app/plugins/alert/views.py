@@ -76,9 +76,10 @@ def _plan_name(theme: str, code: str) -> str:
 
 def _delivery_view(p: Dict[str, Any]) -> Dict[str, Any]:
     lh = p.get("last_hit") or {}
-    dv, exit_ = lh.get("delivery") or {}, str(p.get("exit") or AS.EXIT_L2)
+    dv, exit_ = lh.get("delivery") or {}, str(p.get("exit") or AS.EXIT_L2).upper()
     st = AS.delivery_status(dv, exit_)
-    ch = ch if isinstance(ch := dv.get("wake" if exit_ == AS.EXIT_L1 else "qq"), dict) else {}
+    key = ("qq" if isinstance(dv.get("qq"), dict) else "wake") if exit_ == AS.EXIT_L1 else "qq"
+    ch = ch if isinstance(ch := dv.get(key), dict) else {}
     return {"status": st, "status_cn": AS.DELIVERY_CN.get(st, st), "msg_id": ch.get("msg_id"), "msg_ts": ch.get("msg_ts"),
             "sent_at": ch.get("sent_at"), "via": ch.get("via"), "ok": ch.get("ok") if ch else None, "at": lh.get("ts")}
 

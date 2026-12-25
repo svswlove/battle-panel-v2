@@ -308,7 +308,7 @@ export function renderAlertCard(g, { st, stockPool, refToday, onOpenMenu, onStar
   if (typeof g.push === 'number' && g.push < g.total) foot.append(el('span', '', '推送 ' + g.push));
   const hitTs = allPlans.filter((p) => p.last_hit && p.last_hit.ts).map((p) => String(p.last_hit.ts)).sort();
   if (hitTs.length) foot.append(el('span', 'wc-foot-hit', '最近触发 ' + hitTs[hitTs.length - 1].slice(5, 16)));
-  if (isSys) foot.append(el('span', '', '系统级通栏 · 唤醒夏天'));
+  if (isSys) foot.append(el('span', '', '系统级通栏 · 唤醒夏天 + QQ 直推'));
   cardEl.append(foot);
   return cardEl;
 }

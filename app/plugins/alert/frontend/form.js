@@ -83,7 +83,7 @@ export async function submitAlertForm({ st, post }) {
   }
 }
 
-const typeHintText = (t) => (isL1Type(t) ? '系统级 L1 规则 · 命中后走决策点唤醒通道；代码留空默认 880008.SH。'
+const typeHintText = (t) => (isL1Type(t) ? '系统级 L1 规则 · 命中后走系统级通道（唤醒夏天 + QQ 直推）；代码留空默认 880008.SH。'
   : DYN_TYPES.has(t) ? '动态防线 · 阈值随每日均线/黄白线自动跟随，不写死静态价。'
   : (t === 'PULLBACK_MA' || t === 'PULLBACK_KEYK' || t === 'PRICE_TOUCH_HOLD' || t === 'LINE_TOUCH_HOLD') ? '回踩守住判定 · 盘中触及防线容差且收盘/现价守住时触发。'
   : t === 'REVERSE_T_DEVIATION' ? '反T偏离提醒 · 监测日内涨幅显著偏离均价，命中即发出通知。' : '个股 L2 提醒 · 纯预警通知规则，命中按所选通道推送。');

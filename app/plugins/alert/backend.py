@@ -312,7 +312,7 @@ def _add(payload: Dict[str, Any], *, ctx: Any = None) -> Dict[str, Any]:
     if not code and not is_l1: return _err("缺 code")
     ex = AS.EXIT_L1 if is_l1 else AS.EXIT_L2
     if payload.get("exit") and str(payload.get("exit")).upper() != ex:
-        return _err("系统级类型只能挂 L1（唤醒夏天），不能直推主人" if is_l1 else "个股级类型只能挂 L2（直推主人），不能唤醒夏天")
+        return _err("系统级类型只能挂 L1（唤醒夏天+QQ直推），不能只挂 L2" if is_l1 else "个股级类型只能挂 L2（直推主人），不能唤醒夏天")
     if atype in DYNAMIC_REQUIRED:
         if not payload.get("dynamic"): return _err(f"{atype} 必须 dynamic=true（写 line 不写死 value）")
         payload = {**payload, "dynamic": True}
