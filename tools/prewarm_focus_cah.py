@@ -17,7 +17,7 @@ from tools._common import default_ws, norm_d8, read_json, today_d8, utf8_stdout 
 
 WS_DIR = default_ws()
 PANEL_DIR = WS_DIR / "data" / "panel"
-L2_MF_PATH = WS_DIR / "Hubagent" / "01" / "_tools" / "l2_mf.py"
+L2_MF_PATH = WS_DIR / "engine" / "common" / "l2_mf.py"
 
 
 def _load_l2_mf() -> Any:

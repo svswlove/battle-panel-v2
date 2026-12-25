@@ -317,7 +317,7 @@ def load_or_fetch_cah_l2_159915(start_date: str, end_date: str, force: bool = Fa
     if not force and isinstance(cached := read_json(CACHE_L2_PATH), dict) and cached.get("series"):
         return cached
     _empty = lambda note: {"code": "159915", "name": "创业板ETF易方达", "note": note, "series": []}
-    if not (tools_l2_dir := WS / "Hubagent/01/_tools").is_dir():
+    if not (tools_l2_dir := WS / "engine/common").is_dir():
         return _empty("独立模式无 7709 .cah L2 辅线")
     if str(tools_l2_dir) not in sys.path:
         sys.path.insert(0, str(tools_l2_dir))
