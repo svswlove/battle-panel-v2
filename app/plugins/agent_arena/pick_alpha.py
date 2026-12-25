@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import Any
 
 from app.core import paths as _paths
+from app.shared.arena_qfq import load_qfq_bars_from_track_pool, qfq_price_on_date
 
 _MIN_BAR_CACHE: dict[tuple[str, str], tuple[float, list[tuple[str, float, float | None]]]] = {}
 _MIN_BAR_LOCK = threading.Lock()
@@ -195,19 +196,11 @@ def _load_minute_bars_cached(quotes_mod: Any, ts_code: str, trade_date: str) -> 
 
 
 def _load_daily_history(ctx: Any, codes: list[str]) -> dict[str, list[tuple[str, float]]]:
-    history: dict[str, list[tuple[str, float]]] = {}
-    if not codes or ctx is None:
-        return history
-    with contextlib.suppress(Exception):
-        conn = ctx.db_read("track_pool.db")
-        try:
-            ph = ",".join("?" for _ in codes)
-            for ts, td, cl_raw in conn.execute(f"SELECT ts_code, trade_date, close FROM kline WHERE ts_code IN ({ph}) ORDER BY ts_code, trade_date ASC", codes).fetchall():
-                if (cl := _safe_float(cl_raw)) is not None and cl > 0:
-                    history.setdefault(str(ts), []).append((str(td), cl))
-        finally:
-            conn.close()
-    return history
+    qfq_map = load_qfq_bars_from_track_pool(ctx, codes)
+    return {
+        code: [(str(b["trade_date"]), float(b["close"])) for b in bars if (_safe_float(b.get("close")) or 0) > 0]
+        for code, bars in qfq_map.items()
+    }
 
 
 def _norm_quote(rec: dict[str, Any]) -> dict[str, float | None] | None:
@@ -368,15 +361,26 @@ def build_pick_alpha_homework(ctx: Any, events: list[dict[str, Any]], stock_name
             decisions.append({"decision_id": f"pass_{idx}_{td}", "ts": ev_ts, "sim_time": ev_sim_t, "trade_date": td, "action": "PASS", "chosen_ts_code": chosen, "chosen_name": stock_name_of(chosen, stock_names) if chosen else "空仓观望", "explicit_price": None, "explicit_src": "", "order_status": "", "thought": str(pl.get("thought") or "").strip(), "thesis": str(pl.get("reason") or ""), "stop_loss_1r": None, "horizon": "PASS", "hallucinated": False, "raw_rejected": rej})
 
     codes_sorted = sorted(all_codes)
-    history, live_map = _load_daily_history(ctx, codes_sorted), _batch_live_quotes(ctx, codes_sorted)
+    qfq_bars = load_qfq_bars_from_track_pool(ctx, codes_sorted)
+    history = {
+        code: [(str(b["trade_date"]), float(b["close"])) for b in bars if (_safe_float(b.get("close")) or 0) > 0]
+        for code, bars in qfq_bars.items()
+    }
+    live_map = _batch_live_quotes(ctx, codes_sorted)
     quotes_mod = getattr(ctx, "quotes", None) if ctx is not None else None
     latest_map: dict[str, float] = {ts: series[-1][1] for ts, series in history.items() if series}
     latest_map.update({ts: float(q["price"]) for ts, q in live_map.items() if q.get("price")})
 
+    def _to_qfq_base(code_s: str, td_s: str, px_v: float | None, src_s: str) -> float | None:
+        if px_v is None or px_v <= 0 or src_s == "daily":
+            return px_v
+        return qfq_price_on_date(qfq_bars.get(code_s), td_s, px_v, decimals=4)
+
     items, alphas, win_cnt, hall_cnt = [], [], 0, 0
     for d in reversed(decisions[-25:]):
         td, hhmm, chosen = d["trade_date"], _extract_hhmm(d["ts"], d["sim_time"]), d["chosen_ts_code"]
-        c_base, c_src = (d["explicit_price"], d["explicit_src"]) if d["explicit_price"] is not None else (_resolve_decision_price(chosen, td, hhmm, history=history, quotes_mod=quotes_mod) if chosen else (None, ""))
+        c_base_raw, c_src = (d["explicit_price"], d["explicit_src"]) if d["explicit_price"] is not None else (_resolve_decision_price(chosen, td, hhmm, history=history, quotes_mod=quotes_mod) if chosen else (None, ""))
+        c_base = _to_qfq_base(chosen, td, c_base_raw, c_src) if chosen else c_base_raw
         c_last = latest_map.get(chosen) if chosen else None
         raw_ret = round(((c_last / c_base) - 1.0) * 100.0, 2) if (c_base and c_last and c_base > 0) else None
         c_ret, watch_ret = (raw_ret, None) if d["action"] in ("BUY", "SELL") else (0.0, raw_ret)
@@ -384,7 +388,8 @@ def build_pick_alpha_homework(ctx: Any, events: list[dict[str, Any]], stock_name
         rej_rows = []
         for r in d["raw_rejected"]:
             rc, r_exp = str(r["ts_code"]), _safe_float(r.get("price") or r.get("ref_price"))
-            r_base, r_src = (r_exp, "candidate") if (r_exp and r_exp > 0) else _resolve_decision_price(rc, td, hhmm, history=history, quotes_mod=quotes_mod)
+            r_base_raw, r_src = (r_exp, "candidate") if (r_exp and r_exp > 0) else _resolve_decision_price(rc, td, hhmm, history=history, quotes_mod=quotes_mod)
+            r_base = _to_qfq_base(rc, td, r_base_raw, r_src)
             r_last = latest_map.get(rc)
             r_ret = round(((r_last / r_base) - 1.0) * 100.0, 2) if (r_base and r_last and r_base > 0) else None
             alpha = round(c_ret - r_ret, 2) if (c_ret is not None and r_ret is not None) else None

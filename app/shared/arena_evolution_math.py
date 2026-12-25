@@ -6,6 +6,7 @@ import datetime as _dt
 from collections import defaultdict
 from typing import Any, Callable
 
+from app.shared.arena_qfq import qfq_price_on_date
 from app.shared.arena_evolution_diag import (
     MACRO_REGIMES,
     MACRO_REGIME_CN,
@@ -276,7 +277,9 @@ def build_position_episodes(
                 if daily_regime_map and d8 in daily_regime_map and not amv:
                     entry_reg = daily_regime_map[d8]["macro_regime"]
                 raw_pb_resolved = _resolve_matched_playbook(ex, dec, raw_tag, d8, code, pb_lookup, tag_overrides)
-                ov_sl = _sf(((stop_overrides or {}).get(code) or {}).get("effective_stop_loss_1r")) if isinstance(stop_overrides, dict) else None
+                ov_rec = (stop_overrides or {}).get(code) if isinstance(stop_overrides, dict) else None
+                ov_sl = _sf((ov_rec or {}).get("effective_stop_loss_1r")) if isinstance(ov_rec, dict) else None
+                ov_sl_d8 = norm_d8((ov_rec or {}).get("updated_at") or (ov_rec or {}).get("trade_date")) if isinstance(ov_rec, dict) else ""
                 open_ep[code] = {
                     "ts_code": code, "name": str(ex.get("name") or ""), "playbook_id": raw_pb_resolved,
                     "hypothesis_note": raw_tag,
@@ -284,12 +287,14 @@ def build_position_episodes(
                     "open_qty": 0, "bought_qty": 0, "sold_qty": 0,
                     "buy_notional": 0.0, "sell_notional": 0.0, "fees": 0.0, "buy_fees": 0.0,
                     "risk_1r_total": 0.0, "first_stop_loss": sl, "effective_stop_loss": ov_sl or sl,
+                    "stop_override_date": ov_sl_d8, "buy_legs": [], "sell_legs": [],
                     "entry_order_ids": [], "legs": 0,
                 }
             ep = open_ep[code]
             ep["open_qty"] += qty
             ep["bought_qty"] += qty
             ep["buy_notional"] += qty * px
+            ep["buy_legs"].append((d8, qty, px))
             ep["buy_fees"] += fee
             ep["fees"] += fee
             ep["legs"] += 1
@@ -304,6 +309,7 @@ def build_position_episodes(
             ep["open_qty"] -= take
             ep["sold_qty"] += take
             ep["sell_notional"] += take * px
+            ep["sell_legs"].append((d8, take, px))
             ep["fees"] += fee * (take / qty) if qty > 0 else 0.0
             ep["exit_date"] = d8 or ep["exit_date"]
             if ep["open_qty"] <= 0:
@@ -317,17 +323,17 @@ def _finalize_episode(
     daily_regime_map: dict[str, dict[str, Any]] | None, md8: str,
 ) -> dict[str, Any]:
     qty = max(1, int(ep["sold_qty"] or ep["bought_qty"] or 1))
-    entry_px = round(ep["buy_notional"] / max(1, ep["bought_qty"]), 4)
-    exit_px = round(ep["sell_notional"] / qty, 4)
+    raw_entry_px = round(ep["buy_notional"] / max(1, ep["bought_qty"]), 4)
+    raw_exit_px = round(ep["sell_notional"] / qty, 4)
     fees = round(ep["fees"], 2)
     pnl = round(ep["sell_notional"] - ep["buy_notional"] - fees, 2)
     cost_base = ep["buy_notional"] + ep["buy_fees"]
     pnl_pct = round(pnl / cost_base * 100.0, 2) if cost_base > 0 else 0.0
     r_mult = round(pnl / ep["risk_1r_total"], 2) if ep["risk_1r_total"] > 1e-6 else None
-    sl = ep["first_stop_loss"]
-    eff_diag_sl = ep.get("effective_stop_loss") or sl
-    sw_pct = round((entry_px - eff_diag_sl) / entry_px * 100.0, 2) if (eff_diag_sl and 0 < eff_diag_sl < entry_px) else None
+    raw_sl = ep["first_stop_loss"]
+    raw_eff_sl = ep.get("effective_stop_loss") or raw_sl
 
+    entry_px, exit_px, sl, eff_diag_sl = raw_entry_px, raw_exit_px, raw_sl, raw_eff_sl
     mae = mfe = post_mfe = None
     hold_tdays = 0
     day0_bar = day1_bar = None
@@ -337,6 +343,16 @@ def _finalize_episode(
             bars = price_series_fn(ep["ts_code"], ep["entry_date"], min(raw_end, md8) if md8 else raw_end) or []
         except Exception:  # noqa: BLE001
             bars = []
+        if bars:
+            if ep.get("buy_legs"):
+                q_bnot = sum(q * (qfq_price_on_date(bars, ld, lp) or lp) for ld, q, lp in ep["buy_legs"])
+                entry_px = round(q_bnot / max(1, ep["bought_qty"]), 4)
+            if ep.get("sell_legs"):
+                q_snot = sum(q * (qfq_price_on_date(bars, ld, lp) or lp) for ld, q, lp in ep["sell_legs"])
+                exit_px = round(q_snot / qty, 4)
+            sl = qfq_price_on_date(bars, ep["entry_date"], raw_sl) if raw_sl is not None else None
+            sl_d8 = ep.get("stop_override_date") or ep["entry_date"]
+            eff_diag_sl = qfq_price_on_date(bars, sl_d8, raw_eff_sl) if raw_eff_sl is not None else sl
         hold_b, post_b = [], []
         for b in bars:
             if not isinstance(b, dict) or not (bd := norm_d8(b.get("trade_date") or b.get("date"))) or (md8 and bd > md8):
@@ -351,6 +367,7 @@ def _finalize_episode(
             hold_tdays = max(0, len(hold_b) - 1)
         if post_b[:5] and (pmax := max((_sf(b.get("high")) or 0.0) for b in post_b[:5])) > 0 and exit_px > 0:
             post_mfe = round(max(0.0, (pmax / exit_px - 1.0) * 100.0), 2)
+    sw_pct = round((entry_px - eff_diag_sl) / entry_px * 100.0, 2) if (eff_diag_sl and 0 < eff_diag_sl < entry_px) else None
 
     cap_ratio = round(pnl_pct / mfe, 3) if (mfe is not None and mfe > 0.1) else None
     cause = _classify_excursion_cause(

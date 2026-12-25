@@ -6,6 +6,7 @@ from pathlib import Path
 from typing import Any
 
 from app.core import paths as _paths
+from app.shared.arena_qfq import load_qfq_bars_from_track_pool, qfq_price_on_date
 from app.shared.plugin_kit import load_sibling_module
 
 _STORE = load_sibling_module(__file__, __package__ or "", "agent_arena", "store")
@@ -360,6 +361,19 @@ def build_kline_marks(
                 "css_var": vis["theme_color_var"], "avatar_rows": vis["avatar"]["rows"],
                 "mark_count": len(mks), "has_stop_1r": sl is not None,
             })
+
+    qfq_bars = load_qfq_bars_from_track_pool(ctx, [target_code], anchor_date=cut_d8).get(target_code) or []
+    for m in all_marks:
+        md8 = _d8(m.get("trade_date"))
+        if (raw_p := _sf(m.get("price"))) and raw_p > 0 and qfq_bars:
+            qp = qfq_price_on_date(qfq_bars, md8, raw_p, decimals=3)
+            if qp is not None and abs(qp - raw_p) > 1e-6:
+                m["raw_price"] = raw_p
+                m["price"] = qp
+        if (raw_sl := _sf(m.get("stop_loss_1r"))) and raw_sl > 0 and qfq_bars:
+            qsl = qfq_price_on_date(qfq_bars, md8, raw_sl, decimals=3)
+            if qsl is not None:
+                m["stop_loss_1r"] = qsl
 
     all_marks.sort(key=lambda m: (m.get("trade_date") or "", m.get("time_hm") or "", m.get("agent_id") or ""))
     return {

@@ -221,8 +221,11 @@ def grade_tomorrow_call(
     day_executions: list[dict[str, Any]] | None = None,
     intraday_bars: list[dict[str, Any]] | None = None,
     held_qty: int | None = None,
+    qfq_scale: float | None = None,
+    qfq_offset: float | None = None,
+    prev_raw_close: float | None = None,
 ) -> dict[str, Any]:
-    """对照当日真实 OHLCV、除权 pre_close、分时前序低点与有效成交记录输出客观判词。"""
+    """对照当日统一前复权 OHLCV、除权坐标对齐、分时前序低点与有效成交记录输出客观判词。"""
     sym = _norm_symbol(call.get("symbol") or call.get("ts_code"))
     action = str(call.get("planned_action") or "WATCH_ONLY").upper()
     raw_inv = _sf(call.get("invalidation_price")) or 0.0
@@ -248,18 +251,41 @@ def grade_tomorrow_call(
         return base
 
     eff_pre_c = _sf(day_bar.get("pre_close")) or _sf(pre_close)
-    factor = 1.0
+    s_rel = float(qfq_scale) if (qfq_scale is not None and qfq_scale > 0) else 1.0
+    b_rel = float(qfq_offset) if qfq_offset is not None else 0.0
+    prc_val = _sf(prev_raw_close)
+    ref_raw = prc_val or raw_inv or raw_lte or raw_gte
     ex_note = ""
-    if prev_close and prev_close > 0 and eff_pre_c and eff_pre_c > 0 and abs(eff_pre_c - prev_close) / prev_close > 0.005:
-        factor = eff_pre_c / prev_close
+    if (qfq_scale is not None or qfq_offset is not None) and ref_raw and ref_raw > 0 and abs((ref_raw * s_rel + b_rel) - ref_raw) / ref_raw > 0.005:
+        inv = max(0.01, round(raw_inv * s_rel + b_rel, 4)) if raw_inv > 0 else 0.0
+        p_gte = max(0.01, round(raw_gte * s_rel + b_rel, 4)) if raw_gte is not None else None
+        p_lte = max(0.01, round(raw_lte * s_rel + b_rel, 4)) if raw_lte is not None else None
         base["ex_div_adjusted"] = True
-        base["ex_div_factor"] = round(factor, 6)
-        base["effective_invalidation_price"] = round(raw_inv * factor, 3) if raw_inv > 0 else 0.0
-        ex_note = f"除权日（昨收 {prev_close:.2f}→除权参考价 {eff_pre_c:.2f}），证伪位 {raw_inv:.2f} 已按因子折算为 {raw_inv * factor:.2f}；"
-
-    inv = round(raw_inv * factor, 4) if raw_inv > 0 else 0.0
-    p_gte = round(raw_gte * factor, 4) if raw_gte is not None else None
-    p_lte = round(raw_lte * factor, 4) if raw_lte is not None else None
+        base["ex_div_scale"], base["ex_div_offset"] = round(s_rel, 6), round(b_rel, 6)
+        base["effective_invalidation_price"] = round(inv, 3) if inv > 0 else 0.0
+        if p_gte is not None or p_lte is not None:
+            base["effective_trigger_cond"] = {
+                **({"price_gte": round(p_gte, 3)} if p_gte is not None else {}),
+                **({"price_lte": round(p_lte, 3)} if p_lte is not None else {}),
+                **({"min_vol_ratio": min_vr} if min_vr is not None else {}),
+            }
+        qpc_disp = eff_pre_c or prev_close
+        ex_note = (
+            f"前复权除权对齐（昨收原价 {prc_val:.2f}→前复权 {qpc_disp:.2f}），证伪位 {raw_inv:.2f} 已折算为 {inv:.2f}；"
+            if (prc_val and qpc_disp)
+            else f"前复权除权对齐，证伪位 {raw_inv:.2f} 已折算为 {inv:.2f}；"
+        )
+    else:
+        factor = 1.0
+        if prev_close and prev_close > 0 and eff_pre_c and eff_pre_c > 0 and abs(eff_pre_c - prev_close) / prev_close > 0.005:
+            factor = eff_pre_c / prev_close
+            base["ex_div_adjusted"] = True
+            base["ex_div_factor"] = round(factor, 6)
+            base["effective_invalidation_price"] = round(raw_inv * factor, 3) if raw_inv > 0 else 0.0
+            ex_note = f"除权日（昨收 {prev_close:.2f}→除权参考价 {eff_pre_c:.2f}），证伪位 {raw_inv:.2f} 已按因子折算为 {raw_inv * factor:.2f}；"
+        inv = round(raw_inv * factor, 4) if raw_inv > 0 else 0.0
+        p_gte = round(raw_gte * factor, 4) if raw_gte is not None else None
+        p_lte = round(raw_lte * factor, 4) if raw_lte is not None else None
     ref_pc = eff_pre_c or prev_close
 
     o, h, l, c = _sf(day_bar.get("open")) or 0.0, _sf(day_bar.get("high")) or 0.0, _sf(day_bar.get("low")) or 0.0, _sf(day_bar.get("close")) or 0.0
@@ -454,20 +480,62 @@ def grade_due_calls(
                 continue
             seen_keys.add(key)
             series = [b for b in (bars_by_code.get(sym) or []) if isinstance(b, dict)]
-            bar_idx = next((i for i, b in enumerate(series) if _d8(b.get("trade_date") or b.get("date")) == td8), None)
+            eff_d8 = target8 or td8
+            bar_idx = next((i for i, b in enumerate(series) if _d8(b.get("trade_date") or b.get("date")) == eff_d8), None)
+            if bar_idx is None and eff_d8 != td8:
+                bar_idx = next((i for i, b in enumerate(series) if _d8(b.get("trade_date") or b.get("date")) == td8), None)
             day_bar = series[bar_idx] if bar_idx is not None else None
-            prev_close = _sf(series[bar_idx - 1].get("close")) if (bar_idx is not None and bar_idx > 0) else None
+            prev_bar = series[bar_idx - 1] if (bar_idx is not None and bar_idx > 0) else None
+            written_bar = (
+                next((b for b in reversed(series[:bar_idx]) if written_d8 and _d8(b.get("trade_date") or b.get("date")) <= written_d8), prev_bar)
+                if bar_idx is not None else None
+            )
+            prev_close = _sf(prev_bar.get("close")) if isinstance(prev_bar, dict) else None
+            prev_raw_c = _sf((written_bar or prev_bar or {}).get("raw_close"))
             pre_c = _sf(day_bar.get("pre_close")) if isinstance(day_bar, dict) else None
+            s_rel = b_rel = None
+            st_day, bt_day = 1.0, 0.0
+            if isinstance(day_bar, dict):
+                st_day = float(_sf(day_bar.get("qfq_scale")) or 1.0)
+                bt_day = float(_sf(day_bar.get("qfq_offset")) or 0.0)
+                if isinstance(written_bar, dict) and ("qfq_scale" in written_bar or "qfq_offset" in written_bar) and st_day > 0:
+                    sw = float(_sf(written_bar.get("qfq_scale")) or 1.0)
+                    bw = float(_sf(written_bar.get("qfq_offset")) or 0.0)
+                    s_rel, b_rel = sw / st_day, (bw - bt_day) / st_day
             avg_vol_5d = None
             if bar_idx is not None and bar_idx >= 1:
                 pvols = [v for b in series[max(0, bar_idx - 5):bar_idx] if (v := _sf(b.get("vol") if b.get("vol") is not None else b.get("volume"))) and v > 0]
                 if pvols:
                     avg_vol_5d = sum(pvols) / len(pvols)
+            need_proj = abs(st_day - 1.0) > 1e-9 or abs(bt_day) > 1e-9
+
+            def _proj_rec(r: dict[str, Any]) -> dict[str, Any]:
+                if not need_proj:
+                    return r
+                out_r = dict(r)
+                for k in ("fill_price", "price"):
+                    if (v := _sf(out_r.get(k))) and v > 0:
+                        out_r[k] = round(max(0.01, v * st_day + bt_day), 4)
+                return out_r
+
+            def _proj_ibar(b: dict[str, Any]) -> dict[str, Any]:
+                if not need_proj:
+                    return b
+                out_b = dict(b)
+                for k in ("low", "high", "open", "close", "price"):
+                    if (v := _sf(out_b.get(k))) and v > 0:
+                        out_b[k] = round(max(0.01, v * st_day + bt_day), 4)
+                return out_b
+
+            c_orders = [_proj_rec(r) for r in (day_orders or []) if isinstance(r, dict) and (not r.get("trade_date") or _d8(r.get("trade_date")) == eff_d8)]
+            c_execs = [_proj_rec(r) for r in (day_executions or []) if isinstance(r, dict) and (not r.get("trade_date") or _d8(r.get("trade_date")) == eff_d8)]
+            c_ibars = [_proj_ibar(b) for b in ((intraday_by_code or {}).get(sym) or []) if isinstance(b, dict)]
             res = grade_tomorrow_call(
                 call, day_bar=day_bar, prev_close=prev_close, pre_close=pre_c, avg_vol_5d=avg_vol_5d,
-                day_orders=day_orders, day_executions=day_executions,
-                intraday_bars=(intraday_by_code or {}).get(sym),
+                day_orders=c_orders, day_executions=c_execs,
+                intraday_bars=c_ibars,
                 held_qty=(positions_qty_by_code or {}).get(sym),
+                qfq_scale=s_rel, qfq_offset=b_rel, prev_raw_close=prev_raw_c,
             )
             res["graded_on"] = _d8_iso(td8)
             res["written_on"] = written_d8

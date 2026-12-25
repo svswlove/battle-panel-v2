@@ -78,28 +78,53 @@ def _compute_excursion(
     if md8 and exit_date == md8 and mhm < 1500:
         ex_hm = min(ex_hm, mhm) if ex_hm is not None else mhm
     hold_bars, post_bars = [], []
+    entry_dbar = exit_dbar = None
     for b in bars:
         if isinstance(b, dict) and (bd := _d8(b.get("trade_date") or b.get("date") or b.get("t"))):
             if md8 and bd > md8:
                 continue
+            if bd == entry_date:
+                entry_dbar = b
+            if bd == exit_date:
+                exit_dbar = b
             if entry_date <= bd <= exit_date:
                 hb = b
                 if callable(iw_fn):
                     lo_hm = en_hm if (bd == entry_date and en_hm is not None and en_hm > 930) else None
                     hi_hm = ex_hm if (bd == exit_date and ex_hm is not None and ex_hm < 1500) else None
-                    if (lo_hm is not None or hi_hm is not None) and (ib := iw_fn(ts_code, bd, min_hm=lo_hm, max_hm=hi_hm)) is not None:
-                        hb = ib
+                    if lo_hm is not None or hi_hm is not None:
+                        try:
+                            ib = iw_fn(ts_code, bd, min_hm=lo_hm, max_hm=hi_hm, ref_daily_bar=b)
+                        except TypeError:
+                            ib = iw_fn(ts_code, bd, min_hm=lo_hm, max_hm=hi_hm)
+                        if ib is not None:
+                            hb = ib
                 hold_bars.append(hb)
             elif bd > exit_date:
                 post_bars.append(b)
+
+    def _reanchor_px(px: float, dbar: dict[str, Any] | None) -> float:
+        if not isinstance(dbar, dict):
+            return px
+        rc, ac = float(dbar.get("raw_close") or 0.0), float(dbar.get("close") or 0.0)
+        rh, rl = float(dbar.get("raw_high") or 0.0), float(dbar.get("raw_low") or 0.0)
+        ah, al = float(dbar.get("high") or 0.0), float(dbar.get("low") or 0.0)
+        if rc <= 0 or ac <= 0 or (abs(ac - rc) <= 1e-6 and abs(ah - rh) <= 1e-6):
+            return px
+        s = ((ah - al) / (rh - rl)) if (rh - rl > 1e-4 and ah > al) else (ac / rc)
+        adj = px * s + (ac - rc * s)
+        return adj if adj > 0 else px
+
+    q_entry = _reanchor_px(entry_price, entry_dbar or (hold_bars[0] if hold_bars else None))
+    q_exit = _reanchor_px(exit_price, exit_dbar or (hold_bars[-1] if hold_bars else None))
     mae = mfe = post_mfe = hold_tdays = None
     if hold_bars:
-        min_lo = min(min(float(b.get("raw_low") or b.get("low") or b.get("l") or entry_price) for b in hold_bars), entry_price, exit_price)
-        max_hi = max(max(float(b.get("raw_high") or b.get("high") or b.get("h") or entry_price) for b in hold_bars), entry_price, exit_price)
-        mae, mfe, hold_tdays = round(min(0.0, (min_lo / entry_price - 1.0) * 100.0), 2), round(max(0.0, (max_hi / entry_price - 1.0) * 100.0), 2), max(0, len(hold_bars) - 1)
+        min_lo = min(min(float(b.get("low") or b.get("l") or b.get("raw_low") or q_entry) for b in hold_bars), q_entry, q_exit)
+        max_hi = max(max(float(b.get("high") or b.get("h") or b.get("raw_high") or q_entry) for b in hold_bars), q_entry, q_exit)
+        mae, mfe, hold_tdays = round(min(0.0, (min_lo / q_entry - 1.0) * 100.0), 2), round(max(0.0, (max_hi / q_entry - 1.0) * 100.0), 2), max(0, len(hold_bars) - 1)
     p5 = post_bars[:5]
-    if p5 and (max_after := max(float(b.get("raw_high") or b.get("high") or b.get("h") or 0.0) for b in p5)) > 0:
-        post_mfe = round(max(0.0, (max_after / exit_price - 1.0) * 100.0), 2)
+    if p5 and (max_after := max(float(b.get("high") or b.get("h") or b.get("raw_high") or 0.0) for b in p5)) > 0:
+        post_mfe = round(max(0.0, (max_after / q_exit - 1.0) * 100.0), 2)
     comp_days = sum(1 for b in p5 if not (md8 and _d8(b.get("trade_date") or b.get("date")) == md8 and mhm < 1500))
     win_complete = (comp_days >= 5) if md8 else bool(p5)
     return mae, mfe, post_mfe, hold_tdays, comp_days, win_complete

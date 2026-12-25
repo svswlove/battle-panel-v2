@@ -11,6 +11,7 @@ from typing import Any
 from fastapi import APIRouter, HTTPException
 
 from app.core import paths as _paths
+from app.shared.arena_qfq import qfq_price_on_date
 from app.shared.plugin_kit import load_sibling_module
 
 _STORE = load_sibling_module(__file__, __package__ or "", "agent_arena", "store")
@@ -141,6 +142,22 @@ def build_campaign_detail(
     start_d8 = _RDATA.d8(rec.get("start_date") or rm.get("start_date") or (eq_pts[0]["date"] if eq_pts else ""))
     end_d8 = _RDATA.d8(fs.get("end_date") or st.get("trade_date") or rec.get("trade_date") or (eq_pts[-1]["date"] if eq_pts else start_d8))
     kline_by_code = _RDATA.load_campaign_kline_bars(ctx, ordered_codes, start_d8, end_d8)
+    for c in ordered_codes:
+        cbars = kline_by_code.get(c) or []
+        if not cbars:
+            continue
+        adj_stops: list[float] = []
+        for mk in markers_by_code[c]:
+            md8 = _RDATA.d8(mk.get("trade_date"))
+            if (mp := _RDATA.sf(mk.get("price"))) and mp > 0:
+                mk["price"] = qfq_price_on_date(cbars, md8, mp, decimals=3) or mp
+            if (msl := _RDATA.sf(mk.get("stop_loss_1r"))) and msl > 0:
+                qsl = qfq_price_on_date(cbars, md8, msl, decimals=3) or msl
+                mk["stop_loss_1r"] = qsl
+                if qsl not in adj_stops:
+                    adj_stops.append(qsl)
+        if adj_stops:
+            stops_by_code[c] = adj_stops
 
     stocks = [
         {

@@ -10,6 +10,7 @@ from fastapi import APIRouter, HTTPException, Query
 
 from app.core import paths as _paths
 from app.shared.arena_call_grader import grade_due_calls
+from app.shared.arena_qfq import load_qfq_bars_from_track_pool
 from app.shared.arena_evolution_math import (
     build_daily_regime_series,
     build_position_episodes,
@@ -29,28 +30,25 @@ _PERF = load_sibling_module(__file__, __package__ or "", "agent_arena", "perform
 _STORE = load_sibling_module(__file__, __package__ or "", "agent_arena", "store")
 
 
-def _load_kline_bars(ctx: Any, codes: list[str], *, min_date: str = "") -> dict[str, list[dict[str, Any]]]:
-    clean = sorted({str(c or "").strip().upper() for c in codes if c})
-    if not clean or ctx is None or not hasattr(ctx, "db_read"):
+def _load_kline_bars(ctx: Any, codes: list[str], *, min_date: str = "", anchor_date: str = "") -> dict[str, list[dict[str, Any]]]:
+    return load_qfq_bars_from_track_pool(ctx, codes, min_date=min_date, anchor_date=anchor_date)
+
+
+def _load_call_intraday_bars(ctx: Any, journal_rows: list[dict[str, Any]], eff_today: str) -> dict[str, list[dict[str, Any]]]:
+    quotes_mod = getattr(ctx, "quotes", None) if ctx is not None else None
+    if quotes_mod is None or not eff_today:
         return {}
+    syms: set[str] = set()
+    for j in (journal_rows or [])[-4:]:
+        if isinstance(j, dict) and norm_d8(j.get("trade_date") or j.get("ts")) < eff_today:
+            for c in (j.get("tomorrow_calls") or []):
+                if isinstance(c, dict) and (sym := str(c.get("symbol") or c.get("ts_code") or "").strip().upper()):
+                    syms.add(sym)
     out: dict[str, list[dict[str, Any]]] = {}
-    with contextlib.suppress(Exception):
-        conn = ctx.db_read("track_pool.db")
-        try:
-            ph = ",".join("?" for _ in clean)
-            params: list[Any] = list(clean)
-            sql = f"SELECT ts_code, trade_date, open, high, low, close, vol, amount FROM kline WHERE ts_code IN ({ph})"
-            if min_date:
-                sql += " AND trade_date >= ?"
-                params.append(norm_d8(min_date))
-            sql += " ORDER BY ts_code, trade_date ASC"
-            for r in conn.execute(sql, params).fetchall():
-                out.setdefault(str(r[0]).upper(), []).append({
-                    "ts_code": str(r[0]).upper(), "trade_date": norm_d8(r[1]),
-                    "open": r[2], "high": r[3], "low": r[4], "close": r[5], "vol": r[6], "amount": r[7],
-                })
-        finally:
-            conn.close()
+    for sym in sorted(syms):
+        rows = _ALPHA._load_minute_bars_cached(quotes_mod, sym, eff_today)  # noqa: SLF001
+        if rows:
+            out[sym] = [{"time": hm, "low": px, "price": px} for hm, px, _ in rows]
     return out
 
 
@@ -203,7 +201,7 @@ def build_evolution_report(
             if isinstance(c, dict) and (c.get("symbol") or c.get("ts_code")):
                 codes.add(str(c.get("symbol") or c.get("ts_code")).upper())
 
-    bars_by_code = _load_kline_bars(ctx, list(codes))
+    bars_by_code = _load_kline_bars(ctx, list(codes), anchor_date=eff_today)
     price_fn = _make_price_fn(bars_by_code)
 
     episodes = build_position_episodes(
@@ -248,11 +246,13 @@ def build_evolution_report(
     )
     untagged_rate = round(untagged_cnt / len(buy_decs) * 100.0, 1) if buy_decs else 0.0
 
-    day_orders = [d for d in decs if isinstance(d, dict) and norm_d8(d.get("trade_date")) == eff_today and str(d.get("action") or "").upper() in ("BUY", "SELL")]
-    day_execs = [e for e in execs if isinstance(e, dict) and norm_d8(e.get("trade_date")) == eff_today]
+    day_orders = [d for d in decs if isinstance(d, dict) and str(d.get("action") or "").upper() in ("BUY", "SELL")]
+    day_execs = [e for e in execs if isinstance(e, dict)]
+    intraday_map = _load_call_intraday_bars(ctx, journal_rows, eff_today)
     graded_calls = grade_due_calls(
         journal_rows, today_date8=eff_today, bars_by_code=bars_by_code,
-        day_orders=day_orders, day_executions=day_execs, positions_qty_by_code=pos_qty_map,
+        day_orders=day_orders, day_executions=day_execs,
+        intraday_by_code=intraday_map, positions_qty_by_code=pos_qty_map,
     )
 
     disc_sum = _DISC.build_discipline_audit(ctx, store, seat, sim_base_dir=sim_dir, events=events)["summary"]

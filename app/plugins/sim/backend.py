@@ -83,7 +83,7 @@ def _resolve_order_market(ctx: Any, md: SimMarketData, state: dict[str, Any], ts
     mode = str(state.get("mode") or "live_paper")
     if mode != "live_paper":
         d8, hms, sid = str(state.get("trade_date") or today8()), str(state.get("sim_time") or "15:00:00"), str(state.get("uid") or "default")
-        pack = md.get_bars_with_intraday_synthesis(ts_code, d8, hms, limit=5, adjust="raw", session_id=sid)
+        pack = md.get_bars_with_intraday_synthesis(ts_code, d8, hms, limit=5, adjust="qfq_at_asof", session_id=sid)
         pc, nm = pack.get("prev_close"), pack.get("name") or md.get_stock_name(ts_code) or ts_code
         bar = build_spot_bar_from_pack(pack, hms, prev_close=pc, ts_code=ts_code, name=nm) if mode == "tm_campaign" else build_instant_exec_bar(pack, hms)
         return None, bar, pc, {"ts_code": ts_code, "name": nm, "last": pack.get("last_price"), "prev_close": pc, "limit_up": pack.get("limit_up"), "limit_down": pack.get("limit_down"), "source": "sim:market_data"}
@@ -98,8 +98,9 @@ def _resolve_order_market(ctx: Any, md: SimMarketData, state: dict[str, Any], ts
     if raw_q and raw_q.get("last"):
         q5 = _paper_bridge.SimPaperServiceAdapter._normalize_quote5(raw_q)  # noqa: SLF001
         return q5, None, q5.get("prev_close"), {"ts_code": ts_code, "name": nm, "last": q5["last"], "prev_close": q5.get("prev_close"), "limit_up": raw_q.get("limit_up"), "limit_down": raw_q.get("limit_down"), "fresh": q5.get("fresh", True), "source": str(raw_q.get("source") or raw_q.get("src") or "ctx.quotes")}
-    if bars := md.get_daily_bars(ts_code, today8(), limit=2, adjust="raw"):
-        pc, last_px = (float(bars[-2]["raw_close"]) if len(bars) >= 2 else float(bars[-1]["raw_open"])), float(bars[-1]["raw_close"])
+    if bars := md.get_daily_bars(ts_code, today8(), limit=2, adjust="qfq_at_asof"):
+        pc = float(bars[-2].get("close") or bars[-2].get("raw_close") or 0.0) if len(bars) >= 2 else float(bars[-1].get("open") or bars[-1].get("raw_open") or 0.0)
+        last_px = float(bars[-1].get("close") or bars[-1].get("raw_close") or 0.0)
         return {"last": last_px, "prev_close": pc, "ask1_p": last_px, "ask1_v": 0.0, "bid1_p": last_px, "bid1_v": 0.0, "fresh": False}, None, pc, {"ts_code": ts_code, "name": nm, "last": last_px, "prev_close": pc, "fresh": False, "source": "local_daily_fallback"}
     return None, None, None, {"ts_code": ts_code, "name": nm, "last": None, "source": "unavailable"}
 

@@ -79,9 +79,10 @@ def get_backtest_bars_op(
             details={"fix_hint": f"日线传 'd'、周线传 'w'、月线传 'm'、单日分时传 '1m'、五日分时传 '5d_1m'。"},
         )
     lim = max(1, min(MAX_BACKTEST_BARS, int(limit or 120)))
-    adj = str(adjust or "qfq").strip().lower()
-    if adj not in ("qfq", "hfq", "none", ""):
-        raise ArenaValidationError("adjust 仅支持 'qfq' / 'hfq' / 'none'", error_code="invalid_adjust")
+    adj_raw = str(adjust or "qfq").strip().lower()
+    if adj_raw not in ("qfq", ""):
+        raise ArenaValidationError("价格统一使用前复权，adjust 仅支持 'qfq'", error_code="invalid_adjust")
+    adj = "qfq"
 
     _, mode, sim_session, camp = _replay_ops.resolve_replay_context(storage, seat, replay_uid)
     blind_spec = (camp.get("blind_spec") if isinstance(camp, dict) and camp.get("blind_mode") else None)

@@ -11,6 +11,7 @@ from typing import Any
 
 from app.core import paths as _paths
 from app.plugins.agent_arena import store as _store
+from app.shared.arena_qfq import load_qfq_bars_from_track_pool, qfq_price_on_date
 
 _VIOLATION_FLAGS: frozenset[str] = frozenset({"SELF_CONTRACT_SINGLE_CAP", "SELF_CONTRACT_TOTAL_CAP", "SELF_CONTRACT_SL_WIDE", "SELF_CONTRACT_1R_EQUITY"})
 _PROTECTIVE_COND_TYPES: frozenset[str] = frozenset({"stop_loss", "trailing_sell", "ma5_break"})
@@ -57,29 +58,16 @@ def parse_horizon_days(horizon: Any) -> int | None:
     return None
 
 
-def _load_daily_ohlc_map(ctx: Any, codes: list[str]) -> dict[str, list[tuple[str, float, float]]]:
-    """从 track_pool.db 只读加载 [(trade_date, low, close), ...]，兼容精简测试表结构。"""
-    uniq = sorted({c for c in codes if c})
+def _load_daily_ohlc_map(ctx: Any, codes: list[str]) -> tuple[dict[str, list[tuple[str, float, float]]], dict[str, list[dict[str, Any]]]]:
+    """从 track_pool.db 只读加载统一前复权 [(trade_date, low, close), ...] 与原始带因子序列。"""
+    qfq_map = load_qfq_bars_from_track_pool(ctx, codes)
     out: dict[str, list[tuple[str, float, float]]] = defaultdict(list)
-    if not uniq or ctx is None or not hasattr(ctx, "db_read"):
-        return out
-    with contextlib.suppress(Exception):
-        conn = ctx.db_read("track_pool.db")
-        try:
-            cols = {str(r[1]).lower() for r in conn.execute("PRAGMA table_info(kline)").fetchall()}
-            has_low = "low" in cols
-            ph = ",".join("?" for _ in uniq)
-            sel = "ts_code, trade_date, low, close" if has_low else "ts_code, trade_date, close, close"
-            sql = f"SELECT {sel} FROM kline WHERE ts_code IN ({ph}) ORDER BY ts_code, trade_date ASC"
-            for r in conn.execute(sql, uniq).fetchall():
-                cl = _sf(r[3])
-                lo = _sf(r[2]) or cl
-                d8 = _d8(r[1])
-                if d8 and cl is not None and cl > 0:
-                    out[str(r[0])].append((d8, float(lo if lo and lo > 0 else cl), float(cl)))
-        finally:
-            conn.close()
-    return out
+    for code, bars in qfq_map.items():
+        for b in bars:
+            cl, lo, td = _sf(b.get("close")), _sf(b.get("low")), _d8(b.get("trade_date"))
+            if td and cl is not None and cl > 0:
+                out[code].append((td, float(lo if lo and lo > 0 else cl), float(cl)))
+    return out, qfq_map
 
 
 def _trading_days_between(series: list[tuple[str, float, float]], start_d8: str, end_d8: str) -> tuple[int, list[tuple[str, float, float]]]:
@@ -127,7 +115,8 @@ def _cond_threshold(co: dict[str, Any] | None, note_s: str = "", explicit_type: 
 
 def _build_audit_items_for_universe(
     *, uid: str, mode: str, scope_label: str, sim_dir: Path, all_events: list[dict[str, Any]],
-    ohlc_map: dict[str, list[tuple[str, float, float]]], live_quotes: dict[str, float], stock_names: dict[str, str],
+    ohlc_map: dict[str, list[tuple[str, float, float]]], qfq_bars_map: dict[str, list[dict[str, Any]]],
+    live_quotes: dict[str, float], stock_names: dict[str, str],
 ) -> tuple[list[dict[str, Any]], int, int, int, int]:
     u_dir = sim_dir / "universes" / uid
     st = _store.read_json_safe(u_dir / "state.json", None) or {}
@@ -225,15 +214,18 @@ def _build_audit_items_for_universe(
     for ex in ordered_execs:
         code = str(ex.get("ts_code") or "").upper()
         side = str(ex.get("side") or "").upper()
-        qty, px = int(ex.get("qty") or 0), _sf(ex.get("price")) or 0.0
+        qty, raw_px = int(ex.get("qty") or 0), _sf(ex.get("price")) or 0.0
         d8 = _d8(ex.get("trade_date"))
-        if not code or qty <= 0 or px <= 0:
+        if not code or qty <= 0 or raw_px <= 0:
             continue
+        cbars = qfq_bars_map.get(code)
+        px = qfq_price_on_date(cbars, d8, raw_px) or raw_px
         if side == "BUY":
             dec = dec_by_order.get(str(ex.get("order_id") or "")) or {}
             sb_q = submit_by_key.get((d8, code))
             sb = sb_q.popleft() if sb_q else {}
-            sl = _sf(ex.get("stop_loss_1r")) or _sf(dec.get("stop_loss_1r")) or _sf(sb.get("stop_loss_1r"))
+            raw_sl = _sf(ex.get("stop_loss_1r")) or _sf(dec.get("stop_loss_1r")) or _sf(sb.get("stop_loss_1r"))
+            sl = qfq_price_on_date(cbars, d8, raw_sl) if raw_sl is not None else None
             hz = str(sb.get("horizon") or ex.get("logic_tag") or dec.get("logic_tag") or "")
             flags = set(ex.get("discipline_flags") or []) | set(dec.get("discipline_flags") or []) | set((sb.get("discipline") or {}).get("flag_codes") or [])
             for b in (sb.get("style_breaches") or []):
@@ -252,7 +244,8 @@ def _build_audit_items_for_universe(
             lots_all.append(lot)
             open_q[code].append(lot)
         elif side == "SELL":
-            is_auto_cond, c_trig_px, c_type = _match_auto_prot_sell(ex, code, d8, qty)
+            is_auto_cond, raw_c_trig, c_type = _match_auto_prot_sell(ex, code, d8, qty)
+            c_trig_px = qfq_price_on_date(cbars, d8, raw_c_trig) if raw_c_trig is not None else None
             rem = qty
             sell_fps = (_sf(ex.get("fee")) or 0.0) / qty
             while rem > 0 and open_q[code]:
@@ -531,7 +524,7 @@ def build_discipline_audit(
             if ex.get("ts_code"):
                 all_codes.add(str(ex["ts_code"]).upper())
 
-    ohlc_map = _load_daily_ohlc_map(ctx, sorted(all_codes))
+    ohlc_map, qfq_bars_map = _load_daily_ohlc_map(ctx, sorted(all_codes))
     live_quotes: dict[str, float] = {}
     quotes_mod = getattr(ctx, "quotes", None)
     if quotes_mod is not None and hasattr(quotes_mod, "order_quote"):
@@ -549,7 +542,8 @@ def build_discipline_audit(
     for uid, mode, lbl in scopes:
         u_items, u_lots, u_comp, u_wash, u_ac = _build_audit_items_for_universe(
             uid=uid, mode=mode, scope_label=lbl, sim_dir=sim_dir,
-            all_events=all_events, ohlc_map=ohlc_map, live_quotes=live_quotes, stock_names=names,
+            all_events=all_events, ohlc_map=ohlc_map, qfq_bars_map=qfq_bars_map,
+            live_quotes=live_quotes, stock_names=names,
         )
         all_items.extend(u_items)
         total_lots += u_lots

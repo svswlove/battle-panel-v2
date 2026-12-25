@@ -302,7 +302,7 @@ def build_mcp_server(service: ArenaService, *, default_token: str | None = None)
         replay_uid: str | None = None,
         token: str | None = None,
     ) -> dict[str, Any]:
-        """只读拉取严格截断于 end_date（零未来函数泄露）的历史 K 线（支持 1~20 只代码，period: d/w/m/1m/5d_1m，最高 500 根），供外部 Agent 私有回测策略。"""
+        """只读拉取严格截断于 end_date（零未来函数泄露、价格统一使用前复权 qfq）的历史 K 线（支持 1~20 只代码，period: d/w/m/1m/5d_1m，最高 500 根），供外部 Agent 私有回测策略。"""
         return _run(
             "get_backtest_bars", token, ts_codes=ts_codes, end_date=end_date,
             period=period, limit=limit, adjust=adjust, replay_uid=replay_uid,

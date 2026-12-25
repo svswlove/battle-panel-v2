@@ -370,8 +370,8 @@ def _scan_sim_alerts(store: SimStore, md: SimMarketData, uid: str, d8: str, prev
     for c in needed_codes:
         pack = md.get_intraday_bars(c, d8, as_of_time=tgt_hm, freq="auto", session_id=uid)
         bars_by_code[c] = blist = list(pack.get("bars") or [])
-        hist = md.get_daily_bars(c, d8, limit=1, adjust="raw", strict_before=True, session_id=uid)
-        prev_close_by_code[c] = float(hist[-1]["raw_close"]) if hist else (float(pack["prev_close"]) if pack.get("prev_close") else None)
+        hist = md.get_daily_bars(c, d8, limit=1, adjust="qfq_at_asof", strict_before=True, session_id=uid)
+        prev_close_by_code[c] = float(hist[-1].get("close") or hist[-1].get("raw_close") or 0.0) if hist else (float(pack["prev_close"]) if pack.get("prev_close") else None)
         cmap, dlmap, hms_c, run_low = {}, {}, [], float("inf")
         for b in blist:
             hm, lo = int(b["hhmm"]), float(b["low"])
@@ -461,8 +461,8 @@ def _scan_breakpoints(state: dict[str, Any], md: SimMarketData, d8: str, prev_hm
     uid, monitored, events = str(state.get("uid") or "default"), _collect_monitored_codes(state), []
     _ev = lambda hm, t_lbl, kind, code, name, detail, **ex: events.append({"hhmm": hm, "time": t_lbl, "kind": kind, "ts_code": code, "name": name, "detail": detail, **ex})
     for code in monitored[:20]:
-        name, hist = md.get_stock_name(code) or code, md.get_daily_bars(code, d8, limit=2, adjust="raw", strict_before=True, session_id=uid)
-        prev_c = float(hist[-1]["raw_close"]) if hist else None
+        name, hist = md.get_stock_name(code) or code, md.get_daily_bars(code, d8, limit=2, adjust="qfq_at_asof", strict_before=True, session_id=uid)
+        prev_c = float(hist[-1].get("close") or hist[-1].get("raw_close") or 0.0) if hist else None
         lim_up, lim_dn = calc_limit_prices(prev_c, code, name) if (prev_c and prev_c > 0) else (None, None)
         eps, all_bars = tick_size(code) * 0.5, list(md.get_intraday_bars(code, d8, as_of_time=tgt_hm, freq="auto", session_id=uid).get("bars") or [])
         if prev_hm < 930 <= tgt_hm and not any(int(b.get("hhmm") or 0) == 930 for b in all_bars):
@@ -512,7 +512,7 @@ def _process_pending_and_conds(state: dict[str, Any], store: SimStore, md: SimMa
 
     def _get_step_bars(code: str) -> tuple[list[dict[str, Any]], float | None, list[float]]:
         if code not in pack_cache:
-            pack = pack_cache[code] = md.get_bars_with_intraday_synthesis(code, d8, hms, limit=10, adjust="raw", session_id=uid)
+            pack = pack_cache[code] = md.get_bars_with_intraday_synthesis(code, d8, hms, limit=10, adjust="qfq_at_asof", session_id=uid)
             intra_all = pack.get("intraday_bars") or []
             if prev_hm is not None:
                 s_bars = [b for b in intra_all if prev_hm < int(b.get("hhmm") or 0) <= final_hm and is_bar_in_trading_session(int(b.get("hhmm") or 0))]
@@ -851,7 +851,7 @@ def _build_amv_live_replay(store: SimStore, md: SimMarketData, sim_ctx: SimConte
         for code, pos in (st.get("positions") or {}).items():
             if not isinstance(pos, dict) or int(pos.get("qty") or 0) <= 0:
                 continue
-            cost, pk = float(pos.get("avg_cost") or 0.0), md.get_bars_with_intraday_synthesis(code, d8, hms, limit=3, adjust="raw", session_id=sid)
+            cost, pk = float(pos.get("avg_cost") or 0.0), md.get_bars_with_intraday_synthesis(code, d8, hms, limit=3, adjust="qfq_at_asof", session_id=sid)
             px, sl = (float(pk["last_price"]) if pk.get("last_price") else float(pos.get("last_price") or cost)), pos.get("stop_loss_1r")
             holdings.append({"code": code, "name": pos.get("name") or md.get_stock_name(code) or code, "qty": int(pos["qty"]), "price": round(px, 3), "cost": round(cost, 3), "pnl_pct": calc_return_pct(px, cost) if px > 0 else 0.0, "stop_price": round(float(sl), 3) if sl is not None else None, "dist_stop_pct": calc_return_pct(px, float(sl)) if (sl is not None and float(sl) > 0 and px > 0) else None})
     indices_out = []
@@ -1014,8 +1014,8 @@ def register_sim_hooks(ctx: Any, store: SimStore, md: SimMarketData) -> dict[str
             ck = (sid, ts, d8, w_daily)
             if (hit := _stock_aux_cache.get(ck)) is not None:
                 return hit
-            hist = md.get_daily_bars(ts, d8, limit=6, adjust="raw", strict_before=True, session_id=sid)
-            prev_c = float(hist[-1]["raw_close"]) if hist else None
+            hist = md.get_daily_bars(ts, d8, limit=6, adjust="qfq_at_asof", strict_before=True, session_id=sid)
+            prev_c = float(hist[-1].get("close") or hist[-1].get("raw_close") or 0.0) if hist else None
             lu, ld = calc_limit_prices(prev_c, ts, md.get_stock_name(ts)) if (prev_c and prev_c > 0) else (None, None)
             val = {"avg5": round(sum(float(b.get("volume") or 0.0) / 100.0 for b in hist[-5:]) / 5.0, 2) if len(hist) >= 5 else None, "circ": _query_free_float(md, ts, w_daily), "limit_up": lu, "limit_down": ld}
             if len(_stock_aux_cache) > 2048:
@@ -1024,8 +1024,8 @@ def register_sim_hooks(ctx: Any, store: SimStore, md: SimMarketData) -> dict[str
             return val
 
         def _intra_with_pc(ts: str, td: str, cut: str) -> tuple[list[dict[str, Any]], float | None]:
-            pack, hist = md.get_intraday_bars(ts, td, as_of_time=cut, freq="auto", session_id=sid), md.get_daily_bars(ts, td, limit=1, adjust="raw", strict_before=True, session_id=sid)
-            return list(pack.get("bars") or []), (float(hist[-1]["raw_close"]) if hist else pack.get("prev_close"))
+            pack, hist = md.get_intraday_bars(ts, td, as_of_time=cut, freq="auto", session_id=sid), md.get_daily_bars(ts, td, limit=1, adjust="qfq_at_asof", strict_before=True, session_id=sid)
+            return list(pack.get("bars") or []), (float(hist[-1].get("close") or hist[-1].get("raw_close") or 0.0) if hist else pack.get("prev_close"))
         if method == "live_snapshot":
             raw_codes = args[0] if args else kwargs.get("codes")
             if isinstance(raw_codes, str):
@@ -1046,7 +1046,7 @@ def register_sim_hooks(ctx: Any, store: SimStore, md: SimMarketData) -> dict[str
                     if td_br.get(fk) is not None:
                         out_q[ts] = {"code": ts, "price": float(td_br[fk]), "last": float(td_br[fk]), "pre_close": float(pr_br[fk]) if pr_br.get(fk) is not None else None, "open": float(td_br[ok]) if td_br.get(ok) is not None else 0.0, "high": float(td_br[hk]) if td_br.get(hk) is not None else None, "low": float(td_br[lk]) if td_br.get(lk) is not None else (None if ts == "880005.SH" else 0.0), "volume": 0.0, "amount": (float(td_br["amount"]) if td_br.get("amount") is not None else None) if ts == "880005.SH" else 0.0, "pct": None, "change_pct": None, "pct_5m": None, "pct_5m_source": None, "vol_avg20": None, "quote_time": hms, "asof": asof_s, "source": "sim:replay"}
                     continue
-                pack = md.get_bars_with_intraday_synthesis(ts, d8, hms, limit=5, adjust="raw", session_id=sid)
+                pack = md.get_bars_with_intraday_synthesis(ts, d8, hms, limit=5, adjust="qfq_at_asof", session_id=sid)
                 if (px := pack.get("last_price")) is None or float(px) <= 0:
                     continue
                 pre, tbar = pack.get("prev_close"), pack.get("today_bar") or {}
@@ -1055,13 +1055,13 @@ def register_sim_hooks(ctx: Any, store: SimStore, md: SimMarketData) -> dict[str
                 out_q[ts] = {"code": ts, "price": px_r, "last": px_r, "pre_close": round(float(pre), 4) if pre else None, "pct": calc_return_pct(float(px), float(pre)) if has_pre else None, "change_pct": round((float(px) - float(pre)) / float(pre) * 100.0, 4) if has_pre else None, "pct_5m": pct_5m, "pct_5m_source": "sim:1m" if pct_5m is not None else None, "open": tbar.get("open"), "high": tbar.get("high"), "low": tbar.get("low"), "volume": vol_lots, "vol_avg20": md.compute_vol_avg20_lots(ts, d8, session_id=sid), "amount": tbar.get("amount"), "quote_time": hms, "asof": asof_s, "source": "sim:replay"}
             return {"trade_date": d8, "asof": asof_s, "phase": _live_quote_phase(hms), "frozen_close": parse_hhmm(hms) >= 1500, "source": "sim:replay", "count": len(out_q), "quotes": out_q}
         if method == "depth":
-            return _synth_depth_record(ts0, md.get_bars_with_intraday_synthesis(ts0, d8, hms, limit=5, adjust="raw", session_id=sid)) if ts0 else None
+            return _synth_depth_record(ts0, md.get_bars_with_intraday_synthesis(ts0, d8, hms, limit=5, adjust="qfq_at_asof", session_id=sid)) if ts0 else None
         if method == "stock_aux":
             return _cached_stock_aux(ts0)
         if method == "order_metrics":
             return _compute_atr14_ma5(md.get_daily_bars(ts0, w_daily, limit=35, adjust="qfq_at_asof", session_id=sid)) if ts0 else {"atr14": None, "ma5": None}
         if method == "order_quote":
-            if not ts0 or (rec := _synth_depth_record(ts0, pack := md.get_bars_with_intraday_synthesis(ts0, d8, hms, limit=35, adjust="raw", session_id=sid))) is None:
+            if not ts0 or (rec := _synth_depth_record(ts0, pack := md.get_bars_with_intraday_synthesis(ts0, d8, hms, limit=35, adjust="qfq_at_asof", session_id=sid))) is None:
                 return {}
             metrics, pre, last = _compute_atr14_ma5(pack.get("bars") or []), pack.get("prev_close"), float(rec.last_price)
             ch = round(last - float(pre), 3) if pre else None

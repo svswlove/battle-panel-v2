@@ -7,6 +7,7 @@ import datetime as _dt
 from collections import defaultdict, deque
 from typing import Any
 
+from app.shared.arena_qfq import load_qfq_bars_from_track_pool
 from app.shared.plugin_kit import load_sibling_module
 
 _CAMP = load_sibling_module(__file__, __package__ or "", "agent_arena", "campaigns")
@@ -61,49 +62,25 @@ def _shift_d8(val: str, days: int) -> str:
 
 
 def load_campaign_kline_bars(ctx: Any, codes: list[str], start_d8: str, end_d8: str) -> dict[str, list[dict[str, Any]]]:
-    """只读从 track_pool.db 拉取本局涉及标的的日线 OHLCV（兼容精简测试库结构）。"""
+    """只读从 track_pool.db 拉取本局涉及标的的统一前复权（锚定 end_d8）日线 OHLCV（兼容精简测试库结构）。"""
     uniq = [c for c in dict.fromkeys(str(x or "").upper() for x in codes if x)][:12]
-    out: dict[str, list[dict[str, Any]]] = {}
     if not uniq or ctx is None or not hasattr(ctx, "db_read"):
-        return out
+        return {}
     lo_d8 = _shift_d8(start_d8, -28) if start_d8 else ""
     hi_d8 = _shift_d8(end_d8 or start_d8, 7) if (end_d8 or start_d8) else ""
-    with contextlib.suppress(Exception):
-        conn = ctx.db_read("track_pool.db")
-        try:
-            cols = {str(r[1]).lower() for r in conn.execute("PRAGMA table_info(kline)").fetchall()}
-            if not {"ts_code", "trade_date", "close"}.issubset(cols):
-                return out
-            sel_o = "open" if "open" in cols else "close"
-            sel_h = "high" if "high" in cols else "close"
-            sel_l = "low" if "low" in cols else "close"
-            sel_v = "vol" if "vol" in cols else "0"
-            ph = ",".join("?" for _ in uniq)
-            sql = f"SELECT ts_code, trade_date, {sel_o}, {sel_h}, {sel_l}, close, {sel_v} FROM kline WHERE ts_code IN ({ph})"
-            params: list[Any] = list(uniq)
-            if lo_d8:
-                sql += " AND trade_date >= ?"
-                params.append(lo_d8)
-            if hi_d8:
-                sql += " AND trade_date <= ?"
-                params.append(hi_d8)
-            sql += " ORDER BY ts_code, trade_date ASC"
-            for r in conn.execute(sql, params).fetchall():
-                code, td, cl = str(r[0]).upper(), d8(r[1]), sf(r[5])
-                if not td or cl is None or cl <= 0:
-                    continue
-                op = sf(r[2]) or cl
-                hi = sf(r[3]) or max(op, cl)
-                lo = sf(r[4]) or min(op, cl)
-                out.setdefault(code, []).append({
-                    "date": td, "label": fmt_d8(td)[5:], "open": round(op, 3),
-                    "high": round(hi, 3), "low": round(lo, 3), "close": round(cl, 3), "vol": round(sf(r[6]) or 0.0, 2),
-                })
-        finally:
-            conn.close()
-    for code in list(out.keys()):
-        if len(out[code]) > 65:
-            out[code] = out[code][-65:]
+    qfq_map = load_qfq_bars_from_track_pool(ctx, uniq, min_date=lo_d8, max_date=hi_d8, anchor_date=end_d8 or hi_d8)
+    out: dict[str, list[dict[str, Any]]] = {}
+    for code, bars in qfq_map.items():
+        trimmed = bars[-65:] if len(bars) > 65 else bars
+        out[code] = [
+            {
+                "date": b["trade_date"], "label": fmt_d8(b["trade_date"])[5:],
+                "open": b["open"], "high": b["high"], "low": b["low"], "close": b["close"],
+                "vol": round(sf(b.get("vol")) or 0.0, 2),
+                "qfq_scale": b.get("qfq_scale", 1.0), "qfq_offset": b.get("qfq_offset", 0.0),
+            }
+            for b in trimmed
+        ]
     return out
 
 

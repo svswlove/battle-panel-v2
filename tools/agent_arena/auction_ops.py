@@ -107,23 +107,11 @@ def _resolve_ex_right_pre_close(panel: Any, ts: str, target_d8: str, *, sim_sess
     if isinstance(q5_doc, dict) and (not target_d8 or target_d8 == today_d8):
         if (q_pc := _safe_float(q5_doc.get("pre_close"))) is not None and q_pc > 0:
             return round(q_pc, 3)
-    raw_doc = panel._get_optional(f"/api/p/kline/bars/{ts}", params={"limit": 15, "adjust": "raw"}, use_cache=True, sim_session=sim_session)
     qfq_doc = panel._get_optional(f"/api/p/kline/bars/{ts}", params={"limit": 15, "adjust": "qfq"}, use_cache=True, sim_session=sim_session)
-    raw_bars = [b for b in (raw_doc.get("bars") or []) if isinstance(b, dict) and _d8(b.get("date") or b.get("trade_date")) <= target_d8]
-    qfq_map = {_d8(b.get("date") or b.get("trade_date")): b for b in (qfq_doc.get("bars") or []) if isinstance(b, dict)}
-    if len(raw_bars) >= 2 and _d8(raw_bars[-1].get("date") or raw_bars[-1].get("trade_date")) == target_d8:
-        cur_b, prev_b = raw_bars[-1], raw_bars[-2]
-        cur_q, prev_q = qfq_map.get(target_d8), qfq_map.get(_d8(prev_b.get("date") or prev_b.get("trade_date")))
-        rc, qc, pq = _safe_float(cur_b.get("close")), _safe_float((cur_q or {}).get("close")), _safe_float((prev_q or {}).get("close"))
-        if rc and qc and pq and rc > 0 and qc > 0:
-            scale_t = qc / rc
-            if scale_t > 0:
-                return round(pq / scale_t, 3)
-        if (p_rc := _safe_float(prev_b.get("close"))) and p_rc > 0:
-            return round(p_rc, 3)
-    if raw_bars and _d8(raw_bars[-1].get("date") or raw_bars[-1].get("trade_date")) < target_d8:
-        if (p_rc := _safe_float(raw_bars[-1].get("close"))) and p_rc > 0:
-            return round(p_rc, 3)
+    qfq_bars = [b for b in (qfq_doc.get("bars") or []) if isinstance(b, dict) and _d8(b.get("date") or b.get("trade_date")) <= target_d8]
+    prior_bars = [b for b in qfq_bars if _d8(b.get("date") or b.get("trade_date")) < target_d8]
+    if prior_bars and (pq := _safe_float(prior_bars[-1].get("close"))) and pq > 0:
+        return round(pq, 3)
     return round(intra_pc, 3) if (intra_pc and intra_pc > 0) else None
 
 

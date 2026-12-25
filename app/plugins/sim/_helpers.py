@@ -322,6 +322,18 @@ def resolve_order_qty_core(state: dict[str, Any], ts_code: str, side: str, qty_i
         return avail if frac >= 0.99 else (min(avail, max(100, int((avail * frac) // 100) * 100)) if avail >= 100 else avail)
     return 0
 
+def _bar_qfq_affine(dbar: dict[str, Any] | None) -> tuple[float, float]:
+    if not isinstance(dbar, dict):
+        return 1.0, 0.0
+    rc, ac = float(dbar.get("raw_close") or 0.0), float(dbar.get("close") or 0.0)
+    rh, rl = float(dbar.get("raw_high") or 0.0), float(dbar.get("raw_low") or 0.0)
+    ah, al = float(dbar.get("high") or 0.0), float(dbar.get("low") or 0.0)
+    if rc <= 0 or ac <= 0 or (abs(ac - rc) <= 1e-6 and abs(ah - rh) <= 1e-6):
+        return 1.0, 0.0
+    s = ((ah - al) / (rh - rl)) if (rh - rl > 1e-4 and ah > al) else (ac / rc)
+    return s, ac - rc * s
+
+
 def make_price_series_fn(
     md: Any, *, limit: int = 60, session_id: str = "default",
     as_of_date: str | None = None, as_of_time: str | None = None,
@@ -336,11 +348,11 @@ def make_price_series_fn(
         if not eff_e8 or (s_d8 and eff_e8 < s_d8):
             return []
         if ad8 and eff_e8 == ad8 and ahm < 1500 and hasattr(md, "get_bars_with_intraday_synthesis"):
-            pack = md.get_bars_with_intraday_synthesis(code, ad8, ahms, limit=limit, adjust="raw", session_id=session_id)
+            pack = md.get_bars_with_intraday_synthesis(code, ad8, ahms, limit=limit, adjust="qfq_at_asof", session_id=session_id)
             return [b for b in (pack.get("bars") or []) if isinstance(b, dict) and s_d8 <= norm_date8(b.get("trade_date")) <= eff_e8]
-        return [b for b in md.get_daily_bars(code, eff_e8, limit=limit, adjust="raw", session_id=session_id) if s_d8 <= norm_date8(b.get("trade_date")) <= eff_e8]
+        return [b for b in md.get_daily_bars(code, eff_e8, limit=limit, adjust="qfq_at_asof", session_id=session_id) if s_d8 <= norm_date8(b.get("trade_date")) <= eff_e8]
 
-    def _intraday_window_bar(code: str, d8: str, *, min_hm: int | None = None, max_hm: int | None = None) -> dict[str, Any] | None:
+    def _intraday_window_bar(code: str, d8: str, *, min_hm: int | None = None, max_hm: int | None = None, ref_daily_bar: dict[str, Any] | None = None) -> dict[str, Any] | None:
         if not hasattr(md, "get_intraday_bars"):
             return None
         td = norm_date8(d8)
@@ -352,10 +364,12 @@ def make_price_series_fn(
             ibars = [b for b in ibars if int(b.get("hhmm") or 0) <= max_hm]
         if not ibars:
             return None
-        hi = max(float(b.get("raw_high") or b.get("high") or 0.0) for b in ibars)
-        lo = min(float(b.get("raw_low") or b.get("low") or hi) for b in ibars)
-        op, cl = float(ibars[0].get("raw_open") or ibars[0].get("open") or lo), float(ibars[-1].get("raw_close") or ibars[-1].get("close") or hi)
-        return {"trade_date": td, "open": op, "high": hi, "low": lo, "close": cl, "raw_open": op, "raw_high": hi, "raw_low": lo, "raw_close": cl}
+        r_hi = max(float(b.get("raw_high") or b.get("high") or 0.0) for b in ibars)
+        r_lo = min(float(b.get("raw_low") or b.get("low") or r_hi) for b in ibars)
+        r_op, r_cl = float(ibars[0].get("raw_open") or ibars[0].get("open") or r_lo), float(ibars[-1].get("raw_close") or ibars[-1].get("close") or r_hi)
+        s_q, b_q = _bar_qfq_affine(ref_daily_bar)
+        op, hi, lo, cl = round(r_op * s_q + b_q, 4), round(r_hi * s_q + b_q, 4), round(r_lo * s_q + b_q, 4), round(r_cl * s_q + b_q, 4)
+        return {"trade_date": td, "open": op, "high": hi, "low": lo, "close": cl, "raw_open": r_op, "raw_high": r_hi, "raw_low": r_lo, "raw_close": r_cl}
 
     _fetch.intraday_window_bar = _intraday_window_bar  # type: ignore[attr-defined]
     return _fetch
