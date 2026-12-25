@@ -28,31 +28,6 @@
       "z-index:1200"
     ],
     [
-      "app/plugins/intraday/frontend/card.css.js",
-      "T4_HARDCODED_MOTION",
-      "140ms"
-    ],
-    [
-      "app/plugins/intraday/frontend/card.css.js",
-      "T4_HARDCODED_MOTION",
-      "150ms"
-    ],
-    [
-      "app/plugins/intraday/frontend/card.css.js",
-      "T4_HARDCODED_MOTION",
-      "15s"
-    ],
-    [
-      "app/plugins/intraday/frontend/evo.css.js",
-      "T4_HARDCODED_MOTION",
-      "140ms"
-    ],
-    [
-      "app/plugins/intraday/frontend/evo.css.js",
-      "T4_HARDCODED_MOTION",
-      "180ms"
-    ],
-    [
       "app/plugins/intraday/frontend/evo.js",
       "T1_RAW_HEX",
       "#0e8f9e"
@@ -131,21 +106,6 @@
       "app/plugins/intraday/frontend/evo.js",
       "T1_RAW_HEX",
       "#e88174"
-    ],
-    [
-      "app/plugins/intraday/frontend/hero.css.js",
-      "T4_HARDCODED_MOTION",
-      "160ms"
-    ],
-    [
-      "app/plugins/intraday/frontend/indexgrid.css.js",
-      "T4_HARDCODED_MOTION",
-      "160ms"
-    ],
-    [
-      "app/plugins/intraday/frontend/workbench.css.js",
-      "T4_HARDCODED_MOTION",
-      "15s"
     ],
     [
       "app/plugins/kline/frontend/canvas.js",
@@ -311,51 +271,6 @@
       "app/plugins/review/frontend.js",
       "T1_RAW_HEX",
       "#ff6b6b"
-    ],
-    [
-      "app/plugins/review/frontend/css.js",
-      "T2_RAW_RGBA",
-      "rgba(...)"
-    ],
-    [
-      "app/plugins/review/frontend/css.js",
-      "T4_HARDCODED_MOTION",
-      "15s"
-    ],
-    [
-      "app/plugins/review/frontend/css.js",
-      "T4_HARDCODED_MOTION",
-      "2s"
-    ],
-    [
-      "app/plugins/sector/frontend/legacy.css.js",
-      "T4_HARDCODED_MOTION",
-      "120ms"
-    ],
-    [
-      "app/plugins/sector/frontend/legacy.css.js",
-      "T4_HARDCODED_MOTION",
-      "12s"
-    ],
-    [
-      "app/plugins/sector/frontend/legacy.css.js",
-      "T4_HARDCODED_MOTION",
-      "140ms"
-    ],
-    [
-      "app/plugins/sector/frontend/legacy.css.js",
-      "T6_UNDEFINED_TOKEN",
-      "--shadow-1"
-    ],
-    [
-      "app/plugins/sector/frontend/mainline_v3.js",
-      "T4_HARDCODED_MOTION",
-      "12s"
-    ],
-    [
-      "app/plugins/sector/frontend/mainline_view.js",
-      "T4_HARDCODED_MOTION",
-      "12s"
     ],
     [
       "app/plugins/watchlist/frontend/css.js",
