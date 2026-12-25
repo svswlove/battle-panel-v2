@@ -169,8 +169,11 @@ def test_p21_breadth_index_quote_and_p32_bars_truncated_and_p05_csv_format() -> 
     assert q["breadth"]["up"] == 735 and q["breadth"]["down"] == 4788 and q["breadth"]["flat"] == 62
 
     sb = pc.get_stock_brief("600256.SH", daily_limit=30, compact=True, now_dt=datetime(2026, 12, 25, 9, 25, 10, tzinfo=TZ_SH))
-    assert sb["bars_truncated"] is True
-    assert sb["daily_bars"]["bars_truncated"] is True
+    assert sb["bars_truncated"] is False
+    assert sb["daily_bars"]["bars_truncated"] is False
+    sb_trunc = pc.get_stock_brief("600256.SH", daily_limit=600, compact=True, now_dt=datetime(2026, 12, 25, 9, 25, 10, tzinfo=TZ_SH))
+    assert sb_trunc["bars_truncated"] is True
+    assert sb_trunc["daily_bars"]["bars_truncated"] is True
 
     pkt = build_tiered_wake_packet(
         seat={"agent_id": "cat_b", "name": "小乔", "session_epoch": 5, "ap_daily_budget": 8, "ap_used_today": 1},

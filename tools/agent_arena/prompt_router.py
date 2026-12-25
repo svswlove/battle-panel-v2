@@ -95,8 +95,8 @@ def build_live_arena_ref_markdown(seat: dict[str, Any], *, http_base: str = "htt
         "",
         "## 2. 自治交易工具与伴生脚本",
         f"- **网关直连**：`python scripts/arena_client.py call <tool_name> '{{...}}'`（自动读取 `.arena_secret.json` 连 `{http_base}`）。",
-        "- **交易、查挂单与撤单**：`place_order`（必填 `session_epoch`、`ts_code`、`side`、`thesis`、`stop_loss_1r`、`horizon`，已注册招式传 `playbook_id`，未注册试错不填或传 `EXPLORE`，`hypothesis_tag` 仅作自由说明标签） / `get_auction_snapshot`（查 `09:15-09:25` 竞价撮合价、竞价换手率、未匹配余量） / `cancel_order` / `record_pass` / `manage_cond_order`（支持 `QUEUED_T1` 与 `action='update_stop_1r'` 调整持仓生效 1R） / `set_wake_rules`（支持 `auction_price_above/below`） / `wait_until_market_time`。",
-        "- **省 Token 裁剪**：`get_market_overview`、`get_stock_brief`、`get_sector_leaders`、`compare_stocks` 默认均为 `compact=True`（日线 CSV-in-JSON，`daily_limit=15`，`include_news=False`）；仅需长 K 线/F10 明细/快讯时显式传 `compact=False` 或 `sections=[...]`。",
+        "- **交易、查挂单与撤单**：`place_order`（必填 `session_epoch`、`ts_code`、`side`、`thesis`、`horizon`；`BUY` 必填正数 `stop_loss_1r`，`SELL` 平仓可免填；未传 `order_type` 时带正 `price` 自动按 `'limit'`、不带 `price` 自动按 `'market'`；已注册招式传 `playbook_id`，未注册强烈推荐传简短 `hypothesis_tag` 如 `'油运龙头回踩'`≤40字供复盘解剖聚合，按 `playbook_id→hypothesis_tag→horizon→'未标注'` 回退） / `get_auction_snapshot`（查 `09:15-09:25` 竞价撮合价、竞价换手率、未匹配余量） / `cancel_order` / `record_pass` / `manage_cond_order`（`cond_type` 仅限 `stop_loss` / `take_profit` / `breakout_buy` / `trailing_sell` / `ma5_break` 5 类；`trailing_sell` 必填百分数 `trail_pct=0.5~30.0` 如 `3.0` 代表回撤 `3%`，勿传小数 `0.03`；首日 T+1 锁仓支持预挂 `QUEUED_T1`，支持 `action='update_stop_1r'`） / `set_wake_rules` / `wait_until_market_time`。",
+        "- **省 Token 裁剪**：`get_market_overview`、`get_stock_brief`、`get_sector_leaders`、`compare_stocks` 默认均为 `compact=True`（`get_stock_brief` 显式传入 `daily_limit` 按 `5..500` 单调上限执行且截断置 `bars_truncated=True`，两种模式 `daily_bars` 均含 `cols`/`rows`/`latest`）。",
         "- **后台 Python 伴生脚本**：`from arena_client import ArenaClient, ArenaSeatPausedError`；默认携带 `client_role=\"script\"` 免踢与 `client_order_id` 5 分钟幂等防重单（含 `cli.cancel_order(order_id)`）；回测调 `get_backtest_bars`（严格 `<= end_date` 零未来函数）。",
         "",
         "## 3. 快慢系统分工（System 1 vs System 2）与盘中快决纪律",
@@ -117,7 +117,7 @@ def build_exam_replay_ref_markdown(seat: dict[str, Any]) -> str:
         "## 1. 考场直播与渐进推演纪律",
         "- **立刻握手亮灯**：新会话先调 `arena_resume()` 领最新 `session_epoch`，随后立即调 `replay_start(...)` 让主人全站观战雷达接入画面。",
         "- **一步一 `thought` 直播气泡**：调用侦查工具与 `replay_step` / `replay_jump_anomaly` / `replay_reveal` 时，均传入简短口语化 `thought`（≤45 字），主人观战屏幕会实时弹出你的盘感气泡。",
-        "- **渐进推演与省流取数**：盘前侦查后推进至 `09:30`，盘中按 15 分钟步进或跳异动；高频推演建议传 `get_market_overview(compact=True)` 与 `get_stock_brief(ts_code=..., compact=True)` 大幅节省上下文 Token；未成交限价挂单可在 `get_account_state().account.pending_orders` 查看并调 `cancel_order` 撤回；`15:00` 调 `replay_reveal` + `replay_next_day`，完赛调 `replay_stop`。",
+        "- **渐进推演与省流取数**：盘前侦查后推进至 `09:30`，盘中按 15 分钟步进或跳异动；高频推演建议传 `get_market_overview(compact=True)` 与 `get_stock_brief(ts_code=..., compact=True)` 大幅节省上下文 Token；未成交限价挂单可在 `get_account_state().account.pending_orders` 查看并调 `cancel_order` 撤回；`15:00` 调 `replay_reveal` + `replay_next_day`，完赛调 `replay_stop`（幂等安全；已 `FINISHED` 战役禁止继续步进或下单，开启新局请重新调 `replay_start`）。",
         "- **防剧透与盲测铁律**：战役默认明牌（`blind_mode=False`，保留股票与板块真名），但无论明牌还是盲测，**严禁引用晚于当前战役模拟时钟 `sim_time` 的未来走势与外部记忆背题**，违者判定 `HALLUCINATED_REASON`。",
     ])
 

@@ -356,15 +356,53 @@ def build_sector_leaders(
     style_profile: str = "balanced",
     sim_session: str | None = None,
     compact: bool = True,
+    sim_date: str = "",
+    sim_time: str = "",
     normalize_series_fn: Any,
 ) -> dict[str, Any]:
     prof = get_style_profile(style_profile)
     req_top_n = int(top_n if top_n is not None else 8)
     eff_top_n = max(1, min(MAX_SECTOR_TOP_N, req_top_n))
-    ml = client._get_optional("/api/p/sector/mainline", use_cache=True, sim_session=sim_session)
+    tag_s = f"{_d8(sim_date)}@{str(sim_time or '').strip()}".strip("@")
+    tag_kw = {"cache_tag": tag_s} if tag_s else {}
+    ml = client._get_optional("/api/p/sector/mainline", use_cache=True, sim_session=sim_session, **tag_kw)
     level_u = str(level or "L2").strip().upper()
-    rank = client._get_optional("/api/p/sector/rank", params={"level": level_u, "period": 1}, use_cache=True, sim_session=sim_session)
-    raw_sectors = ml.get("sectors") if isinstance(ml.get("sectors"), list) else []
+    rank = client._get_optional("/api/p/sector/rank", params={"level": level_u, "period": 1}, use_cache=True, sim_session=sim_session, **tag_kw)
+    raw_sectors = [s for s in (ml.get("sectors") if isinstance(ml.get("sectors"), list) else []) if isinstance(s, dict)]
+    rank_rows = [r for r in (rank.get("rows") or []) if isinstance(r, dict)]
+    rank_rows.sort(key=lambda r: int(r.get("rank") or 9999))
+    intraday_pct_rows = sorted(
+        [r for r in rank_rows if isinstance(r.get("real_pct"), (int, float))],
+        key=lambda r: float(r.get("real_pct") or -999.0), reverse=True,
+    )
+    live_ml = [s for s in raw_sectors if isinstance(s.get("pct"), (int, float)) and str(s.get("state") or "").strip().upper() != "PRE_MARKET"]
+    is_replay_ctx = bool(sim_session or ml.get("replay_synthesized"))
+    has_intraday_pct = bool(live_ml or intraday_pct_rows)
+    if raw_sectors and has_intraday_pct:
+        if live_ml:
+            non_pre = [s for s in raw_sectors if str(s.get("state") or "").strip().upper() != "PRE_MARKET"]
+            if is_replay_ctx:
+                raw_sectors = sorted(live_ml, key=lambda s: (-float(s.get("pct") or 0.0), -float(s.get("mainline_score") or 0.0)))
+            else:
+                tail_hist = [s for s in non_pre if not isinstance(s.get("pct"), (int, float))]
+                raw_sectors = [s for s in non_pre if isinstance(s.get("pct"), (int, float))] + tail_hist
+        elif is_replay_ctx and intraday_pct_rows:
+            by_code_old = {str(s.get("code") or ""): s for s in raw_sectors if s.get("code")}
+            synth_rows: list[dict[str, Any]] = []
+            for idx_r, rk_row in enumerate(intraday_pct_rows):
+                rc = str(rk_row.get("code") or "")
+                old_s = by_code_old.get(rc, {})
+                rp = float(rk_row["real_pct"])
+                rk_num = int(rk_row.get("rank") or (idx_r + 1))
+                sc = round(max(40.0, 95.0 - min(45.0, (rk_num - 1) * 1.5) + rp * 2.5), 1)
+                grade = "S" if idx_r == 0 and rp >= 1.5 else ("A" if idx_r < 3 else "B")
+                synth_rows.append({
+                    "code": rc, "name": rk_row.get("name") or old_s.get("name"), "level": level_u,
+                    "grade": grade, "state": "REPLAY_LIVE", "lifecycle_cn": "回放盘中领涨",
+                    "mainline_score": sc, "pct": rp,
+                    "leaders": old_s.get("leaders") or [], "core_mids": old_s.get("core_mids") or [],
+                })
+            raw_sectors = synth_rows
     lead_lim, mid_lim = (2, 1) if compact else (5, 3)
     mainline_top: list[dict[str, Any]] = []
     rep_meta: list[tuple[str, set[str]]] = []
@@ -406,29 +444,24 @@ def build_sector_leaders(
             item_ml["chain_name"] = m_tnm or s.get("name")
         mainline_top.append(item_ml)
         rep_meta.append((m_tid, s_lcodes))
-    rank_rows = [r for r in (rank.get("rows") or []) if isinstance(r, dict)]
-    rank_rows.sort(key=lambda r: int(r.get("rank") or 9999))
-    intraday_pct_top = sorted(
-        [r for r in rank_rows if isinstance(r.get("real_pct"), (int, float))],
-        key=lambda r: float(r.get("real_pct") or -999.0), reverse=True,
-    )[:eff_top_n]
+    intraday_pct_top = intraday_pct_rows[:eff_top_n]
     if compact:
         _trim_rk = lambda rows: [{k: r.get(k) for k in ("code", "name", "rank", "weight", "amv_pct", "real_pct") if k in r} for r in rows]
         rank_slice, intraday_pct_top = _trim_rk(rank_rows[:eff_top_n]), _trim_rk(intraday_pct_top)
     else:
         rank_slice = rank_rows[:eff_top_n]
-    amv_sum = client._get_optional("/api/p/amv/summary", use_cache=True, sim_session=sim_session)
+    amv_sum = client._get_optional("/api/p/amv/summary", use_cache=True, sim_session=sim_session, **tag_kw)
     amv_reg = (ml.get("amv_regime") or {}).get("state") or (amv_sum.get("regime") or {}).get("state")
     ref_d8, sol_asof = _d8(amv_sum.get("trade_date")), ml.get("asof") or rank.get("date")
     live_date = rank.get("real_pct_date") or ml.get("live_date")
     eff_asof = live_date or sol_asof
     eff_d8 = _d8(eff_asof)
-    live_active = bool(rank.get("real_pct_live") or ml.get("live_pct_applied"))
+    live_active = bool(rank.get("real_pct_live") or ml.get("live_pct_applied") or (is_replay_ctx and has_intraday_pct))
     is_stale = bool(ref_d8 and eff_d8 and eff_d8 < ref_d8 and not live_active)
     top_ml = mainline_top[0] if mainline_top else ({**(intraday_pct_top[0] if intraday_pct_top else rank_rows[0]), "source": "rank_top_fallback"} if rank_rows else None)
     scored_ml = [s for s in mainline_top if isinstance(s.get("mainline_score"), (int, float))]
     top_by_score = max(scored_ml, key=lambda s: float(s["mainline_score"])) if scored_ml else top_ml
-    sorted_by = "replay_intraday_pct_desc" if ml.get("replay_synthesized") else "grade_desc_then_mainline_score_desc"
+    sorted_by = "replay_intraday_pct_desc" if (ml.get("replay_synthesized") or (is_replay_ctx and has_intraday_pct)) else "grade_desc_then_mainline_score_desc"
     out: dict[str, Any] = {
         "ok": True,
         "style_profile": prof["id"],
@@ -454,6 +487,6 @@ def build_sector_leaders(
     if not mainline_top and ml.get("sim_sealed"):
         out["mainline_sealed_note"] = "回放态已封存现态主线池防剧透，latest.top_mainline 已回退至实时/历史活跃市值榜首（详见 rank_top）。"
     if sector_code:
-        ld = client._get_optional(f"/api/p/sector/leaders/{sector_code}", params={"days": 10, "top_n": eff_top_n}, use_cache=True, sim_session=sim_session)
+        ld = client._get_optional(f"/api/p/sector/leaders/{sector_code}", params={"days": 10, "top_n": eff_top_n}, use_cache=True, sim_session=sim_session, **tag_kw)
         out["sector_leaders"] = normalize_series_fn(ld.get("rows") if isinstance(ld.get("rows"), list) else [])
     return out

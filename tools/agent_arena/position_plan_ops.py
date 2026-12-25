@@ -13,6 +13,82 @@ from tools.agent_arena.storage import ArenaStorage, atomic_write_json, exclusive
 
 _PB_ID_SIMPLE_RE = _pb_ops._PB_ID_RE  # noqa: SLF001
 
+VALID_COND_TYPES: tuple[str, ...] = (
+    "stop_loss",
+    "take_profit",
+    "breakout_buy",
+    "trailing_sell",
+    "ma5_break",
+)
+COND_TYPE_FIX_HINT = (
+    "合法 cond_type 仅限 5 种：stop_loss（破位止损卖出，配 trigger_price）、"
+    "take_profit（到价止盈卖出，配 trigger_price）、breakout_buy（突破买入，配 trigger_price）、"
+    "trailing_sell（峰值回撤移动止盈卖出，必填百分数 trail_pct=0.5~30.0，如 3.0 代表回撤 3%）、"
+    "ma5_break（跌破 MA5 均线卖出）。"
+)
+
+
+def validate_cond_order_add(
+    *, cond_type: Any, side: Any, qty: Any, trail_pct: Any,
+) -> tuple[str, str, int, float | None]:
+    """校验并规范化新增条件单参数：(ctype, eff_side, req_qty, eff_trail_pct)。"""
+    ctype = ("stop_loss" if cond_type is None else str(cond_type)).strip().lower()
+    if ctype not in VALID_COND_TYPES:
+        raise ArenaValidationError(
+            f"非法条件单类型 cond_type={cond_type!r}。{COND_TYPE_FIX_HINT}",
+            error_code="invalid_cond_type",
+            details={"cond_type": cond_type, "valid_cond_types": list(VALID_COND_TYPES), "fix_hint": COND_TYPE_FIX_HINT},
+        )
+    expected_side = "BUY" if ctype == "breakout_buy" else "SELL"
+    raw_side = str(side or "").strip().upper()
+    eff_side = raw_side or expected_side
+    if eff_side not in ("BUY", "SELL"):
+        raise ArenaValidationError(
+            f"非法条件单方向 side={side!r}，仅支持 BUY 或 SELL。",
+            error_code="invalid_side",
+            details={"side": side, "fix_hint": f"当前 cond_type={ctype!r} 请传 side={expected_side!r} 或省略 side。"},
+        )
+    if eff_side != expected_side:
+        raise ArenaValidationError(
+            f"条件单类型 cond_type={ctype!r} 方向必须为 {expected_side}，收到 side={eff_side!r}。",
+            error_code="invalid_side",
+            details={"cond_type": ctype, "side": eff_side, "expected_side": expected_side, "fix_hint": f"请传 side={expected_side!r} 或省略 side 自动推导。"},
+        )
+    req_qty = int(qty or 0)
+    if req_qty < 0:
+        raise ArenaValidationError(f"条件单股数 qty={req_qty} 不能为负数。", error_code="invalid_qty")
+    eff_trail: float | None = None
+    if ctype == "trailing_sell":
+        trail_hint = "单位为百分数（合法范围 0.5 ~ 30.0），3% 请传 3.0，勿传小数 0.03。"
+        if trail_pct in (None, "") or isinstance(trail_pct, bool):
+            raise ArenaValidationError(
+                f"cond_type='trailing_sell' 必填 trail_pct：{trail_hint}",
+                error_code="invalid_trail_pct",
+                details={"trail_pct": trail_pct, "min": 0.5, "max": 30.0, "unit": "percent", "fix_hint": trail_hint},
+            )
+        try:
+            tv = float(trail_pct)
+        except (TypeError, ValueError):
+            raise ArenaValidationError(
+                f"非法 trail_pct={trail_pct!r}：{trail_hint}",
+                error_code="invalid_trail_pct",
+                details={"trail_pct": trail_pct, "min": 0.5, "max": 30.0, "unit": "percent", "fix_hint": trail_hint},
+            ) from None
+        if not (0.5 <= tv <= 30.0):
+            raise ArenaValidationError(
+                f"trail_pct={trail_pct!r} 越界：{trail_hint}",
+                error_code="invalid_trail_pct",
+                details={"trail_pct": trail_pct, "min": 0.5, "max": 30.0, "unit": "percent", "fix_hint": trail_hint},
+            )
+        eff_trail = round(tv, 4)
+    elif trail_pct not in (None, ""):
+        raise ArenaValidationError(
+            f"参数 trail_pct={trail_pct!r} 仅对 cond_type='trailing_sell' 生效（当前 cond_type={ctype!r}）。",
+            error_code="invalid_trail_pct",
+            details={"cond_type": ctype, "trail_pct": trail_pct, "fix_hint": f"当前 cond_type={ctype!r} 请去掉 trail_pct（定值触发请用 trigger_price）；若需峰值回撤移动止盈请改传 cond_type='trailing_sell'。"},
+        )
+    return ctype, eff_side, req_qty, eff_trail
+
 
 def tag_overrides_path(storage: ArenaStorage, agent_id: str) -> Path:
     return storage.agent_dir(agent_id) / "playbook_tag_overrides.json"
@@ -104,13 +180,14 @@ def check_sell_cond_quota(det: dict[str, Any] | None, ts: str, req_qty: int) -> 
         and str(c.get("side") or "SELL").upper() == "SELL"
         and str(c.get("status") or "").upper() in ("ACTIVE", "QUEUED_T1")
     )
-    is_t1_queued = avail <= 0
-    quota = max(0, total_qty - frozen_qty - occupied_cond) if is_t1_queued else avail
-    if is_t1_queued and quota <= 0:
+    hold_quota = max(0, total_qty - frozen_qty)
+    quota = max(0, hold_quota - occupied_cond)
+    is_t1_queued = (avail <= 0) or ((req_qty or quota) + occupied_cond > avail)
+    if quota <= 0:
         raise ArenaValidationError(
-            f"当前 {ts} T+1 锁仓可预挂额度已满（总持仓 {total_qty}，已占用 {occupied_cond + frozen_qty}），请勿重复超额预挂。",
+            f"当前 {ts} 持仓可挂/可预挂卖出条件单额度已满（总持仓 {total_qty}，已占用 {occupied_cond + frozen_qty}），请勿重复超额预挂。",
             error_code="insufficient_sellable_qty",
-            details={"ts_code": ts, "total_qty": total_qty, "occupied_qty": occupied_cond + frozen_qty, "remaining_quota": 0},
+            details={"ts_code": ts, "total_qty": total_qty, "available_qty": avail, "occupied_qty": occupied_cond + frozen_qty, "remaining_quota": 0},
         )
     if req_qty > 0 and req_qty > quota:
         raise ArenaValidationError(
@@ -144,7 +221,7 @@ def update_open_position_stop_1r(
     old_sl = pos.get("stop_loss_1r")
     panel.add_cond_order(
         target_uid,
-        {"ts_code": ts_code, "only_sync_stop_1r": True, "sync_position_stop_loss_1r": True, "stop_loss_1r": new_sl},
+        {"ts_code": ts_code, "only_sync_stop_1r": True, "sync_position_stop_loss_1r": True, "sync_stop_loss_1r": True, "trigger_price": new_sl, "stop_loss_1r": new_sl},
         sim_session=sim_session,
     )
     aid = str(seat["agent_id"])
@@ -183,6 +260,42 @@ def update_open_position_stop_1r(
 
 
 IDEMPOTENCY_TTL_S = 300.0
+
+
+def build_replay_final_summary(
+    *, summary: dict[str, Any], execs: list[Any], decs: list[Any], uni: dict[str, Any],
+    camp: dict[str, Any], camp_evs: list[dict[str, Any]],
+) -> dict[str, Any]:
+    """汇总完赛全景战役的净值、胜率、盈亏比、1R 守纪率与交易统计。"""
+    fill_cnt = len(execs)
+    rt_cnt = int(summary["trade_count"]) if summary.get("trade_count") is not None else (fill_cnt // 2)
+    g_prof = sum(float(e.get("realized_pnl") or 0.0) for e in execs if isinstance(e, dict) and float(e.get("realized_pnl") or 0.0) > 0)
+    g_loss = sum(abs(float(e.get("realized_pnl") or 0.0)) for e in execs if isinstance(e, dict) and float(e.get("realized_pnl") or 0.0) < 0)
+    pf_val = round(min(3.0, g_prof / g_loss), 2) if g_loss > 1e-9 else (3.0 if g_prof > 0 else None)
+    sc_flags = {"SELF_CONTRACT_SINGLE_CAP", "SELF_CONTRACT_TOTAL_CAP", "SELF_CONTRACT_SL_WIDE", "SELF_CONTRACT_1R_EQUITY"}
+    ev_viol_cnt = sum(
+        1 for e in camp_evs
+        if str(e.get("event_type") or "") == "ORDER_SUBMIT"
+        and not (e.get("payload") or {}).get("kind")
+        and any(isinstance(b, dict) and b.get("code") in sc_flags for b in ((e.get("payload") or {}).get("style_breaches") or []))
+    )
+    dec_viol_cnt = sum(1 for d in decs if isinstance(d, dict) and any(f in sc_flags for f in (d.get("discipline_flags") or [])))
+    viol_total = max(ev_viol_cnt, dec_viol_cnt)
+    buy_decs = [d for d in decs if isinstance(d, dict) and str(d.get("action") or "").upper() == "BUY"]
+    c_1r = round(max(0, sum(1 for d in buy_decs if float(d.get("stop_loss_1r") or 0) > 0) - viol_total) / len(buy_decs) * 100.0, 1) if buy_decs else None
+    is_sq = str(camp.get("cohort_id") or "").lower().startswith("coh_") or int(camp.get("peer_count") or 0) >= 2
+    return {
+        "final_equity": summary.get("equity") if summary.get("equity") is not None else camp.get("equity"),
+        "return_pct": summary.get("total_return_pct") if summary.get("total_return_pct") is not None else camp.get("return_pct"),
+        "max_drawdown_pct": summary.get("max_drawdown_pct"), "win_rate": summary.get("win_rate"),
+        "profit_factor": pf_val, "gross_profit": round(g_prof, 2), "gross_loss": round(g_loss, 2),
+        "discipline_1r_rate_pct": c_1r, "xp_awarded": 60 if is_sq else 50,
+        "traded_codes": sorted({str(e.get("ts_code") or "").upper() for e in execs if isinstance(e, dict) and e.get("ts_code")}),
+        "trade_count": rt_cnt, "roundtrip_count": rt_cnt, "fill_count": fill_cnt,
+        "pass_count": sum(1 for d in decs if isinstance(d, dict) and str(d.get("action") or "").upper() == "PASS"),
+        "violation_count": viol_total, "days_completed": int(camp.get("day_index") or 1),
+        "end_date": str(uni.get("trade_date") or camp.get("trade_date") or ""),
+    }
 
 
 def idempotency_lookup(storage: ArenaStorage, agent_id: str, target_uid: str, client_order_id: str) -> dict[str, Any] | None:

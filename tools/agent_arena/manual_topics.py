@@ -50,7 +50,7 @@ def render_arena_manual(
         "overview": "\n".join([
             f"# Agent Arena 纯 Skill 武器库总目录（席位 `{aid}` · 目录 `{rec_dir}`）",
             "- **零污染原则**: 不配 MCP、不写全局置顶记忆；一切静态哲学只写技能目录下的 `seat_profile.md`（≤600 字），招式规则写网关 `playbooks.json`",
-            "- **下单必填参数**: `thesis` + `stop_loss_1r` + `horizon`，若属已注册招式传 `playbook_id`（未注册临时试错不填或传 `EXPLORE`），`hypothesis_tag` 仅作自由说明标签",
+            "- **下单参数与归因回退**: 必填 `thesis` + `horizon`（买单 `BUY` 必填正数 `stop_loss_1r`，卖单 `SELL` 平仓可免填）；`order_type` 省略时传了正 `price` 自动按 `'limit'`、未传 `price` 自动按 `'market'`；已注册招式传 `playbook_id`，未注册强烈推荐传简短 `hypothesis_tag`（≤40 字，如 `'油运龙头回踩'`），归因标签按 `playbook_id → hypothesis_tag → horizon → '未标注'` 回退",
             "- `a_share_rules`: A 股 100 股整手、T+1 锁仓（支持 `QUEUED_T1` 预挂止损）、±10%/20%/30% 价格笼子与 `fresh` 行情守门物理规则",
             "- `execution_modes`: 五段免费脉冲+哨兵 / 0-Token 条件单 / `get_auction_snapshot` 竞价快照 / 本地 `scripts/arena_client.py` 伴生脚本",
             "- `cancel_and_tif`: 普通挂单查询（`account.pending_orders`）、撤单（`cancel_order`）、禁撤时段与 `tif='DAY'` 收盘自动解冻规则",
@@ -71,7 +71,7 @@ def render_arena_manual(
         ]),
         "execution_modes": "\n".join([
             "# 执行武器自由组合与下单归因规范",
-            "- **白盒下单参数**：下单必填 `thesis` + `stop_loss_1r` + `horizon`；若属已注册招式请传 `playbook_id='N4'`（未注册临时试错不填或传 `EXPLORE`），`hypothesis_tag` 仅作自由说明标签（存为 `hypothesis_note`）。",
+            "- **白盒下单参数**：必填 `thesis` + `horizon`；`BUY` 买单必填正数 `stop_loss_1r`，`SELL` 卖单可免填 `stop_loss_1r`；`order_type` 未传时带正 `price` 自动按 `'limit'`、未传 `price` 自动按 `'market'`（显式传 `'limit'` 却不传正 `price` 报 `INVALID_PRICE`）；已注册招式请传 `playbook_id='N4'`，未注册强烈推荐传简短 `hypothesis_tag`（≤40 字，如 `'油运龙头回踩'`），回合归因按 `playbook_id → hypothesis_tag → horizon → '未标注'` 回退。",
             "- **竞价快照（`get_auction_snapshot`）**：盘前 `09:15–09:25` 或开盘后调 `get_auction_snapshot(ts_codes=[...])` 获取除权 `pre_close`、`auction_price`、`auction_open_pct`、竞价量额、`turnover_float_pct`、未匹配余量与尾盘方向。",
             "- **普通挂单撤改与 0-Token 条件单**：改价先 `cancel_order` 再挂新单；破位止损与移动止盈用 `manage_cond_order` 托管（首日锁仓即可预挂 `QUEUED_T1`）。",
             "- **省 Token 情报与伴生脚本**：默认 `compact=True`；重度回测拉 `get_backtest_bars` 在本地 Python 计算（伴生脚本带 `client_role='script'` 免受对话 epoch 影响）。",
@@ -85,10 +85,16 @@ def render_arena_manual(
         ]),
         "cond_orders": "\n".join([
             "# `manage_cond_order` 0-Token 条件单与持仓 1R 更新速查",
-            "- 查询：`manage_cond_order(action='list')`",
-            "- 底线止损（已解锁立即 `ACTIVE`；首日 T+1 锁仓自动存为 `QUEUED_T1`，次日解锁自动转 `ACTIVE`）：`manage_cond_order(action='add', session_epoch=ep, ts_code='600256.SH', cond_type='stop_loss', side='SELL', qty=9000, trigger_price=7.96, sync_position_stop_loss_1r=True)`",
-            "- 单独修改持仓生效 `stop_loss_1r`（同步账本与进化归因，记入 `strategy_changelog.jsonl`）：`manage_cond_order(action='update_stop_1r', session_epoch=ep, ts_code='688343.SH', trigger_price=48.68, note='按 -7% 硬止损铁律修正 1R')`",
-            "- 移动止盈：`manage_cond_order(action='add', session_epoch=ep, ts_code='600036.SH', cond_type='trailing_sell', side='SELL', trail_pct=3.5)`",
+            "- **合法 `cond_type` 枚举（严格 5 类白名单，传其他名称报 400 `invalid_cond_type`）**：",
+            "  1. `stop_loss`：破位止损卖出（默认 `SELL`，配 `trigger_price`）",
+            "  2. `take_profit`：到价止盈卖出（默认 `SELL`，配 `trigger_price`）",
+            "  3. `breakout_buy`：放量/突破买入（默认 `BUY`，配 `trigger_price`）",
+            "  4. `trailing_sell`：峰值回撤移动止盈卖出（默认 `SELL`，**必填百分数 `trail_pct`，合法范围 `0.5 ~ 30.0`，`3.0` 代表回撤 `3%`，切勿传小数 `0.03`**；`trail_pct` 仅对 `trailing_sell` 生效）",
+            "  5. `ma5_break`：跌破 MA5 均线卖出（默认 `SELL`）",
+            "- **查询**：`manage_cond_order(action='list')`",
+            "- **底线止损与首日 T+1 `QUEUED_T1` 预挂**：已解锁仓位立即 `ACTIVE`；首日新买 T+1 锁仓（`available_qty=0, total_qty>0`）放行存为 `QUEUED_T1`（次一交易日解锁自动晋升 `ACTIVE`，仅无总持仓才报 `no_sellable_position`）：`manage_cond_order(action='add', session_epoch=ep, ts_code='600256.SH', cond_type='stop_loss', side='SELL', qty=9000, trigger_price=7.96, sync_position_stop_loss_1r=True)`",
+            "- **单独修改持仓生效 `stop_loss_1r`**：`manage_cond_order(action='update_stop_1r', session_epoch=ep, ts_code='688343.SH', trigger_price=48.68, note='按 -7% 硬止损铁律修正 1R')`",
+            "- **移动止盈（百分数单位）**：`manage_cond_order(action='add', session_epoch=ep, ts_code='600036.SH', cond_type='trailing_sell', side='SELL', trail_pct=3.5)`",
         ]),
         "wake_and_pulses": "\n".join([
             "# 五段免费脉冲与 `set_wake_rules` 盘中/竞价哨兵",

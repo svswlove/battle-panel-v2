@@ -279,7 +279,7 @@ def build_mcp_server(service: ArenaService, *, default_token: str | None = None)
 
     @mcp.tool()
     def get_stock_brief(ts_code: str, daily_limit: int = 15, include_news: bool = False, compact: bool = True, sections: list[str] | None = None, replay_uid: str | None = None, thought: str = "", token: str | None = None) -> dict[str, Any]:
-        """单只标的量价日线、五档盘口、F10、筹码与快讯（默认 compact=True CSV 日线、daily_limit=15、include_news=False）。"""
+        """单只标的量价日线、五档盘口、F10、筹码与快讯（默认 compact=True、daily_limit=15，显式传入按单调上限 5..500 执行并在截断时置 bars_truncated=True；两种模式 daily_bars 均稳定包含 cols/rows/latest，compact=False 额外保留 items）。"""
         return _run("get_stock_brief", token, ts_code=ts_code, daily_limit=daily_limit, include_news=include_news, compact=compact, sections=sections, replay_uid=replay_uid, thought=thought)
 
     @mcp.tool()
@@ -318,15 +318,15 @@ def build_mcp_server(service: ArenaService, *, default_token: str | None = None)
     @mcp.tool()
     def place_order(
         session_epoch: int,
-        ts_code: str, side: str, thesis: str, stop_loss_1r: float, horizon: str,
+        ts_code: str, side: str, thesis: str, horizon: str, stop_loss_1r: float | None = None,
         playbook_id: str = "", hypothesis_tag: str = "", qty: int | None = None, position_pct: float | None = None,
-        order_type: str = "limit", price: float | None = None,
+        order_type: str = "", price: float | None = None,
         rejected_candidates: list[dict[str, Any]] | None = None, max_slippage_pct: float | None = None,
         allow_stale_limit: bool = False, force_override: bool = False, override_reason: str = "",
         replay_uid: str | None = None, thought: str = "", client_role: str = "main",
         client_order_id: str = "", evidence_source: str = "", token: str | None = None,
     ) -> dict[str, Any]:
-        """白盒下单到专属模拟宇宙（必填 thesis/stop_loss_1r/horizon；已注册招式传 playbook_id，未注册传 EXPLORE，hypothesis_tag 仅作自由说明标签；伴生脚本传 client_role='script'）。"""
+        """白盒下单到专属模拟宇宙（必填 thesis/horizon；买单 BUY 必填正数 stop_loss_1r，卖单 SELL 可免填；order_type 未传时带正 price 自动按 'limit'、未传 price 自动按 'market'；已注册招式传 playbook_id，未注册推荐传简短 hypothesis_tag(≤40字，按 playbook_id→hypothesis_tag→horizon→'未标注' 回退)；伴生脚本传 client_role='script'）。"""
         return _run("place_order", token, session_epoch=session_epoch, ts_code=ts_code, side=side, thesis=thesis, stop_loss_1r=stop_loss_1r, horizon=horizon, playbook_id=playbook_id, hypothesis_tag=hypothesis_tag, qty=qty, position_pct=position_pct, order_type=order_type, price=price, rejected_candidates=rejected_candidates, max_slippage_pct=max_slippage_pct, allow_stale_limit=allow_stale_limit, force_override=force_override, override_reason=override_reason, replay_uid=replay_uid, thought=thought, client_role=client_role, client_order_id=client_order_id, evidence_source=evidence_source)
 
     @mcp.tool()
@@ -367,7 +367,7 @@ def build_mcp_server(service: ArenaService, *, default_token: str | None = None)
         client_role: str = "main",
         token: str | None = None,
     ) -> dict[str, Any]:
-        """查询/新增/撤销条件单及同步持仓 1R（action: list/add/cancel/update_stop_1r；首日 T+1 锁仓可预挂 QUEUED_T1，次日解锁自动转 ACTIVE）。"""
+        """查询/新增/撤销条件单及同步持仓 1R（action: list/add/cancel/update_stop_1r；cond_type 仅限 stop_loss/take_profit/breakout_buy/trailing_sell/ma5_break 5 类；trailing_sell 必填百分数 trail_pct=0.5~30.0，如 3.0 代表回撤 3%，勿传小数 0.03；首日 T+1 锁仓可预挂 QUEUED_T1，次日解锁自动转 ACTIVE）。"""
         return _run(
             "manage_cond_order", token, action=action, session_epoch=session_epoch,
             ts_code=ts_code, cond_type=cond_type, side=side, qty=qty,

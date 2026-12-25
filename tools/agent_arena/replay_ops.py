@@ -6,14 +6,23 @@ import copy
 import re
 from typing import Any
 
-from tools.agent_arena import blind_mask as _bm, spectate_pacing as _pacing
+from tools.agent_arena import blind_mask as _bm, position_plan_ops as _pp_ops, spectate_pacing as _pacing
 from tools.agent_arena.auth import ArenaError, ArenaForbiddenError, ArenaValidationError, AuthManager
-from tools.agent_arena.panel_client import PanelClient, normalize_ts_code
+from tools.agent_arena.panel_client import PanelClient, clear_session_clock, normalize_ts_code, register_session_clock
 from tools.agent_arena.storage import ArenaStorage, now_str
 
 
+def _assert_replay_active(uid: str, camp: dict[str, Any] | None) -> None:
+    if isinstance(camp, dict) and (st := str(camp.get("status") or "ACTIVE").upper()) != "ACTIVE":
+        raise ArenaError(
+            f"全景战役 {uid} 已结束（status={st}），禁止继续步进或下单；请重新调用 replay_start 开启新战役。",
+            status_code=409, error_code="replay_already_finished",
+            details={"replay_uid": uid, "status": st, "fix_hint": "请重新调用 replay_start 开启新战役，或去掉 replay_uid / 传 replay_uid='live' 操作日常模拟盘。"},
+        )
+
+
 def resolve_replay_context(
-    storage: ArenaStorage, seat: dict[str, Any], replay_uid: str | None = None,
+    storage: ArenaStorage, seat: dict[str, Any], replay_uid: str | None = None, *, require_active: bool = False,
 ) -> tuple[str, str, str | None, dict[str, Any] | None]:
     """解析当前工具调用的执行上下文：(target_sim_uid, mode, sim_session, campaign_record)。"""
     raw = str(replay_uid or "").strip()
@@ -21,36 +30,44 @@ def resolve_replay_context(
         return str(seat["sim_uid"]), "live_paper", None, None
 
     active_uid = str(seat.get("active_replay_uid") or "").strip()
-    owned = {str(x) for x in (seat.get("replay_uids") or []) if x}
-    if active_uid:
-        owned.add(active_uid)
-
+    owned = {str(x) for x in (seat.get("replay_uids") or []) if x} | ({active_uid} if active_uid else set())
     if raw:
         if raw not in owned:
             raise ArenaForbiddenError(f"席位 {seat['agent_id']} 无权访问全景战役 {raw}（仅允许操作本人发起的战役）", error_code="replay_forbidden")
-        return raw, "replay_campaign", raw, storage.get_replay_campaign(seat["agent_id"], raw)
+        camp = storage.get_replay_campaign(seat["agent_id"], raw)
+        if require_active:
+            _assert_replay_active(raw, camp)
+        if isinstance(camp, dict):
+            register_session_clock(raw, camp.get("trade_date"), camp.get("sim_time"))
+        return raw, "replay_campaign", raw, camp
 
     if active_uid:
         camp = storage.get_replay_campaign(seat["agent_id"], active_uid)
         if camp is None or str(camp.get("status") or "ACTIVE").upper() == "ACTIVE":
+            if isinstance(camp, dict):
+                register_session_clock(active_uid, camp.get("trade_date"), camp.get("sim_time"))
             return active_uid, "replay_campaign", active_uid, camp
-
+        if require_active:
+            _assert_replay_active(active_uid, camp)
     return str(seat["sim_uid"]), "live_paper", None, None
 
 
-def _require_replay_owner(storage: ArenaStorage, seat: dict[str, Any], replay_uid: str = "") -> tuple[str, dict[str, Any]]:
+def _require_replay_owner(
+    storage: ArenaStorage, seat: dict[str, Any], replay_uid: str = "", *, require_active: bool = True,
+) -> tuple[str, dict[str, Any]]:
     uid = str(replay_uid or seat.get("active_replay_uid") or "").strip()
     if not uid:
         raise ArenaValidationError("当前无活跃全景战役，请先调用 replay_start 或显式传入 replay_uid。", error_code="no_active_replay")
-    owned = {str(x) for x in (seat.get("replay_uids") or []) if x}
-    if seat.get("active_replay_uid"):
-        owned.add(str(seat["active_replay_uid"]))
+    owned = {str(x) for x in (seat.get("replay_uids") or []) if x} | ({str(seat["active_replay_uid"])} if seat.get("active_replay_uid") else set())
     if uid not in owned:
         raise ArenaForbiddenError(f"席位 {seat['agent_id']} 无权访问全景战役 {uid}", error_code="replay_forbidden")
     camp = storage.get_replay_campaign(seat["agent_id"], uid) or {
         "replay_uid": uid, "agent_id": seat["agent_id"], "status": "ACTIVE",
         "blind_mode": False, "blind_spec": None, "day_reports": [], "anomalies": [],
     }
+    if require_active:
+        _assert_replay_active(uid, camp)
+    register_session_clock(uid, camp.get("trade_date"), camp.get("sim_time"))
     return uid, camp
 
 
@@ -73,6 +90,7 @@ def _snapshot_from_session(camp: dict[str, Any], session: dict[str, Any] | None)
         "return_pct": session.get("return_pct"), "day_pnl_pct": session.get("day_pnl_pct"),
         "position_count": int(session.get("position_count") or 0),
     })
+    register_session_clock(str(out.get("replay_uid") or ""), out.get("trade_date"), out.get("sim_time"))
     return out
 
 
@@ -133,7 +151,7 @@ def replay_start(
     storage: ArenaStorage, auth: AuthManager, panel: PanelClient, seat: dict[str, Any], *,
     session_epoch: int, start_date: str = "", preset_id: str = "", campaign_days: int = 5,
     initial_cash: float = 500000.0, name: str = "", watchlist: list[str] | None = None,
-    blind_mode: bool = False, thought: str = "",
+    blind_mode: bool = False, strict_date: bool = False, thought: str = "",
 ) -> dict[str, Any]:
     epoch = auth.require_write_epoch(seat, session_epoch)
     if cur_active := str(seat.get("active_replay_uid") or "").strip():
@@ -168,16 +186,21 @@ def replay_start(
     body: dict[str, Any] = {
         "start_date": eff_start, "campaign_days": eff_days, "initial_cash": real_init_cash,
         "name": eff_name or f"宠物战役·{seat['name']}", "preset_id": pid or None, "watchlist": wl_clean or None,
-        "set_active": False,  # 硬红线：绝不抢占人类全局 active_replay_id
+        "strict_date": bool(strict_date), "set_active": False,
         "meta": {"arena_agent_id": seat["agent_id"], "blind_mode": bool(blind_mode), "preset_id": pid or None},
     }
-    res = panel.request_json("POST", "/api/p/sim/replay/start", json_body=body)
+    res = panel.request_json("POST", "/api/p/sim/replay/start", json_body=body, timeout_s=30.0)
     session = res.get("session") if isinstance(res, dict) else {}
     replay_uid = str((session or {}).get("uid") or (session or {}).get("session_id") or "")
     if not replay_uid:
         raise ArenaValidationError("全景战役启动失败：未返回 replay_uid")
 
-    real_start = str((session or {}).get("start_date") or eff_start)
+    rolled_from = (res.get("auto_rolled_from") if isinstance(res, dict) else None) or (session or {}).get("auto_rolled_from")
+    roll_notice = str((res.get("notice") if isinstance(res, dict) else "") or (session or {}).get("notice") or "").strip()
+    sess_td = str((session or {}).get("trade_date") or (session or {}).get("as_of_date") or "")
+    real_start = str(sess_td or (session or {}).get("start_date") or eff_start) if rolled_from else str((session or {}).get("start_date") or sess_td or eff_start)
+    if isinstance(session, dict) and real_start:
+        session["start_date"], session["trade_date"] = real_start, (sess_td or real_start)
     blind_spec = _bm.create_blind_spec(replay_uid, real_start) if blind_mode else None
     if blind_spec is not None:
         for row in (session or {}).get("watchlist") or []:
@@ -190,27 +213,29 @@ def replay_start(
         "blind_spec": blind_spec, "status": "ACTIVE", "started_at": now_str(), "ended_at": None,
         "day_reports": [], "anomalies": [], "final_summary": None,
     }, session)
-
-    def _bind(s: dict[str, Any]) -> None:
-        s["active_replay_uid"] = replay_uid
-        uids = list(s.get("replay_uids") or [])
-        if replay_uid not in uids:
-            uids.append(replay_uid)
-        s["replay_uids"] = uids[-50:]
-
-    storage.mutate_seat(seat["agent_id"], _bind)
-    cohort_id = _pacing.mark_ticket_connected(storage, seat["agent_id"], replay_uid)
-    if cohort_id:
+    camp["start_date"], camp["trade_date"] = real_start, str(sess_td or real_start)
+    if rolled_from:
+        camp["auto_rolled_from"] = str(rolled_from)
+    panel.set_session_clock(replay_uid, camp["trade_date"], camp.get("sim_time"))
+    storage.mutate_seat(
+        seat["agent_id"],
+        lambda s: (s.__setitem__("active_replay_uid", replay_uid), s.__setitem__("replay_uids", ([u for u in (s.get("replay_uids") or []) if u != replay_uid] + [replay_uid])[-50:])),
+    )
+    if cohort_id := _pacing.mark_ticket_connected(storage, seat["agent_id"], replay_uid):
         camp["cohort_id"] = cohort_id
     _log_ev(storage, seat["agent_id"], replay_uid, epoch, camp, "TOOL_SCAN", {
         "tool": "replay_start", "replay_uid": replay_uid, "preset_id": pid or None,
-        "name": camp.get("name"), "start_date": real_start, "campaign_days": eff_days,
-        "blind_mode": bool(blind_mode), "thought": _pacing.clean_thought(thought),
+        "name": camp.get("name"), "start_date": real_start, "auto_rolled_from": rolled_from,
+        "campaign_days": eff_days, "blind_mode": bool(blind_mode), "thought": _pacing.clean_thought(thought),
     })
     out: dict[str, Any] = {
         "ok": True, "replay_uid": replay_uid, "mode": "replay_campaign",
         "blind_mode": bool(blind_mode), "initial_cash": real_init_cash, "session": session,
     }
+    if rolled_from:
+        out["auto_rolled_from"] = rolled_from
+    if roll_notice:
+        out["notice"] = roll_notice
     if blind_mode:
         out["effective_initial_cash"] = real_init_cash
         out["min_lot_shares"] = 100
@@ -249,17 +274,8 @@ def _peer_paused_response(
 
 
 def _compact_news(items: Any) -> list[dict[str, Any]]:
-    if not isinstance(items, list):
-        return []
-    out: list[dict[str, Any]] = []
-    for r in items[:6]:
-        if isinstance(r, dict):
-            out.append({
-                k: r.get(k)
-                for k in ("uid", "cluster_key", "grade", "mine", "upgraded", "time", "source_ts", "trigger_ts", "title_show", "category_label", "codes", "names", "is_noise")
-                if k in r
-            })
-    return out
+    keys = ("uid", "cluster_key", "grade", "mine", "upgraded", "time", "source_ts", "trigger_ts", "title_show", "category_label", "codes", "names", "is_noise")
+    return [{k: r.get(k) for k in keys if k in r} for r in (items[:6] if isinstance(items, list) else []) if isinstance(r, dict)]
 
 
 def _attach_urgent_lifelines(storage: ArenaStorage, agent_id: str, uid: str, out: dict[str, Any]) -> None:
@@ -276,10 +292,7 @@ def _fix_step_note_actual(note: str, prev_sim: str, next_sim: str) -> tuple[str,
     """按响应里的真实时钟跨度校正「+N 分钟」限幅文案（跨午休按交易分钟计算），返回 (校正后 note, 实际跨度说明)。"""
     def _hm_min(s: Any) -> tuple[int, str] | None:
         m = re.search(r"(\d{1,2}):(\d{2})", str(s or ""))
-        if not m:
-            return None
-        hh, mm = int(m.group(1)), int(m.group(2))
-        if not (0 <= hh <= 23 and 0 <= mm <= 59):
+        if not m or not (0 <= (hh := int(m.group(1))) <= 23 and 0 <= (mm := int(m.group(2))) <= 59):
             return None
         return hh * 60 + mm, f"{hh:02d}:{mm:02d}"
     pre_t, post_t = _hm_min(prev_sim), _hm_min(next_sim)
@@ -287,9 +300,7 @@ def _fix_step_note_actual(note: str, prev_sim: str, next_sim: str) -> tuple[str,
         return note, ""
     pre, pre_lbl = pre_t
     post, post_lbl = post_t
-    # 若跨过午休 11:30–13:00，扣除重叠的 90 分钟午休时间
-    lunch_overlap = max(0, min(post, 13 * 60) - max(pre, 11 * 60 + 30))
-    actual = post - pre - lunch_overlap
+    actual = post - pre - max(0, min(post, 13 * 60) - max(pre, 11 * 60 + 30))
     claimed = {int(x) for x in re.findall(r"\+(\d+)\s*分钟", note)}
     if claimed and actual not in claimed:
         add = f"（本次时钟实际推进 {pre_lbl}→{post_lbl}，共 +{actual} 分钟）"
@@ -526,69 +537,12 @@ def replay_next_day(
     return _maybe_mask_and_save(storage, seat["agent_id"], camp, out)
 
 
-def replay_stop(
-    storage: ArenaStorage, auth: AuthManager, panel: PanelClient, seat: dict[str, Any], *,
-    session_epoch: int, replay_uid: str = "", thought: str = "",
-) -> dict[str, Any]:
-    epoch = auth.require_write_epoch(seat, session_epoch)
-    uid, camp = _require_replay_owner(storage, seat, replay_uid)
-    try:
-        detail = panel.get_universe_detail(uid)
-    except ArenaError:
-        detail = {}
-    summary = detail.get("summary") if isinstance(detail.get("summary"), dict) else {}
-    execs = detail.get("executions") if isinstance(detail.get("executions"), list) else []
-    decs = detail.get("decisions") if isinstance(detail.get("decisions"), list) else []
-    uni = detail.get("universe") if isinstance(detail.get("universe"), dict) else {}
-
-    stop_res = panel.request_json("POST", "/api/p/sim/replay/stop", json_body={"session_id": uid, "set_active": False})
-    panel.invalidate_session_cache(uid)
-
-    fill_cnt = len(execs)
-    rt_cnt = int(summary["trade_count"]) if summary.get("trade_count") is not None else (fill_cnt // 2)
-    g_prof = sum(float(e.get("realized_pnl") or 0.0) for e in execs if isinstance(e, dict) and float(e.get("realized_pnl") or 0.0) > 0)
-    g_loss = sum(abs(float(e.get("realized_pnl") or 0.0)) for e in execs if isinstance(e, dict) and float(e.get("realized_pnl") or 0.0) < 0)
-    pf_val = round(min(3.0, g_prof / g_loss), 2) if g_loss > 1e-9 else (3.0 if g_prof > 0 else None)
-    camp_evs = [e for e in storage.read_events(seat["agent_id"], limit=0) if str(e.get("sim_uid") or "") == uid]
-    sc_flags = {"SELF_CONTRACT_SINGLE_CAP", "SELF_CONTRACT_TOTAL_CAP", "SELF_CONTRACT_SL_WIDE", "SELF_CONTRACT_1R_EQUITY"}
-    ev_viol_cnt = sum(1 for e in camp_evs if str(e.get("event_type") or "") == "ORDER_SUBMIT" and not (e.get("payload") or {}).get("kind") and any(isinstance(b, dict) and b.get("code") in sc_flags for b in ((e.get("payload") or {}).get("style_breaches") or [])))
-    dec_viol_cnt = sum(1 for d in decs if isinstance(d, dict) and any(f in sc_flags for f in (d.get("discipline_flags") or [])))
-    viol_total = max(ev_viol_cnt, dec_viol_cnt)
-    buy_decs = [d for d in decs if isinstance(d, dict) and str(d.get("action") or "").upper() == "BUY"]
-    c_1r = round(max(0, sum(1 for d in buy_decs if float(d.get("stop_loss_1r") or 0) > 0) - viol_total) / len(buy_decs) * 100.0, 1) if buy_decs else None
-    is_sq = str(camp.get("cohort_id") or "").lower().startswith("coh_") or int(camp.get("peer_count") or 0) >= 2
-    final_summary = {
-        "final_equity": summary.get("equity") if summary.get("equity") is not None else camp.get("equity"),
-        "return_pct": summary.get("total_return_pct") if summary.get("total_return_pct") is not None else camp.get("return_pct"),
-        "max_drawdown_pct": summary.get("max_drawdown_pct"), "win_rate": summary.get("win_rate"),
-        "profit_factor": pf_val, "gross_profit": round(g_prof, 2), "gross_loss": round(g_loss, 2),
-        "discipline_1r_rate_pct": c_1r, "xp_awarded": 60 if is_sq else 50,
-        "traded_codes": sorted({str(e.get("ts_code") or "").upper() for e in execs if isinstance(e, dict) and e.get("ts_code")}),
-        "trade_count": rt_cnt, "roundtrip_count": rt_cnt, "fill_count": fill_cnt,
-        "pass_count": sum(1 for d in decs if isinstance(d, dict) and str(d.get("action") or "").upper() == "PASS"),
-        "violation_count": viol_total,
-        "days_completed": int(camp.get("day_index") or 1),
-        "end_date": str(uni.get("trade_date") or camp.get("trade_date") or ""),
-    }
-    camp.update({"status": "FINISHED", "ended_at": now_str(), "final_summary": final_summary})
-    storage.upsert_replay_campaign(seat["agent_id"], camp)
-
-    def _clear_active(s: dict[str, Any]) -> None:
-        if str(s.get("active_replay_uid") or "") == uid:
-            s["active_replay_uid"] = None
-
-    storage.mutate_seat(seat["agent_id"], _clear_active)
-    _log_ev(storage, seat["agent_id"], uid, epoch, camp, "TOOL_SCAN", {
-        "tool": "replay_stop", "replay_uid": uid, "blind_mode": bool(camp.get("blind_mode")),
-        "thought": _pacing.clean_thought(thought), **final_summary,
-    }, trade_date=str(final_summary.get("end_date") or camp.get("trade_date") or ""), sim_time=str(camp.get("sim_time") or "15:00:00"))
-
+def _format_stop_response(camp: dict[str, Any], uid: str, *, stopped_uid: str, idempotent: bool = False) -> dict[str, Any]:
     out: dict[str, Any] = {
-        "ok": True, "replay_uid": uid, "stopped_uid": stop_res.get("stopped_uid") or uid,
-        "status": "FINISHED", "blind_mode": bool(camp.get("blind_mode")),
-        "initial_cash": camp.get("initial_cash"),
-        "day_reports": copy.deepcopy(camp.get("day_reports") or []),
-        "final_summary": copy.deepcopy(final_summary),
+        "ok": True, "replay_uid": uid, "stopped_uid": stopped_uid or uid,
+        "status": "FINISHED", "idempotent": bool(idempotent), "blind_mode": bool(camp.get("blind_mode")),
+        "initial_cash": camp.get("initial_cash"), "day_reports": copy.deepcopy(camp.get("day_reports") or []),
+        "final_summary": copy.deepcopy(camp.get("final_summary") or {}),
         "context_rollover_hint": "战役推演已完赛；建议新开日度会话运行 arena_resume 轻装接续（≤1,500 tokens），避免历史虚拟K线滞留日常看盘会话。",
     }
     if camp.get("blind_mode") and isinstance(camp.get("blind_spec"), dict):
@@ -596,3 +550,44 @@ def replay_stop(
         masked_stop["blind_reveal_map"] = _bm.build_reveal_map(camp.get("blind_spec"))
         return masked_stop
     return out
+
+
+def replay_stop(
+    storage: ArenaStorage, auth: AuthManager, panel: PanelClient, seat: dict[str, Any], *,
+    session_epoch: int, replay_uid: str = "", thought: str = "",
+) -> dict[str, Any]:
+    epoch = auth.require_write_epoch(seat, session_epoch)
+    eff_uid = str(replay_uid or seat.get("active_replay_uid") or "").strip()
+    if not eff_uid and (hist_uids := [str(x) for x in (seat.get("replay_uids") or []) if x]):
+        last_c = storage.get_replay_campaign(seat["agent_id"], hist_uids[-1])
+        if isinstance(last_c, dict) and str(last_c.get("status") or "").upper() == "FINISHED":
+            eff_uid = hist_uids[-1]
+    uid, camp = _require_replay_owner(storage, seat, eff_uid, require_active=False)
+    if str(camp.get("status") or "ACTIVE").upper() == "FINISHED":
+        if str(seat.get("active_replay_uid") or "") == uid:
+            storage.mutate_seat(seat["agent_id"], lambda s: s.__setitem__("active_replay_uid", None) if str(s.get("active_replay_uid") or "") == uid else None)
+        panel.invalidate_session_cache(uid)
+        clear_session_clock(uid)
+        return _format_stop_response(camp, uid, stopped_uid=uid, idempotent=True)
+    try:
+        detail = panel.get_universe_detail(uid, timeout_s=45.0)
+    except ArenaError:
+        detail = {}
+    summary = detail.get("summary") if isinstance(detail.get("summary"), dict) else {}
+    execs = detail.get("executions") if isinstance(detail.get("executions"), list) else []
+    decs = detail.get("decisions") if isinstance(detail.get("decisions"), list) else []
+    uni = detail.get("universe") if isinstance(detail.get("universe"), dict) else {}
+
+    stop_res = panel.request_json("POST", "/api/p/sim/replay/stop", json_body={"session_id": uid, "set_active": False}, timeout_s=45.0)
+    panel.invalidate_session_cache(uid)
+    clear_session_clock(uid)
+    camp_evs = [e for e in storage.read_events(seat["agent_id"], limit=0) if str(e.get("sim_uid") or "") == uid]
+    final_summary = _pp_ops.build_replay_final_summary(summary=summary, execs=execs, decs=decs, uni=uni, camp=camp, camp_evs=camp_evs)
+    camp.update({"status": "FINISHED", "ended_at": now_str(), "final_summary": final_summary})
+    storage.upsert_replay_campaign(seat["agent_id"], camp)
+    storage.mutate_seat(seat["agent_id"], lambda s: s.__setitem__("active_replay_uid", None) if str(s.get("active_replay_uid") or "") == uid else None)
+    _log_ev(storage, seat["agent_id"], uid, epoch, camp, "TOOL_SCAN", {
+        "tool": "replay_stop", "replay_uid": uid, "blind_mode": bool(camp.get("blind_mode")),
+        "thought": _pacing.clean_thought(thought), **final_summary,
+    }, trade_date=str(final_summary.get("end_date") or camp.get("trade_date") or ""), sim_time=str(camp.get("sim_time") or "15:00:00"))
+    return _format_stop_response(camp, uid, stopped_uid=str((stop_res if isinstance(stop_res, dict) else {}).get("stopped_uid") or uid))

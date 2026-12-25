@@ -33,14 +33,15 @@ def register_replay_tools(mcp: Any, run_fn: Callable[..., dict[str, Any]]) -> No
         name: str = "",
         watchlist: list[str] | None = None,
         blind_mode: bool = False,
+        strict_date: bool = False,
         thought: str = "",
         token: str | None = None,
     ) -> dict[str, Any]:
-        """开启独立全景时光机战役（恒传 set_active=False 绝不抢占人类全局时光机，支持 blind_mode 防背题盲测罩与 thought 实况独白）。"""
+        """开启独立全景时光机战役（恒传 set_active=False 绝不抢占人类全局时光机；非交易日起始默认顺延并透传 auto_rolled_from/notice，传 strict_date=True 严格校验；支持 blind_mode 与 thought）。"""
         return run_fn(
             "replay_start", token, session_epoch=session_epoch, start_date=start_date,
             preset_id=preset_id, campaign_days=campaign_days, initial_cash=initial_cash,
-            name=name, watchlist=watchlist, blind_mode=blind_mode, thought=thought,
+            name=name, watchlist=watchlist, blind_mode=blind_mode, strict_date=strict_date, thought=thought,
         )
 
     @mcp.tool()
@@ -104,5 +105,5 @@ def register_replay_tools(mcp: Any, run_fn: Callable[..., dict[str, Any]]) -> No
         thought: str = "",
         token: str | None = None,
     ) -> dict[str, Any]:
-        """结束并归档全景战役（恒传 set_active=False 绝不清空人类全局时光机），盲测模式返回完整解罩对照表。"""
+        """结束并归档全景战役（已 FINISHED 战役重复调用幂等返回已有总结；恒传 set_active=False 绝不清空人类全局时光机；盲测模式返回完整解罩对照表）。"""
         return run_fn("replay_stop", token, session_epoch=session_epoch, replay_uid=replay_uid, thought=thought)

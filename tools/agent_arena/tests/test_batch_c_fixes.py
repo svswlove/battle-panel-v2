@@ -25,8 +25,9 @@ def test_stock_brief_compact_reports_daily_limit_clamp() -> None:
     )
     res = pc.get_stock_brief("600036.SH", daily_limit=999, compact=True, include_news=False)
     assert res["daily_limit_requested"] == 999
-    assert res["daily_limit_effective"] == 10
+    assert res["daily_limit_effective"] == 500
     assert res["daily_limit_clamped"] is True
+    assert res["bars_truncated"] is True
 
 
 def test_sector_leaders_empty_rank_note() -> None:

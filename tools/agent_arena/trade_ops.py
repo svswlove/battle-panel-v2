@@ -28,6 +28,8 @@ def _rejection_fix_hint(match_code: str, side: str) -> str:
         return "委托价超出当日涨跌停笼子（主板±10%/双创±20%/北交±30%），请调 get_stock_brief 核对 quote.limit_up 与 limit_down。"
     if mc == "INSUFFICIENT_CASH":
         return "可用现金不足（可能被未成交挂单冻结或仓位比例过高），请调小 qty / position_pct 或检查挂单状态。"
+    if mc == "INVALID_PRICE":
+        return "限价单（order_type='limit'）必须传入大于 0 的委托价 price；若需按现价即时撮合请传 order_type='market' 或省略 order_type。"
     if mc == "INVALID_QTY":
         return "A股买入股数须为 100 股（1 手）的正整数倍且至少 100 股，请调整 qty 或调高 position_pct。" if side == "BUY" else "请核对可卖持仓股数 available_qty。"
     return ""
@@ -56,14 +58,14 @@ def _sync_open_plan(storage: ArenaStorage, agent_id: str, validated: dict[str, A
 
 def place_order_op(
     storage: ArenaStorage, auth: AuthManager, panel: PanelClient, tracer: ToolTraceRecorder, seat: dict[str, Any], *,
-    session_epoch: int | None = None, ts_code: str, side: str, thesis: str, stop_loss_1r: float, horizon: str,
-    playbook_id: str = "", hypothesis_tag: str = "", qty: int | None = None, position_pct: float | None = None, order_type: str = "limit",
+    session_epoch: int | None = None, ts_code: str, side: str, thesis: str, stop_loss_1r: float | None = None, horizon: str,
+    playbook_id: str = "", hypothesis_tag: str = "", qty: int | None = None, position_pct: float | None = None, order_type: str | None = None,
     price: float | None = None, rejected_candidates: list[dict[str, Any]] | None = None, max_slippage_pct: float | None = None,
     allow_stale_limit: bool = False, force_override: bool = False, override_reason: str = "",
     replay_uid: str | None = None, thought: str = "", client_role: str = "main", client_order_id: str = "", evidence_source: str = "",
 ) -> dict[str, Any]:
     epoch = auth.require_write_epoch(seat, session_epoch, client_role=client_role)
-    target_uid, mode, sim_session, camp = _replay_ops.resolve_replay_context(storage, seat, replay_uid)
+    target_uid, mode, sim_session, camp = _replay_ops.resolve_replay_context(storage, seat, replay_uid, require_active=True)
     cid = str(client_order_id or "").strip()[:80]
     if cid:
         if cached := _pp_ops.idempotency_lookup(storage, seat["agent_id"], target_uid, cid):
@@ -92,9 +94,24 @@ def place_order_op(
             for r in rejected_candidates
         ]
 
+    raw_otype = str(order_type or "").strip().lower()
+    has_pos_eff_px = False
+    if price is not None or eff_price is not None:
+        raw_px_chk = eff_price if eff_price is not None else price
+        try:
+            if isinstance(raw_px_chk, bool) or float(raw_px_chk) <= 0:
+                raise ValueError("non-positive")
+            has_pos_eff_px = True
+        except (TypeError, ValueError):
+            raise ArenaValidationError(
+                f"INVALID_PRICE: 委托价 price={price!r} 必须为大于 0 的数字",
+                error_code="INVALID_PRICE",
+                details={"fix_hint": "限价单请传入大于 0 的 price；市价单请省略 price 或传 order_type='market'。"},
+            ) from None
+    prev_otype = raw_otype or ("limit" if has_pos_eff_px else "market")
     preview = panel.preview_order(
         target_uid,
-        {"ts_code": ts, "side": str(side or "BUY").upper(), "qty": qty, "position_pct": position_pct, "order_type": str(order_type or "limit").lower(), "price": eff_price, "stop_loss_1r": eff_sl},
+        {"ts_code": ts, "side": str(side or "BUY").upper(), "qty": qty, "position_pct": position_pct, "order_type": prev_otype, "price": eff_price, "stop_loss_1r": eff_sl},
         sim_session=sim_session,
     )
     quote = preview.get("quote") if isinstance(preview, dict) else {}
@@ -154,8 +171,7 @@ def place_order_op(
     resolved_pb, hyp_note = _pp_ops.resolve_order_playbook_id(
         storage, seat["agent_id"], playbook_id=playbook_id, hypothesis_tag=hypothesis_tag,
     )
-    req_tag = hyp_note
-    eff_tag = resolved_pb or req_tag or "未标注"
+    eff_tag = (resolved_pb or hyp_note or validated["horizon"] or "未标注")[:40]
     if validated["side"] == "BUY":
         open_pos = (((acct_detail or {}).get("universe") or {}).get("positions") or {}).get(validated["ts_code"]) if isinstance(acct_detail, dict) else None
         if isinstance(open_pos, dict) and int(open_pos.get("qty") or 0) > 0:
@@ -305,7 +321,7 @@ def record_pass_op(
     client_role: str = "main",
 ) -> dict[str, Any]:
     epoch = auth.require_write_epoch(seat, session_epoch, client_role=client_role)
-    target_uid, mode, sim_session, camp = _replay_ops.resolve_replay_context(storage, seat, replay_uid)
+    target_uid, mode, sim_session, camp = _replay_ops.resolve_replay_context(storage, seat, replay_uid, require_active=True)
     blind_spec = (camp.get("blind_spec") if isinstance(camp, dict) and camp.get("blind_mode") else None)
     ev_td = str(camp.get("trade_date") or "") if isinstance(camp, dict) else ""
     ev_tm = str(camp.get("sim_time") or "") if isinstance(camp, dict) else ""
@@ -358,7 +374,7 @@ def cancel_order_op(
     oid = str(order_id or "").strip()
     if not oid:
         raise ArenaValidationError("cancel_order 必须提供未成交挂单的 order_id（可从 get_account_state().account.pending_orders 查看）", error_code="missing_order_id")
-    target_uid, mode, sim_session, camp = _replay_ops.resolve_replay_context(storage, seat, replay_uid)
+    target_uid, mode, sim_session, camp = _replay_ops.resolve_replay_context(storage, seat, replay_uid, require_active=True)
     ev_td = str(camp.get("trade_date") or "") if isinstance(camp, dict) else ""
     ev_tm = str(camp.get("sim_time") or "") if isinstance(camp, dict) else ""
     try:
@@ -424,12 +440,12 @@ def manage_cond_order_op(
     thought: str = "",
     client_role: str = "main",
 ) -> dict[str, Any]:
-    target_uid, mode, sim_session, camp = _replay_ops.resolve_replay_context(storage, seat, replay_uid)
+    act = str(action or "").strip().lower()
+    target_uid, mode, sim_session, camp = _replay_ops.resolve_replay_context(storage, seat, replay_uid, require_active=(act != "list"))
     blind_spec = (camp.get("blind_spec") if isinstance(camp, dict) and camp.get("blind_mode") else None)
     ev_td = str(camp.get("trade_date") or "") if isinstance(camp, dict) else ""
     ev_tm = str(camp.get("sim_time") or "") if isinstance(camp, dict) else ""
 
-    act = str(action or "").strip().lower()
     if act == "list":
         detail = panel.get_universe_detail(target_uid, sim_session=sim_session)
         conds = ((detail.get("universe") or {}).get("cond_orders") or []) if isinstance(detail, dict) else []
@@ -446,13 +462,10 @@ def manage_cond_order_op(
         raw_ts = _bm.resolve_input_code(blind_spec, ts_code) if blind_spec else ts_code
         ts = normalize_ts_code(raw_ts)
         if not ts:
-            raise ArenaValidationError("add 条件单必须提供合法 ts_code")
-        eff_side = str(side or ("BUY" if str(cond_type or "stop_loss") == "breakout_buy" else "SELL")).upper()
-        if eff_side not in ("BUY", "SELL"):
-            raise ArenaValidationError(f"非法条件单方向 side={side!r}，仅支持 BUY 或 SELL。", error_code="invalid_side")
-        req_qty = int(qty or 0)
-        if req_qty < 0:
-            raise ArenaValidationError(f"条件单股数 qty={req_qty} 不能为负数。", error_code="invalid_qty")
+            raise ArenaValidationError("add 条件单必须提供合法 ts_code", error_code="invalid_ts_code")
+        ctype, eff_side, req_qty, eff_trail = _pp_ops.validate_cond_order_add(
+            cond_type=cond_type, side=side, qty=qty, trail_pct=trail_pct,
+        )
         if eff_side == "SELL":
             det = panel.get_universe_detail(target_uid, sim_session=sim_session)
             _pp_ops.check_sell_cond_quota(det, ts, req_qty)
@@ -461,10 +474,11 @@ def manage_cond_order_op(
         res = panel.add_cond_order(
             target_uid,
             {
-                "ts_code": ts, "type": str(cond_type or "stop_loss"), "side": side, "qty": int(qty or 0),
-                "trigger_price": eff_trig, "trail_pct": trail_pct, "order_type": str(order_type or "market"),
+                "ts_code": ts, "type": ctype, "side": eff_side, "qty": req_qty,
+                "trigger_price": eff_trig, "trail_pct": eff_trail, "order_type": str(order_type or "market"),
                 "limit_price": eff_lim, "valid_until": valid_until, "note": str(note or ""),
                 "sync_position_stop_loss_1r": bool(sync_position_stop_loss_1r),
+                "sync_stop_loss_1r": bool(sync_position_stop_loss_1r),
             },
             sim_session=sim_session,
         )
