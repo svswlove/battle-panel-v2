@@ -8,6 +8,7 @@ import datetime as _dt
 import gzip
 import json
 import math
+import re
 import time
 from pathlib import Path
 from typing import Any, Callable, Iterable
@@ -260,6 +261,40 @@ def active_conds(state: dict[str, Any], ts_code: str | None = None) -> list[dict
     want = normalize_ts_code(ts_code) if ts_code else ""
     return [co for co in (state.get("cond_orders") or []) if isinstance(co, dict) and str(co.get("status") or "ACTIVE").upper() == "ACTIVE" and (not want or normalize_ts_code(str(co.get("ts_code") or "")) == want)]
 
+def open_conds(state: dict[str, Any], ts_code: str | None = None) -> list[dict[str, Any]]:
+    want = normalize_ts_code(ts_code) if ts_code else ""
+    return [co for co in (state.get("cond_orders") or []) if isinstance(co, dict) and str(co.get("status") or "ACTIVE").upper() in ("ACTIVE", "QUEUED_T1") and (not want or normalize_ts_code(str(co.get("ts_code") or co.get("code") or "")) == want)]
+
+def promote_queued_t1_conds(state: dict[str, Any], trade_date: str, avail_fn: Callable[..., int], *, ts_hms: str = "09:30:00") -> list[str]:
+    td_d8 = norm_date8(trade_date)
+    if len(td_d8) != 8:
+        return []
+    ts_iso = f"{date8_to_iso(td_d8)} {ts_hms[:8]}"
+    positions = state.get("positions") or {}
+    promoted: list[str] = []
+    for co in (state.get("cond_orders") or []):
+        if not isinstance(co, dict) or str(co.get("status") or "").upper() != "QUEUED_T1":
+            continue
+        cid = str(co.get("cond_id") or co.get("id") or "")
+        if (vu_raw := co.get("valid_until")) and (vu_d8 := norm_date8(vu_raw)) and vu_d8 < td_d8:
+            co["status"], co["closed_at"] = "EXPIRED", ts_iso
+            continue
+        code = normalize_ts_code(str(co.get("ts_code") or co.get("code") or ""))
+        pos = positions.get(code) if isinstance(positions, dict) else None
+        total_qty = int(pos.get("qty") or 0) if isinstance(pos, dict) else 0
+        if str(co.get("side") or "SELL").upper() == "SELL" and total_qty <= 0:
+            co["status"], co["closed_at"], co["cancel_reason"] = "CANCELLED", ts_iso, "position_closed"
+            continue
+        avail = int(avail_fn(pos, td_d8, code, state=state)) if str(co.get("side") or "SELL").upper() == "SELL" else 1
+        if avail > 0:
+            c_qty = int(co.get("qty") or 0)
+            if str(co.get("side") or "SELL").upper() == "SELL" and c_qty > avail:
+                co.setdefault("orig_qty", c_qty)
+                co["qty"], co["adjusted_at"], co["adjust_reason"] = avail, ts_iso, "t1_unlock_clamped"
+            co["status"], co["activated_at"] = "ACTIVE", ts_iso
+            promoted.append(cid)
+    return promoted
+
 def make_pending_rec(order_id: str, ts_code: str, name: str, side: str, qty: int, price: float, order_type: str, trade_date: str, created_at: str, *, status: str = "REPORTED", tif: str = "DAY", filled_qty: int = 0, filled_price: float | None = None, note: str = "", **extra: Any) -> dict[str, Any]:
     return {
         "order_id": order_id, "ts_code": ts_code, "name": name, "side": side, "qty": qty, "filled_qty": filled_qty,
@@ -287,5 +322,104 @@ def resolve_order_qty_core(state: dict[str, Any], ts_code: str, side: str, qty_i
         return avail if frac >= 0.99 else (min(avail, max(100, int((avail * frac) // 100) * 100)) if avail >= 100 else avail)
     return 0
 
-def make_price_series_fn(md: Any, *, limit: int = 60, session_id: str = "default") -> Callable[[str, str, str], list[dict[str, Any]]]:
-    return lambda code, s8, e8: [b for b in md.get_daily_bars(code, e8, limit=limit, adjust="raw", session_id=session_id) if b["trade_date"] >= norm_date8(s8)]
+def make_price_series_fn(
+    md: Any, *, limit: int = 60, session_id: str = "default",
+    as_of_date: str | None = None, as_of_time: str | None = None,
+) -> Callable[[str, str, str], list[dict[str, Any]]]:
+    ad8 = norm_date8(as_of_date) if as_of_date else ""
+    ahms = norm_hms(as_of_time, "15:00:00") if as_of_time else "15:00:00"
+    ahm = parse_hhmm(ahms)
+
+    def _fetch(code: str, s8: str, e8: str) -> list[dict[str, Any]]:
+        s_d8, e_d8 = norm_date8(s8), norm_date8(e8)
+        eff_e8 = min(e_d8, ad8) if (ad8 and e_d8) else (ad8 or e_d8)
+        if not eff_e8 or (s_d8 and eff_e8 < s_d8):
+            return []
+        if ad8 and eff_e8 == ad8 and ahm < 1500 and hasattr(md, "get_bars_with_intraday_synthesis"):
+            pack = md.get_bars_with_intraday_synthesis(code, ad8, ahms, limit=limit, adjust="raw", session_id=session_id)
+            return [b for b in (pack.get("bars") or []) if isinstance(b, dict) and s_d8 <= norm_date8(b.get("trade_date")) <= eff_e8]
+        return [b for b in md.get_daily_bars(code, eff_e8, limit=limit, adjust="raw", session_id=session_id) if s_d8 <= norm_date8(b.get("trade_date")) <= eff_e8]
+
+    def _intraday_window_bar(code: str, d8: str, *, min_hm: int | None = None, max_hm: int | None = None) -> dict[str, Any] | None:
+        if not hasattr(md, "get_intraday_bars"):
+            return None
+        td = norm_date8(d8)
+        cap = min(max_hm if max_hm is not None else 1500, ahm if (ad8 and td == ad8) else 1500)
+        ibars = [b for b in (md.get_intraday_bars(code, td, as_of_time=cap, freq="auto", session_id=session_id).get("bars") or []) if isinstance(b, dict)]
+        if min_hm is not None:
+            ibars = [b for b in ibars if int(b.get("hhmm") or 0) >= min_hm]
+        if max_hm is not None:
+            ibars = [b for b in ibars if int(b.get("hhmm") or 0) <= max_hm]
+        if not ibars:
+            return None
+        hi = max(float(b.get("raw_high") or b.get("high") or 0.0) for b in ibars)
+        lo = min(float(b.get("raw_low") or b.get("low") or hi) for b in ibars)
+        op, cl = float(ibars[0].get("raw_open") or ibars[0].get("open") or lo), float(ibars[-1].get("raw_close") or ibars[-1].get("close") or hi)
+        return {"trade_date": td, "open": op, "high": hi, "low": lo, "close": cl, "raw_open": op, "raw_high": hi, "raw_low": lo, "raw_close": cl}
+
+    _fetch.intraday_window_bar = _intraday_window_bar  # type: ignore[attr-defined]
+    return _fetch
+
+_REV_WRITTEN_RE = re.compile(
+    r"(?:(?:本文件|本文|本篇|实际)?(?:写于|补写于|撰写于?|生成于?|执行于|实际执行)|(?:写作|撰写|生成|本次执行|执行)(?:日期|时间|时点)|消息面(?:已)?覆盖至|^(?:>\s*|\s*[-*]?\s*)(?:generated_at|created))\*{0,2}\s*(?:[:：]\s*)?\*{0,2}\s*(\d{4}[-/]\d{1,2}[-/]\d{1,2}|(?<!\d)\d{1,2}[-/]\d{1,2}(?!\d))(?:\s+(\d{1,2}:\d{2}(?::\d{2})?))?",
+    re.I | re.M,
+)
+_REV_WK_RE = re.compile(r"周末版|周末延后|延后执行|假期延后|周末消息面\s*[（(]?\s*\d{1,2}[-/]\d{1,2}|周末补[^\n]{0,6}场")
+_REV_POSTCLOSE_RE = re.compile(r"盘后(?:迎|叠加|公告|澄清|发布|消息|催化|利好|利空)|晚间(?:澄清|公告|消息|发布|催化)")
+
+def filter_daily_review_pit(fpath: Path, d8: str, fname: str, *, as_of_date: str = "", as_of_time: str = "") -> dict[str, Any]:
+    iso = date8_to_iso(d8)
+    text = fpath.read_text(encoding="utf-8")
+    lns = text.splitlines()
+    hdr = "\n".join(lns[:45] + lns[45:][-15:])
+    m_dt, m_wk = _REV_WRITTEN_RE.search(hdr), _REV_WK_RE.search(hdr)
+    raw_dt = m_dt.group(1).replace("/", "-") if m_dt else ""
+    raw_tm = norm_hms(m_dt.group(2), "20:00:00") if (m_dt and m_dt.group(2)) else ""
+    parts = [int(p) for p in raw_dt.split("-")] if raw_dt else []
+    written_iso = f"{parts[0]:04d}-{parts[1]:02d}-{parts[2]:02d}" if len(parts) == 3 else (
+        f"{int(d8[:4]) + (1 if int(d8[4:6]) == 12 and parts[0] == 1 else 0):04d}-{parts[0]:02d}-{parts[1]:02d}" if len(parts) == 2 and len(d8) == 8 else ""
+    )
+    ad8, ahms = norm_date8(as_of_date), norm_hms(as_of_time, "15:00:00")
+    w_d8 = norm_date8(written_iso)
+    if (w_d8 and w_d8 > d8) or m_wk:
+        lbl = written_iso if (w_d8 and w_d8 > d8) else (m_wk.group(0) if m_wk else "delayed")
+        w_at = f"{written_iso} {raw_tm}".strip() if written_iso else lbl
+        if not ad8 or (w_d8 and (ad8 < w_d8 or (ad8 == w_d8 and raw_tm and ahms < raw_tm))) or (not w_d8 and ad8 <= d8):
+            return {"found": True, "trade_date": d8, "filename": fname, "content": "", "future_filtered": True, "written_date": lbl, "written_at": w_at, "notice": f"该日复盘含事后/周末补写标记（{lbl}，晚于 {iso}），已拦截以防未来消息泄露。"}
+    if ad8:
+        if ad8 < d8:
+            return {"found": True, "trade_date": d8, "filename": fname, "content": "", "future_filtered": True, "written_date": iso, "written_at": iso, "notice": f"当前仿真时点 {date8_to_iso(ad8)} {ahms} 早于复盘日 {iso}，已拦截。"}
+        eff_wd8, eff_whms, src_lbl = "", "", ""
+        if w_d8 == d8 and raw_tm:
+            eff_wd8, eff_whms, src_lbl = w_d8, raw_tm, f"{written_iso} {raw_tm}"
+        else:
+            with contextlib.suppress(OSError, ValueError):
+                mdt = _dt.datetime.fromtimestamp(fpath.stat().st_mtime, tz=TZ_SH)
+                md8_s, mhms_s = mdt.strftime("%Y%m%d"), mdt.strftime("%H:%M:%S")
+                gap_days = (_dt.datetime.strptime(md8_s, "%Y%m%d").date() - _dt.datetime.strptime(d8, "%Y%m%d").date()).days
+                if 0 <= gap_days <= 14:
+                    eff_wd8, eff_whms, src_lbl = md8_s, mhms_s, mdt.strftime("%Y-%m-%d %H:%M:%S")
+        if eff_wd8 and (ad8, ahms) < (eff_wd8, eff_whms):
+            return {"found": True, "trade_date": d8, "filename": fname, "content": "", "future_filtered": True, "written_date": date8_to_iso(eff_wd8), "written_at": src_lbl, "notice": f"该日复盘实际生成/落盘于 {src_lbl}（晚于当前仿真时间 {date8_to_iso(ad8)} {ahms}），已拦截晚间未来信息；推进至次日或晚于生成时点后解锁。"}
+        if ad8 == d8 and ahms < "19:00:00" and _REV_POSTCLOSE_RE.search(text):
+            w_post = src_lbl or f"{iso} 19:00:00"
+            return {"found": True, "trade_date": d8, "filename": fname, "content": "", "future_filtered": True, "written_date": iso, "written_at": w_post, "notice": f"该日复盘正文包含盘后/晚间公告或澄清信息（当前仿真时间 {iso} {ahms}），已拦截以防盘后消息提前泄露。"}
+    return {"found": True, "trade_date": d8, "filename": fname, "content": text, "future_filtered": False}
+
+def build_open_0930_bar(md: Any, pack: dict[str, Any], code: str, d8: str, session_id: str = "default") -> dict[str, Any] | None:
+    auc = md.get_auction_series(code, d8, as_of_time="09:25:59", session_id=session_id) if hasattr(md, "get_auction_series") else []
+    op, auc_lots = 0.0, 0.0
+    if auc and isinstance(auc[-1], dict) and float(auc[-1].get("price") or 0.0) > 0:
+        op, auc_lots = float(auc[-1]["price"]), max(0.0, float(auc[-1].get("matched") or auc[-1].get("volume") or 0.0))
+    if op <= 0:
+        intra = pack.get("intraday_bars") or []
+        if intra and isinstance(intra[0], dict) and int(intra[0].get("hhmm") or 0) <= 935 and float(intra[0].get("open") or 0.0) > 0:
+            op = float(intra[0]["open"])
+    if op <= 0 and isinstance(tbar := pack.get("today_bar"), dict):
+        op = float(tbar.get("raw_open") if tbar.get("raw_open") is not None else (tbar.get("open") or 0.0))
+    if op <= 0:
+        return None
+    bar: dict[str, Any] = {"trade_date": d8, "hhmm": 930, "time": "09:30", "open": op, "high": op, "low": op, "close": op, "raw_open": op, "raw_high": op, "raw_low": op, "raw_close": op, "amount": round(op * auc_lots * 100.0, 2) if auc_lots > 0 else 0.0}
+    if auc_lots > 0:
+        bar["vol_lots"], bar["volume"] = round(auc_lots, 2), round(auc_lots * 100.0, 2)
+    return bar

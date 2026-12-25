@@ -987,7 +987,7 @@ def _score_to_grade(score: float, thresholds: tuple[float, float, float, float] 
     return next((g for g, th in zip(("S", "A", "B", "C"), thresholds) if score >= th), "D")
 
 def _review_dict(rev_doc: dict[str, Any], *, with_filename: bool = False) -> dict[str, Any]:
-    return {"found": bool(rev_doc.get("found")), "trade_date": rev_doc.get("trade_date") or "", "excerpt": str(rev_doc.get("content") or "")[:1200], "future_filtered": bool(rev_doc.get("future_filtered")), **({"notice": str(rev_doc["notice"])} if rev_doc.get("notice") else {}), **({"filename": rev_doc.get("filename") or ""} if with_filename else {})}
+    return {"found": bool(rev_doc.get("found")), "trade_date": rev_doc.get("trade_date") or "", "excerpt": str(rev_doc.get("content") or "")[:1200], "future_filtered": bool(rev_doc.get("future_filtered")), **({"written_at": str(rev_doc["written_at"])} if rev_doc.get("written_at") else {}), **({"notice": str(rev_doc["notice"])} if rev_doc.get("notice") else {}), **({"filename": rev_doc.get("filename") or ""} if with_filename else {})}
 
 def _diagnose_quadrant_and_grade(*, scenario: str, user_ret: float, bh_ret: float | None, ma5_ret: float | None, summary: dict[str, Any], round_trips: list[dict[str, Any]], pass_count: int) -> tuple[str, str, str, float]:
     viol_cnt, trade_cnt = int(((summary.get("discipline_breakdown") or {}).get("violation") or {}).get("count") or 0), int(summary.get("exec_count") or 0)
@@ -1027,7 +1027,7 @@ def reveal_session(uid: str, store: SimStore, md: SimMarketData, *, allocations:
             "sector_code": dojo.get("sector_code") or "", "sector_name": dojo.get("sector_name") or "", "start_date": dojo.get("start_date") or "",
             "benchmarks": {"user_return_pct": user_ret, "sector_equal_weight_pct": avg_ret, "dragon_return_pct": float(dragon["forward_5d_pct"]) if dragon else None, "alpha_vs_sector_pct": alpha},
             "ranking": [{"rank": idx + 1, "candidate_id": c["candidate_id"], "alias": c["alias"], "ts_code": c["ts_code"], "name": c["name"], "forward_5d_pct": c["forward_5d_pct"], "user_weight": float(alloc.get(c["candidate_id"]) or alloc.get(c["alias"]) or 0.0), "is_dragon": idx == 0} for idx, c in enumerate(ranked)],
-            "daily_review": _review_dict(md.get_daily_review(str(dojo.get("start_date") or ""))),
+            "daily_review": _review_dict(md.get_daily_review(str(dojo.get("start_date") or ""), as_of_date=str(state.get("trade_date") or dojo.get("current_date") or dojo.get("start_date") or ""), as_of_time=str(state.get("sim_time") or "15:00:00"))),
         }
     else:
         ts_code, start_date = str(dojo["ts_code"]), str(dojo["start_date"])
@@ -1036,13 +1036,13 @@ def reveal_session(uid: str, store: SimStore, md: SimMarketData, *, allocations:
         last_raw = float(pack.get("last_price") or dojo.get("anchor_raw_close") or 0.0)
         _mark_pos(state, ts_code, cur_date, last_raw)
         execs, decs = _active_dojo_execs_decs(state, store)
-        ps_fn = make_price_series_fn(md, limit=260, session_id=uid)
-        round_trips = _analytics.build_round_trips(execs, decs, price_series_fn=ps_fn)
+        ps_fn = make_price_series_fn(md, limit=260, session_id=uid, as_of_date=cur_date, as_of_time=cur_time)
+        round_trips = _analytics.build_round_trips(execs, decs, price_series_fn=ps_fn, max_date=cur_date, max_time=cur_time)
         summary = _analytics.compute_summary(state, execs, decs, round_trips, benchmark_bars=ps_fn(ts_code, start_date, cur_date))
         user_ret, bench = float(summary.get("total_return_pct") or 0.0), summary.get("benchmarks") or {}
         bh_ret, ma5_ret, orig_pnl = bench.get("buy_and_hold_pct"), bench.get("ma5_stop_pct"), dojo.get("mistake_orig_pnl_pct")
         grade, quad, diag, num_score = _diagnose_quadrant_and_grade(scenario=str(dojo.get("scenario") or ""), user_ret=user_ret, bh_ret=bh_ret, ma5_ret=ma5_ret, summary=summary, round_trips=round_trips, pass_count=int(dojo.get("pass_count") or 0))
-        rev_doc = rd if (rd := md.get_daily_review(cur_date)).get("found") else md.get_daily_review(start_date)
+        rev_doc = rd if (rd := md.get_daily_review(cur_date, as_of_date=cur_date, as_of_time=cur_time)).get("found") else md.get_daily_review(start_date, as_of_date=cur_date, as_of_time=cur_time)
         report = {
             "multi_stock": False, "ts_code": ts_code, "name": dojo.get("real_name") or md.get_stock_name(ts_code) or ts_code,
             "sector_code": dojo.get("sector_code") or "", "sector_name": dojo.get("sector_name") or "",

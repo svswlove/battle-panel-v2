@@ -9,7 +9,7 @@ import threading
 import uuid
 from typing import Any, Callable
 
-from app.plugins.sim._helpers import append_equity_point, norm_date8, pending_rem as _pending_rem
+from app.plugins.sim._helpers import append_equity_point, norm_date8, pending_rem as _pending_rem, promote_queued_t1_conds
 from app.plugins.sim.store import DEFAULT_CONFIG, now_str
 from app.shared import ashare_matching as _am
 from app.shared.ashare_matching import calc_limit_prices, can_cancel_order, check_price_cage, is_bar_in_trading_session, is_etf, is_trading_session, normalize_ts_code, price_decimals, price_limit_ratio, round_price, tick_size
@@ -257,10 +257,11 @@ def roll_to_date(
             unlocked_codes.append(code)
         if int(pos.get("qty") or 0) <= 0:
             positions.pop(code, None)
+    promoted_conds = promote_queued_t1_conds(state, new_d8, compute_available_qty, ts_hms=str(state.get("sim_time") or "09:30:00"))
     eq = compute_equity(state, prices)
     if mark_prices:
         append_equity_point(state, new_d8, state["sim_time"], eq, replace_same_date=True)
-    return {"prev_date": prev_d8, "new_date": new_d8, "unlocked_codes": unlocked_codes, "corp_actions_applied": applied_events, "expired_orders": expired_orders, "equity": eq["equity"]}
+    return {"prev_date": prev_d8, "new_date": new_d8, "unlocked_codes": unlocked_codes, "promoted_conds": promoted_conds, "corp_actions_applied": applied_events, "expired_orders": expired_orders, "equity": eq["equity"]}
 
 def ensure_live_date_rolled(state: dict[str, Any], d8: str, hms: str) -> dict[str, Any] | None:
     """实时模拟盘跨日滚动：d8 > state['trade_date'] 时自动滚日。"""
@@ -430,7 +431,7 @@ def apply_fill_to_state(state: dict[str, Any], order: dict[str, Any], match_resu
         td_d8 = norm_date8(trade_date)
         sim_close_ts = _resolve_sim_close_ts(state, td_d8, fallback_ts=str(order.get("ts") or "") or None)
         for co in (state.get("cond_orders") or []):
-            if not isinstance(co, dict) or str(co.get("status") or "ACTIVE").upper() != "ACTIVE":
+            if not isinstance(co, dict) or str(co.get("status") or "ACTIVE").upper() not in ("ACTIVE", "QUEUED_T1"):
                 continue
             if normalize_ts_code(str(co.get("ts_code") or co.get("code") or "")) != ts_code or str(co.get("side") or "SELL").upper() != "SELL":
                 continue
@@ -450,7 +451,7 @@ def apply_fill_to_state(state: dict[str, Any], order: dict[str, Any], match_resu
         "tag": str(order.get("tag") or order.get("logic_tag") or ""), "logic_tag": str(order.get("logic_tag") or order.get("tag") or ""),
         "mood_tag": str(order.get("mood_tag") or ""), "stop_loss_1r": float(stop_loss) if stop_loss is not None else None,
         "discipline_flags": list(order.get("discipline_flags") or []), "reason": str(match_result.get("reason") or ""),
-        **({"source": str(order["source"])} if order.get("source") else {}), **({"cond_id": str(order["cond_id"])} if order.get("cond_id") else {}),
+        **({"source": str(order["source"])} if order.get("source") else {}), **({"cond_id": str(order["cond_id"])} if order.get("cond_id") else {}), **({"playbook_id": str(order["playbook_id"])} if order.get("playbook_id") else {}),
     }
 
 def execute_order(state: dict[str, Any], order: dict[str, Any], **kwargs: Any) -> tuple[dict[str, Any] | None, dict[str, Any]]:

@@ -17,7 +17,7 @@ from fastapi import HTTPException
 from app.core import paths as _paths
 from app.core.contract import atomic_write_json_file, get_hook, get_sim_context, is_replay, register_hook as _register_contract_hook
 from app.plugins.sim import matching as _matching, replay as _replay
-from app.plugins.sim._helpers import DEFAULT_INITIAL_CASH, active_conds, append_equity_point, date8_to_iso, find_cond as _find_cond, make_pending_rec as _make_pending_rec, norm_date8, now_str, pending_rem, today8, update_partial_fill
+from app.plugins.sim._helpers import DEFAULT_INITIAL_CASH, active_conds, append_equity_point, date8_to_iso, find_cond as _find_cond, make_pending_rec as _make_pending_rec, norm_date8, now_str, open_conds, pending_rem, promote_queued_t1_conds, today8, update_partial_fill
 from app.plugins.sim.market_data import SimMarketData
 from app.plugins.sim.matching import apply_fill_to_state, build_spot_bar_from_pack, calc_fees, can_cancel_order, compute_available_qty, compute_equity, ensure_live_date_rolled, evaluate_cond_orders, execute_order, expire_intraday_day_orders, is_etf, is_trading_session, live_can_cancel_status, live_session_status, normalize_ts_code, round_price, sync_frozen_fields, universe_lock
 from app.plugins.sim.store import SimStore
@@ -47,7 +47,7 @@ def _extract_state_codes(st: dict[str, Any], *, include_positions: bool = True, 
     if include_positions:
         codes.update(norm(str(c)) for c, p in (st.get("positions") or {}).items() if isinstance(p, dict) and int(p.get("qty") or 0) > 0)
     codes.update(norm(str(po["ts_code"])) for po in (st.get("pending_orders") or []) if isinstance(po, dict) and po.get("ts_code"))
-    codes.update(norm(str(rc)) for co in active_conds(st) if (rc := co.get("ts_code") or co.get("code")))
+    codes.update(norm(str(rc)) for co in open_conds(st) if (rc := co.get("ts_code") or co.get("code")))
     codes.discard("")
     return codes
 
@@ -237,7 +237,7 @@ class SimPaperServiceAdapter:
         st = self._state()
         d8, hms = self._cur_date_time(st)
         if roll_live and not self.is_replay_mode:
-            rolled = ensure_live_date_rolled(st, d8, hms) is not None
+            rolled = ensure_live_date_rolled(st, d8, hms) is not None or bool(promote_queued_t1_conds(st, d8, compute_available_qty, ts_hms=hms))
             expired = expire_intraday_day_orders(st, d8, hms)
             for ex_po in expired:
                 self.store.append_decision(self.uid, {"order_id": str(ex_po.get("order_id") or ""), "ts": str(ex_po.get("expired_at") or f"{date8_to_iso(d8)} {hms}"), "trade_date": d8, "action": "CANCEL", "logic_tag": "收盘失效", "ts_code": str(ex_po.get("ts_code") or ""), "note": "日内挂单收盘未成交自动失效解冻"})
@@ -477,7 +477,7 @@ class SimPaperServiceAdapter:
             st, d8, hms = self._prepare_state(sync_fast=True, roll_live=False)
             if (target := _find_cond(st, cid)) is None:
                 raise SimPaperOrderError(f"条件单不存在：{cid}", "invalid", 404)
-            if str(target.get("status") or "").upper() != "ACTIVE":
+            if str(target.get("status") or "").upper() not in ("ACTIVE", "QUEUED_T1"):
                 raise SimPaperOrderError(f"条件单已是终态（{target.get('status')}）", "invalid", 409)
             target["status"], target["closed_at"] = "CANCELLED", f"{date8_to_iso(d8)} {hms}"
             self._commit_state(st, mirror=False)

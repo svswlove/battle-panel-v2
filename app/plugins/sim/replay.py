@@ -9,7 +9,7 @@ from typing import Any
 from app.core import paths as _paths
 from app.core.contract import SimContext, append_jsonl_line, atomic_write_json_file
 from app.plugins.sim import analytics as _analytics, replay_news as _replay_news, replay_preload as _preload
-from app.plugins.sim._helpers import DEFAULT_INITIAL_CASH, TZ_SH as _TZ_SH, active_conds, advance_trading_time, append_equity_point, calc_return_pct, cap_from_regime_sent, date8_to_iso, elapsed_trading_minutes as _elapsed_trading_minutes, find_cond, glb_to_ts as _glb_to_ts, live_quote_phase as _live_quote_phase, make_pending_rec, make_price_series_fn, norm_date8, norm_hms as _norm_time_hms, now_str, open_db as _open_db, parse_hhmm, pending_rem, read_json_ro as _read_json_ro, read_jsonl_safe, update_partial_fill
+from app.plugins.sim._helpers import DEFAULT_INITIAL_CASH, TZ_SH as _TZ_SH, active_conds, advance_trading_time, append_equity_point, build_open_0930_bar, calc_return_pct, cap_from_regime_sent, date8_to_iso, elapsed_trading_minutes as _elapsed_trading_minutes, find_cond, glb_to_ts as _glb_to_ts, live_quote_phase as _live_quote_phase, make_pending_rec, make_price_series_fn, norm_date8, norm_hms as _norm_time_hms, now_str, open_conds, open_db as _open_db, parse_hhmm, pending_rem, promote_queued_t1_conds, read_json_ro as _read_json_ro, read_jsonl_safe, update_partial_fill
 from app.plugins.sim.market_data import BREADTH_CODES, INDEX_CODES_10, INDEX_NAMES, SimMarketData, build_instant_exec_bar
 from app.plugins.sim.matching import apply_fill_to_state, calc_fees, calc_limit_prices, calc_pending_buy_fees, compute_available_qty, compute_equity, evaluate_cond_orders, execute_order, normalize_ts_code, price_decimals, roll_to_date, round_price, sync_frozen_fields, sync_position_fields, tick_size, universe_lock
 from app.plugins.sim.store import SimStore
@@ -248,7 +248,7 @@ def build_replay_session_payload(state: dict[str, Any], store: SimStore, md: Sim
             lp, pc = pack.get("last_price"), pack.get("prev_close")
             wl_rows.append({"code": ts, "name": md.get_stock_name(ts) or ts, "last": lp, "pct": calc_return_pct(float(lp), float(pc)) if (lp and pc and float(pc) > 0) else None})
     day_index, campaign_days, has_next, pm_notes = int(rm.get("day_index") or 1), int(rm.get("campaign_days") or 5), bool(_next_trading_date(md, d8)), state.get("premarket_notes") or {}
-    cond_list = [{"cond_id": str(c.get("cond_id") or c.get("id") or ""), "ts_code": str(c.get("ts_code") or c.get("code") or ""), "type": str(c.get("type") or "stop_loss"), "side": str(c.get("side") or "SELL").upper(), "trigger_price": c.get("trigger_price"), "status": str(c.get("status") or "ACTIVE")} for c in (state.get("cond_orders") or []) if isinstance(c, dict) and str(c.get("status") or "ACTIVE").upper() == "ACTIVE"]
+    cond_list = [{"cond_id": str(c.get("cond_id") or c.get("id") or ""), "ts_code": str(c.get("ts_code") or c.get("code") or ""), "type": str(c.get("type") or "stop_loss"), "side": str(c.get("side") or "SELL").upper(), "qty": int(c.get("qty") or 0), "trigger_price": c.get("trigger_price"), "status": str(c.get("status") or "ACTIVE")} for c in open_conds(state)]
     pend_list = [{"order_id": str(o.get("order_id") or ""), "ts_code": str(o.get("ts_code") or ""), "side": str(o.get("side") or "BUY").upper(), "qty": int(o.get("qty") or 0), "price": o.get("price"), "status": str(o.get("status") or "PENDING")} for o in (state.get("pending_orders") or []) if isinstance(o, dict) and str(o.get("status") or "PENDING").upper() in ("PENDING", "PARTIAL", "OPEN", "SUBMITTED")]
     acct = {"initial_cash": round(init_cash, 2), "equity": eq["equity"], "nav": eq["equity"], "cash": eq["cash"], "market_value": eq["market_value"], "day_pnl_pct": day_pnl_pct, "pnl_pct": ret_pct, "return_pct": ret_pct, "position_count": len(positions_list), "realized_pnl": round(float(state.get("realized_pnl") or 0.0), 2)}
     return {
@@ -449,7 +449,7 @@ def _commit_sim_alert_hits(store: SimStore, uid: str, d8: str, doc: dict[str, An
     return hits
 
 def _collect_monitored_codes(state: dict[str, Any], *, alerts_doc: dict[str, Any] | None = None) -> list[str]:
-    raw_pool = list((state.get("positions") or {}).keys()) + list(state.get("watchlist") or []) + [co.get("ts_code") or "" for co in active_conds(state)]
+    raw_pool = list((state.get("positions") or {}).keys()) + list(state.get("watchlist") or []) + [co.get("ts_code") or "" for co in open_conds(state)]
     if isinstance(alerts_doc, dict):
         raw_pool.extend(t.get("code") or "" for p in (alerts_doc.get("plans") or []) if isinstance(p, dict) and p.get("enabled") is not False for t in _extract_alert_terms(p)[1])
     return list(dict.fromkeys(ts for c in raw_pool if (ts := normalize_ts_code(str(c or "")))))
@@ -464,7 +464,10 @@ def _scan_breakpoints(state: dict[str, Any], md: SimMarketData, d8: str, prev_hm
         name, hist = md.get_stock_name(code) or code, md.get_daily_bars(code, d8, limit=2, adjust="raw", strict_before=True, session_id=uid)
         prev_c = float(hist[-1]["raw_close"]) if hist else None
         lim_up, lim_dn = calc_limit_prices(prev_c, code, name) if (prev_c and prev_c > 0) else (None, None)
-        eps, all_bars = tick_size(code) * 0.5, md.get_intraday_bars(code, d8, as_of_time=tgt_hm, freq="auto", session_id=uid).get("bars") or []
+        eps, all_bars = tick_size(code) * 0.5, list(md.get_intraday_bars(code, d8, as_of_time=tgt_hm, freq="auto", session_id=uid).get("bars") or [])
+        if prev_hm < 930 <= tgt_hm and not any(int(b.get("hhmm") or 0) == 930 for b in all_bars):
+            if (op_b0 := build_open_0930_bar(md, {"intraday_bars": all_bars}, code, d8, uid)) is not None:
+                all_bars = [op_b0, *all_bars]
         prev_bar = next((b for b in reversed(all_bars) if int(b["hhmm"]) <= prev_hm), None)
         was_sealed_up, code_conds = bool(prev_bar and lim_up and float(prev_bar["close"]) >= lim_up - eps), active_conds(state, code)
         for b in all_bars:
@@ -503,6 +506,8 @@ def _mark_cond_trig(state: dict[str, Any], cid: str, ts_str: str, trig_line: flo
 def _process_pending_and_conds(state: dict[str, Any], store: SimStore, md: SimMarketData, d8: str, hms: str, *, prev_hms: str | None = None) -> list[dict[str, Any]]:
     uid, iso = str(state["uid"]), date8_to_iso(d8)
     prev_hm, final_hm = (parse_hhmm(prev_hms) if prev_hms is not None else None), parse_hhmm(hms)
+    if final_hm >= 925:
+        promote_queued_t1_conds(state, d8, compute_available_qty, ts_hms=hms)
     filled_events, pack_cache, step_bars_cache = [], {}, {}
 
     def _get_step_bars(code: str) -> tuple[list[dict[str, Any]], float | None, list[float]]:
@@ -511,6 +516,9 @@ def _process_pending_and_conds(state: dict[str, Any], store: SimStore, md: SimMa
             intra_all = pack.get("intraday_bars") or []
             if prev_hm is not None:
                 s_bars = [b for b in intra_all if prev_hm < int(b.get("hhmm") or 0) <= final_hm and is_bar_in_trading_session(int(b.get("hhmm") or 0))]
+                if prev_hm < 930 <= final_hm and not any(int(b.get("hhmm") or 0) == 930 for b in s_bars):
+                    if (op_b := build_open_0930_bar(md, pack, code, d8, uid)) is not None:
+                        s_bars = [op_b, *s_bars]
                 if not s_bars and not intra_all and final_hm >= 1500 and prev_hm < 1500 and isinstance(tbar := pack.get("today_bar"), dict):
                     s_bars = [tbar]
             else:
@@ -708,7 +716,7 @@ def reveal_campaign(store: SimStore, md: SimMarketData, *, session_id: str | Non
     marks = _mark_prices_for_state(st, md, sync_d8=d8)
     eq, execs, decs = compute_equity(st, marks), store.load_executions(uid), store.load_decisions(uid)
     today_execs, today_decs = [e for e in execs if norm_date8(e.get("trade_date")) == d8], [d for d in decs if norm_date8(d.get("trade_date")) == d8]
-    rts = _analytics.build_round_trips(execs, decs, price_series_fn=make_price_series_fn(md, limit=260, session_id=uid), max_date=norm_date8(d8))
+    rts = _analytics.build_round_trips(execs, decs, price_series_fn=make_price_series_fn(md, limit=260, session_id=uid, as_of_date=d8, as_of_time="15:00:00"), max_date=norm_date8(d8), max_time="15:00:00")
     summary = _analytics.compute_summary(st, execs, decs, rts)
     pm_note = (st.get("premarket_notes") or {}).get(d8)
     cnt = pm_note.get("content") if isinstance(pm_note, dict) else None
@@ -724,7 +732,7 @@ def reveal_campaign(store: SimStore, md: SimMarketData, *, session_id: str | Non
             "tilt_score": (summary.get("tiltmeter") or {}).get("current_score", 0.0),
             "postmortem_markdown": _analytics.generate_postmortem_markdown(st, summary, rts, premarket_note=pm_text),
         },
-        "right_pane": {"daily_review": md.get_daily_review(d8), "six_grid": {k: close_env.get(k) for k in ("regime", "position_cap", "sentiment", "panic_breadth", "gate_status")} | {"top_sectors": close_env.get("top_sectors") or []}},
+        "right_pane": {"daily_review": md.get_daily_review(d8, as_of_date=d8, as_of_time="15:00:00"), "six_grid": {k: close_env.get(k) for k in ("regime", "position_cap", "sentiment", "panic_breadth", "gate_status")} | {"top_sectors": close_env.get("top_sectors") or []}},
     }
     rm["revealed"], rm["reveal_data"] = True, reveal_data
     st = store.save_universe(st)

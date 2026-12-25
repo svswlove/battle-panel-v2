@@ -7,7 +7,7 @@ import math
 from collections import defaultdict, deque
 from typing import Any, Callable
 
-from app.plugins.sim._helpers import DEFAULT_INITIAL_CASH, calc_return_pct, norm_date8 as _d8
+from app.plugins.sim._helpers import DEFAULT_INITIAL_CASH, calc_return_pct, norm_date8 as _d8, parse_hhmm as _parse_hhmm
 from app.plugins.sim.matching import compute_equity
 
 __all__ = ["build_round_trips", "compute_benchmarks", "compute_summary", "compute_tiltmeter", "generate_postmortem_markdown"]
@@ -46,39 +46,78 @@ def _extract_env_regime(env: Any) -> tuple[str, str]:
     stg = str(sb.get("stage") or "") if isinstance(sb, dict) else (sb if isinstance(sb, str) else "")
     return reg or "未知", stg or "未知"
 
-def _compute_excursion(ts_code: str, entry_date: str, exit_date: str, entry_price: float, exit_price: float, price_series_fn: Callable[[str, str, str], list[dict[str, Any]]] | None, *, max_date: str | None = None) -> tuple[float | None, float | None, float | None, int | None]:
+def _ts_hm(ts_raw: Any) -> int | None:
+    s = str(ts_raw or "").strip()
+    if " " in s:
+        s = s.split(" ", 1)[1].strip()
+    elif "T" in s:
+        s = s.split("T", 1)[1].strip()
+    else:
+        return None
+    hm = _parse_hhmm(s)
+    return hm if 915 <= hm <= 1500 else None
+
+def _compute_excursion(
+    ts_code: str, entry_date: str, exit_date: str, entry_price: float, exit_price: float,
+    price_series_fn: Callable[[str, str, str], list[dict[str, Any]]] | None, *,
+    max_date: str | None = None, max_time: str | None = None, entry_ts: str = "", exit_ts: str = "",
+) -> tuple[float | None, float | None, float | None, int | None, int, bool]:
     if not callable(price_series_fn) or entry_price <= 0 or exit_price <= 0 or not entry_date or not exit_date:
-        return None, None, None, None
-    md8 = _d8(max_date) if max_date else ""
+        return None, None, None, None, 0, False
+    md8, mhm = (_d8(max_date) if max_date else ""), (_parse_hhmm(max_time) if max_time else 1500)
     try:
         raw_end = (_dt.datetime.strptime(exit_date, "%Y%m%d").date() + _dt.timedelta(days=14)).strftime("%Y%m%d")
         end_probe = min(raw_end, md8) if md8 else raw_end
         if end_probe < entry_date:
-            return None, None, None, None
+            return None, None, None, None, 0, False
         bars = price_series_fn(ts_code, entry_date, end_probe) or []
     except Exception:  # noqa: BLE001
-        return None, None, None, None
+        return None, None, None, None, 0, False
+    iw_fn = getattr(price_series_fn, "intraday_window_bar", None)
+    en_hm, ex_hm = _ts_hm(entry_ts), _ts_hm(exit_ts)
+    if md8 and exit_date == md8 and mhm < 1500:
+        ex_hm = min(ex_hm, mhm) if ex_hm is not None else mhm
     hold_bars, post_bars = [], []
     for b in bars:
         if isinstance(b, dict) and (bd := _d8(b.get("trade_date") or b.get("date") or b.get("t"))):
             if md8 and bd > md8:
                 continue
             if entry_date <= bd <= exit_date:
-                hold_bars.append(b)
+                hb = b
+                if callable(iw_fn):
+                    lo_hm = en_hm if (bd == entry_date and en_hm is not None and en_hm > 930) else None
+                    hi_hm = ex_hm if (bd == exit_date and ex_hm is not None and ex_hm < 1500) else None
+                    if (lo_hm is not None or hi_hm is not None) and (ib := iw_fn(ts_code, bd, min_hm=lo_hm, max_hm=hi_hm)) is not None:
+                        hb = ib
+                hold_bars.append(hb)
             elif bd > exit_date:
                 post_bars.append(b)
     mae = mfe = post_mfe = hold_tdays = None
     if hold_bars:
-        min_lo = min(float(b.get("raw_low") or b.get("low") or b.get("l") or entry_price) for b in hold_bars)
-        max_hi = max(float(b.get("raw_high") or b.get("high") or b.get("h") or entry_price) for b in hold_bars)
+        min_lo = min(min(float(b.get("raw_low") or b.get("low") or b.get("l") or entry_price) for b in hold_bars), entry_price, exit_price)
+        max_hi = max(max(float(b.get("raw_high") or b.get("high") or b.get("h") or entry_price) for b in hold_bars), entry_price, exit_price)
         mae, mfe, hold_tdays = round(min(0.0, (min_lo / entry_price - 1.0) * 100.0), 2), round(max(0.0, (max_hi / entry_price - 1.0) * 100.0), 2), max(0, len(hold_bars) - 1)
-    if post_bars[:5] and (max_after := max(float(b.get("raw_high") or b.get("high") or b.get("h") or 0.0) for b in post_bars[:5])) > 0:
+    p5 = post_bars[:5]
+    if p5 and (max_after := max(float(b.get("raw_high") or b.get("high") or b.get("h") or 0.0) for b in p5)) > 0:
         post_mfe = round(max(0.0, (max_after / exit_price - 1.0) * 100.0), 2)
-    return mae, mfe, post_mfe, hold_tdays
+    comp_days = sum(1 for b in p5 if not (md8 and _d8(b.get("trade_date") or b.get("date")) == md8 and mhm < 1500))
+    win_complete = (comp_days >= 5) if md8 else bool(p5)
+    return mae, mfe, post_mfe, hold_tdays, comp_days, win_complete
 
-def build_round_trips(executions: list[dict[str, Any]], decisions: list[dict[str, Any]] | None = None, price_series_fn: Callable[[str, str, str], list[dict[str, Any]]] | None = None, *, max_date: str | None = None) -> list[dict[str, Any]]:
+def build_round_trips(executions: list[dict[str, Any]], decisions: list[dict[str, Any]] | None = None, price_series_fn: Callable[[str, str, str], list[dict[str, Any]]] | None = None, *, max_date: str | None = None, max_time: str | None = None) -> list[dict[str, Any]]:
     by_order, by_key = _index_decisions(decisions)
-    ordered = sorted([e for e in (executions or []) if isinstance(e, dict)], key=lambda e: (_d8(e.get("trade_date")), str(e.get("ts") or ""), str(e.get("exec_id") or "")))
+    md8_lim, mhm_lim = (_d8(max_date) if max_date else ""), (_parse_hhmm(max_time) if max_time else 2400)
+    filtered_execs = []
+    for e in (executions or []):
+        if not isinstance(e, dict):
+            continue
+        ed8 = _d8(e.get("trade_date"))
+        if md8_lim and ed8 > md8_lim:
+            continue
+        if md8_lim and max_time and ed8 == md8_lim and (ehm := _ts_hm(e.get("ts"))) is not None and ehm > mhm_lim:
+            continue
+        filtered_execs.append(e)
+    ordered = sorted(filtered_execs, key=lambda e: (_d8(e.get("trade_date")), str(e.get("ts") or ""), str(e.get("exec_id") or "")))
     open_lots: dict[str, deque[dict[str, Any]]] = defaultdict(deque)
     acc: dict[str, dict[str, Any]] = {}
     trips: list[dict[str, Any]] = []
@@ -93,7 +132,10 @@ def build_round_trips(executions: list[dict[str, Any]], decisions: list[dict[str
         cost_base = cur["buy_notional"] + cur["buy_fees"]
         pnl_pct = round((pnl / cost_base) * 100.0, 2) if cost_base > 0 else 0.0
         r_mult = round(pnl / cur["risk_1r_total"], 2) if cur["risk_1r_total"] > 1e-6 else None
-        mae, mfe, post_mfe, hold_tdays = _compute_excursion(code, cur["entry_date"], cur["exit_date"], entry_px, exit_px, price_series_fn, max_date=max_date)
+        mae, mfe, post_mfe, hold_tdays, post_win_days, post_win_ok = _compute_excursion(
+            code, cur["entry_date"], cur["exit_date"], entry_px, exit_px, price_series_fn,
+            max_date=max_date, max_time=max_time, entry_ts=cur.get("entry_ts") or "", exit_ts=cur.get("exit_ts") or "",
+        )
         flags = sorted(cur["flags"])
         sl_first = cur["first_stop_loss"]
         is_plan_stop = bool(pnl < 0 and sl_first is not None and exit_px <= float(sl_first) * 1.015)
@@ -107,8 +149,9 @@ def build_round_trips(executions: list[dict[str, Any]], decisions: list[dict[str
             "exit_kind": "plan_stop" if is_plan_stop else ("profit_take" if pnl > 0 else "loss_cut"),
             "gap_slippage_r": gap_slip_r,
             "mae_pct": mae, "mfe_pct": mfe, "post_exit_mfe_pct": post_mfe,
+            "post_exit_window_days": post_win_days, "post_exit_window_complete": post_win_ok,
             "capture_ratio": round(pnl_pct / mfe, 3) if (mfe is not None and mfe > 0.1) else None,
-            "is_sold_too_early": bool((not is_plan_stop) and pnl > 0 and post_mfe is not None and post_mfe >= 5.0),
+            "is_sold_too_early": bool(post_win_ok and (not is_plan_stop) and pnl > 0 and post_mfe is not None and post_mfe >= 5.0),
             "discipline_flags": flags, "discipline_status": "violation" if any(c in _VIOLATION_CODES for c in flags) else "plan",
             "logic_tag": cur["logic_tag"] or "未标记", "mood_tag": cur["mood_tag"] or "",
             "env_regime": cur["env_regime"] or "未知", "sentiment_stage": cur["sentiment_stage"] or "未知",
@@ -127,7 +170,7 @@ def build_round_trips(executions: list[dict[str, Any]], decisions: list[dict[str
         env_regime, sent_stage = _extract_env_regime(dec.get("env_snapshot") if dec else ex.get("env_snapshot"))
         if side == "BUY":
             open_lots[code].append({
-                "qty": qty, "price": px, "fee_per_share": fee / qty, "trade_date": d8,
+                "qty": qty, "price": px, "fee_per_share": fee / qty, "trade_date": d8, "ts": str(ex.get("ts") or ""),
                 "name": str(ex.get("name") or ""), "stop_loss_1r": float(sl) if sl is not None else None,
                 "flags": flags, "logic_tag": logic_tag, "mood_tag": mood_tag,
                 "env_regime": env_regime, "sentiment_stage": sent_stage,
@@ -135,7 +178,7 @@ def build_round_trips(executions: list[dict[str, Any]], decisions: list[dict[str
         elif side == "SELL" and open_lots[code]:
             lots_q, rem, sell_fps = open_lots[code], qty, fee / qty
             cur = acc.setdefault(code, {
-                "name": str(ex.get("name") or ""), "entry_date": d8, "exit_date": d8,
+                "name": str(ex.get("name") or ""), "entry_date": d8, "exit_date": d8, "entry_ts": "", "exit_ts": "",
                 "closed_qty": 0, "buy_notional": 0.0, "sell_notional": 0.0, "buy_fees": 0.0, "fees": 0.0,
                 "risk_1r_total": 0.0, "first_stop_loss": None, "flags": set(),
                 "logic_tag": "", "mood_tag": "", "env_regime": "", "sentiment_stage": "",
@@ -144,8 +187,10 @@ def build_round_trips(executions: list[dict[str, Any]], decisions: list[dict[str
                 lot = lots_q[0]
                 take = min(rem, int(lot["qty"]))
                 if cur["closed_qty"] == 0 or (lot["trade_date"] and lot["trade_date"] < cur["entry_date"]):
-                    cur["entry_date"] = lot["trade_date"] or cur["entry_date"]
-                cur["exit_date"] = max(cur["exit_date"], d8)
+                    cur["entry_date"], cur["entry_ts"] = (lot["trade_date"] or cur["entry_date"]), str(lot.get("ts") or cur["entry_ts"])
+                ex_ts_s = str(ex.get("ts") or "")
+                if d8 > cur["exit_date"] or (d8 == cur["exit_date"] and ex_ts_s >= cur["exit_ts"]):
+                    cur["exit_date"], cur["exit_ts"] = d8, ex_ts_s
                 cur["name"] = cur["name"] or lot["name"] or str(ex.get("name") or "")
                 cur["closed_qty"] += take
                 cur["buy_notional"] += take * lot["price"]
@@ -273,13 +318,16 @@ def compute_summary(state: dict[str, Any], executions: list[dict[str, Any]], dec
     for r in rts:
         grouped[(str(r.get("env_regime") or "未知"), str(r.get("logic_tag") or "未标记"))].append(r)
     realized = round(float(state.get("realized_pnl") or 0.0), 2)
+    open_pos_cnt = sum(1 for p in (state.get("positions") or {}).values() if isinstance(p, dict) and int(p.get("qty") or 0) > 0)
     return {
         "initial_cash": round(init_cash, 2), "equity": eq["equity"], "cash": eq["cash"],
         "market_value": eq["market_value"], "position_ratio": eq["position_ratio"],
         "total_return_pct": total_ret, "realized_pnl": realized,
         "unrealized_pnl": round(eq["equity"] - init_cash - realized, 2),
         "total_fees": round(sum(float(e.get("fee") or 0.0) for e in (executions or []) if isinstance(e, dict)), 2),
-        "trade_count": n, "roundtrip_count": n, "exec_count": len(executions or []), "fill_count": len(executions or []), "decision_count": len(decisions or []),
+        "trade_count": n, "roundtrip_count": n, "open_position_count": open_pos_cnt,
+        "trade_count_note": "trade_count 统计已平仓回合数（roundtrip_count）；未平仓持仓见 open_position_count，单笔成交见 fill_count。",
+        "exec_count": len(executions or []), "fill_count": len(executions or []), "decision_count": len(decisions or []),
         "win_count": len(wins), "loss_count": len(losses), "win_rate": round(p_win * 100.0, 2),
         "avg_win_pct": avg_win, "avg_loss_pct": avg_loss,
         "payoff_ratio": round(avg_win / abs(avg_loss), 2) if abs(avg_loss) > 1e-6 else None,

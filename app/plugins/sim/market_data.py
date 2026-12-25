@@ -11,7 +11,7 @@ from pathlib import Path
 from typing import Any, Iterable
 
 from app.core import paths as _paths
-from app.plugins.sim._helpers import cap_from_regime_sent, code6 as _code6, db_query as _db_query_ctx, elapsed_trading_minutes as _elapsed_trading_minutes, fmt_hhmm as _fmt_hhmm, live_quote_phase, norm_hms as _norm_hms_sec, open_db as _open_db_ctx, read_json_ro as _read_json_ro, rows_as_dicts as _rows_as_dicts
+from app.plugins.sim._helpers import cap_from_regime_sent, code6 as _code6, db_query as _db_query_ctx, elapsed_trading_minutes as _elapsed_trading_minutes, filter_daily_review_pit as _filter_daily_review_pit, fmt_hhmm as _fmt_hhmm, live_quote_phase, norm_hms as _norm_hms_sec, open_db as _open_db_ctx, read_json_ro as _read_json_ro, rows_as_dicts as _rows_as_dicts
 from app.plugins.sim.env_live_gate import resolve_intraday_replay_gate
 from app.plugins.sim.etf_catalog import CURATED_ACTIVE_ETFS, CURATED_LIQUID_STOCKS, ETF_NAME_MAP
 from app.plugins.sim.matching import calc_limit_prices, is_etf, normalize_ts_code, price_decimals, tick_size
@@ -110,8 +110,12 @@ def _fill_breadth_from_daily(target: dict[str, Any], r5: dict[str, Any] | None, 
             target["date"] = str(r5["trade_date"])
     if r6 is not None:
         target["limit_up"], target["limit_down"] = int(round(float(r6["raw_close"]))), int(round(float(r6["raw_open"])))
-        if set_date and not target.get("date"):
-            target["date"] = str(r6["trade_date"])
+        if set_date and not target.get("date"): target["date"] = str(r6["trade_date"])
+
+def _apply_sent_breadth(target: dict[str, Any], sent: Any, d8: str, *, close_only: bool = False) -> None:
+    if isinstance(sent, dict) and norm_date8(sent.get("trade_date")) == norm_date8(d8) and (not close_only or str(sent.get("ts") or "") in ("close", "close_sc", "1504")):
+        if sent.get("dt_total") is not None: target["limit_down"] = int(round(float(sent["dt_total"])))
+        if sent.get("zt_total") is not None and target["limit_up"] is None: target["limit_up"] = int(round(float(sent["zt_total"])))
 
 def _cum_amt_series(bars: list[dict[str, Any]], cutoff: int | None = None) -> tuple[list[dict[str, Any]], float, float]:
     out, cum, same = [], 0.0, 0.0
@@ -300,13 +304,13 @@ class SimMarketData:
         d8, cutoff = norm_date8(date8), parse_hhmm(as_of_time)
         empty = lambda dt=None: {"date": dt, "up": None, "down": None, "flat": None, "limit_up": None, "limit_down": None, "total": None, "amount": None}
         prev, today = empty(None), empty(d8)
-        d5_prev = self.get_daily_bars("880005.SH", d8, limit=3, adjust="raw", strict_before=True, session_id=session_id)
-        d6_prev = self.get_daily_bars("880006.SH", d8, limit=3, adjust="raw", strict_before=True, session_id=session_id)
+        d5_prev, d6_prev = self.get_daily_bars("880005.SH", d8, limit=3, adjust="raw", strict_before=True, session_id=session_id), self.get_daily_bars("880006.SH", d8, limit=3, adjust="raw", strict_before=True, session_id=session_id)
         _fill_breadth_from_daily(prev, d5_prev[-1] if d5_prev else None, d6_prev[-1] if d6_prev else None, set_date=True)
+        if prev.get("date"): _apply_sent_breadth(prev, self._query_sentiment_at(str(prev["date"])), str(prev["date"]))
         if cutoff >= 1500:
-            d5_c = self.get_daily_bars("880005.SH", d8, limit=1, adjust="raw", strict_before=False, session_id=session_id)
-            d6_c = self.get_daily_bars("880006.SH", d8, limit=1, adjust="raw", strict_before=False, session_id=session_id)
+            d5_c, d6_c = self.get_daily_bars("880005.SH", d8, limit=1, adjust="raw", strict_before=False, session_id=session_id), self.get_daily_bars("880006.SH", d8, limit=1, adjust="raw", strict_before=False, session_id=session_id)
             _fill_breadth_from_daily(today, next((r for r in d5_c if r["trade_date"] == d8), None), next((r for r in d6_c if r["trade_date"] == d8), None))
+            _apply_sent_breadth(today, self._query_sentiment_at(d8), d8, close_only=True)
         if today["up"] is None or today["amount"] is None:
             m5 = self.get_intraday_1m("880005.SH", d8, as_of_time=cutoff, session_id=session_id)
             if b5 := m5.get("bars") or []:
@@ -322,8 +326,13 @@ class SimMarketData:
                     cand_tot = max(int(round(max(float(x["high"]) for x in b5))), up_m + flat_m)
                 amt_sum = round(sum(float(x.get("amount") or 0.0) for x in b5), 2)
                 today.update({"up": up_m, "flat": flat_m, "total": cand_tot or None, "down": max(0, cand_tot - up_m - flat_m) if cand_tot > 0 else None, **({"amount": amt_sum} if amt_sum > 0 else {})})
-        if today["limit_up"] is None and (b6 := self.get_intraday_1m("880006.SH", d8, as_of_time=cutoff, session_id=session_id).get("bars") or []):
-            today["limit_up"] = int(round(float(b6[-1]["close"])))
+            elif cutoff == 930 and (b5_931 := self.get_intraday_1m("880005.SH", d8, as_of_time=931, session_id=session_id).get("bars") or []) and int(b5_931[0].get("hhmm") or 0) == 931:
+                up_o, tot_o = int(round(float(b5_931[0]["open"]))), max(int(prev.get("total") or 0), int(round(float(b5_931[0]["open"]))))
+                today.update({"up": up_o, "flat": 0, "total": tot_o or None, "down": max(0, tot_o - up_o) if tot_o > 0 else None, "open_print_fallback": True})
+        if today["limit_up"] is None:
+            if b6 := self.get_intraday_1m("880006.SH", d8, as_of_time=cutoff, session_id=session_id).get("bars") or []: today["limit_up"] = int(round(float(b6[-1]["close"])))
+            elif cutoff == 930 and (b6_931 := self.get_intraday_1m("880006.SH", d8, as_of_time=931, session_id=session_id).get("bars") or []) and int(b6_931[0].get("hhmm") or 0) == 931: today["limit_up"] = int(round(float(b6_931[0]["open"])))
+        if cutoff < 1500 and today["limit_down"] is None: today["limit_down_note"] = "回放盘中跌停家数暂缺（880006分钟线无独立跌停序列，15:00收盘回填真实跌停数）"
         return {"today": today, "prev": prev, "source": "sim:breadth_880", "sim_sealed": False}
 
     def get_daily_bars(self, ts_code: str, as_of_date: str, *, limit: int = 180, adjust: str = "qfq_at_asof", strict_before: bool = False, anchor_date: str | None = None, session_id: str = "default") -> list[dict[str, Any]]:
@@ -418,7 +427,8 @@ class SimMarketData:
                 auc = self.get_auction_series(code, d8, as_of_time=cutoff, session_id=session_id)
                 tups = self.mem_cache.get_1m_day(session_id, code, d8, allow_5m_fallback=True)[2] if not auc else ()
                 op = (float(auc[-1]["price"]) if auc else (round(float(tups[0][1]), dec) if (tups and int(tups[0][0]) <= 935 and float(tups[0][1]) > 0) else (float(exact["raw_open"]) if exact is not None else 0.0)))
-                intraday_unavailable, today_bar = True, (_synth(op, op, op, op, 0.0, 0.0, intraday_unavailable=True) if op > 0 else None)
+                al = max(0.0, float(auc[-1].get("matched") or auc[-1].get("volume") or 0.0)) if auc else 0.0
+                intraday_unavailable, today_bar = (al <= 0), (_synth(op, op, op, op, round(al * 100.0, 2), round(op * al * 100.0, 2), intraday_unavailable=(al <= 0), **({"vol_lots": round(al, 2)} if al > 0 else {})) if op > 0 else None)
             elif cutoff < 1500:
                 intraday_unavailable = True
         bars = [*hist_bars, today_bar] if today_bar is not None else list(hist_bars)
@@ -822,21 +832,10 @@ class SimMarketData:
         online_ok = self.mem_cache.has_hist_call()
         return {"full_fidelity": {**_intersect([news, review, tdx_5m, amv]), "label": "满血全要素窗口（含快讯+复盘+分钟+AMV）"}, "campaign_65d": {**_intersect([review, tdx_5m, amv]), "label": "高保真战役窗口（含日复盘+分钟+AMV）"}, "dojo_2y": {**_intersect([tdx_5m, amv]), "label": "2年分钟+环境道场窗口（含5m+AMV）"}, "online_eltdx": {"available": online_ok, "true_1m_days": 95, "minutes_history_years": 6, "label": "纯在线 eltdx（近95交易日真1m / 6年历史分时 / 全历史日K）"}, "sources": {"tdx_5m": tdx_5m, "tdx_1m": tdx_1m, "news": news, "daily_review": review, "amv_board": amv, "sentiment": sent, "online_eltdx": {"available": online_ok}}}
 
-    def get_daily_review(self, trade_date: str) -> dict[str, Any]:
+    def get_daily_review(self, trade_date: str, *, as_of_date: str = "", as_of_time: str = "") -> dict[str, Any]:
         d8 = norm_date8(trade_date)
         fname = f"日复盘 {iso}.md" if (iso := date8_to_iso(d8)) else ""
         if fname and (rdir := self._get_text_dir("daily_review")) is not None and (fpath := rdir / fname).is_file():
             with contextlib.suppress(OSError):
-                text = fpath.read_text(encoding="utf-8")
-                import re as _re
-                hdr = "\n".join((lns := text.splitlines())[:45] + lns[45:][-15:])
-                m_dt = _re.search(r"(?:(?:本文件|本文|本篇|实际)?(?:写于|补写于|撰写于?|生成于?|执行于|实际执行)|(?:写作|撰写|生成|本次执行|执行)(?:日期|时间|时点)|消息面(?:已)?覆盖至|^(?:>\s*|\s*[-*]?\s*)(?:generated_at|created))\*{0,2}\s*(?:[:：]\s*)?\*{0,2}\s*(\d{4}[-/]\d{1,2}[-/]\d{1,2}|(?<!\d)\d{1,2}[-/]\d{1,2}(?!\d))", hdr, _re.I | _re.M)
-                raw_dt = m_dt.group(1).replace("/", "-") if m_dt else ""
-                parts = [int(p) for p in raw_dt.split("-")] if raw_dt else []
-                written_iso = f"{parts[0]:04d}-{parts[1]:02d}-{parts[2]:02d}" if len(parts) == 3 else (f"{int(d8[:4]) + (1 if int(d8[4:6]) == 12 and parts[0] == 1 else 0):04d}-{parts[0]:02d}-{parts[1]:02d}" if len(parts) == 2 and len(d8) == 8 else "")
-                m_wk = _re.search(r"周末版|周末延后|延后执行|假期延后|周末消息面\s*[（(]?\s*\d{1,2}[-/]\d{1,2}|周末补[^\n]{0,6}场", hdr)
-                if (written_iso and norm_date8(written_iso) > d8) or m_wk:
-                    lbl = written_iso if (written_iso and norm_date8(written_iso) > d8) else (m_wk.group(0) if m_wk else "delayed")
-                    return {"found": True, "trade_date": d8, "filename": fname, "content": "", "future_filtered": True, "written_date": lbl, "notice": f"该日复盘含事后/周末补写标记（{lbl}，晚于 {iso}），已拦截以防未来消息泄露。"}
-                return {"found": True, "trade_date": d8, "filename": fname, "content": text, "future_filtered": False}
+                return _filter_daily_review_pit(fpath, d8, fname, as_of_date=as_of_date, as_of_time=as_of_time)
         return {"found": False, "trade_date": d8, "filename": fname, "content": "", "future_filtered": False}
