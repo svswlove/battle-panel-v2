@@ -9,7 +9,7 @@ const CSS = `
 .it-card .ig-tool { display:flex; align-items:center; gap:6px; flex-wrap:wrap; margin-bottom:6px; font-size:0.72rem; color:var(--dim); }
 .it-card .ig-tool > span { line-height:1.6; }
 .it-card .ig-sep { width:1px; height:14px; background:var(--line); margin:0 2px; }
-.it-card .ig-btn { background:transparent; border:1px solid var(--line); color:var(--dim); border-radius:6px; padding:1px 8px; font:inherit; line-height:1.5; cursor:pointer; }
+.it-card .ig-btn { background:transparent; border:1px solid var(--line); color:var(--dim); border-radius:var(--radius-sm); padding:1px 8px; font:inherit; line-height:1.5; cursor:pointer; transition:color var(--fx-fast) var(--ease-out), border-color var(--fx-fast) var(--ease-out), background var(--fx-fast) var(--ease-out); }
 .it-card .ig-btn:hover { color:var(--fg); border-color:var(--accent); }
 .it-card .ig-btn[aria-pressed="true"] { background:var(--accent-bg); border-color:var(--accent); color:var(--accent-ink); }
 .it-card .ig-off { display:none !important; }
@@ -18,7 +18,9 @@ const CSS = `
 .it-card .ig-grid[data-cols="2"] { grid-template-columns:repeat(2,minmax(0,1fr)); }
 .it-card .ig-grid[data-cols="4"] { grid-template-columns:repeat(4,minmax(0,1fr)); }
 @media (max-width:760px) { .it-card .ig-grid[data-cols="3"], .it-card .ig-grid[data-cols="4"] { grid-template-columns:repeat(2,minmax(0,1fr)); } }
-.it-card .ig-cell { background:var(--card); border:var(--border-w) var(--border-style) var(--border-color); border-radius:var(--radius-md); padding:8px 10px 4px; min-width:0; box-shadow:var(--shadow-card),var(--card-hairline); transition:border-color 160ms ease, box-shadow 160ms ease; }
+@container (max-width:920px) { .it-card .ig-grid[data-cols="4"] { grid-template-columns:repeat(2,minmax(0,1fr)); } }
+@container (max-width:760px) { .it-card .ig-grid[data-cols="3"], .it-card .ig-grid[data-cols="4"] { grid-template-columns:repeat(2,minmax(0,1fr)); } }
+.it-card .ig-cell { background:var(--card); border:var(--border-w) var(--border-style) var(--border-color); border-radius:var(--radius-md); padding:8px 10px 4px; min-width:0; box-shadow:var(--shadow-card),var(--card-hairline); transition:border-color var(--fx-fast) var(--ease-out), box-shadow var(--fx-fast) var(--ease-out); }
 .it-card .ig-cell:hover { border-color:color-mix(in srgb,var(--accent) 44%,var(--line)); }
 .it-card .ig-cell.ig-on { border-color:color-mix(in srgb,var(--accent) 52%,var(--line)); }
 .it-card .ig-cell.ig-dragging { opacity:0.4; }
@@ -73,6 +75,7 @@ const CSS = `
 .it-card .ig-amv-regime.is-bear { background:var(--down-bg); color:var(--down-ink,var(--down)); border-color:color-mix(in srgb,var(--down) 40%,transparent); }
 .it-card .ig-amv-regime.is-trans { background:var(--warn-bg); color:var(--warn-ink,var(--warn)); border-color:color-mix(in srgb,var(--warn) 40%,transparent); }
 .it-card .ig-note { margin-top:4px; font-size:0.7rem; color:var(--warn); }
+@media (prefers-reduced-motion: reduce) { .it-card .ig-btn, .it-card .ig-cell, .it-card .ig-amv-regime { transition:none; } }
 `;
 
 export const INDEXGRID_CSS = CSS;

@@ -84,6 +84,11 @@ export const INDEX_AMV_CSS = `
 .it-card .iamv-top-nm:hover { color:var(--accent-ink,var(--accent)); text-decoration:underline; }
 .it-card .iamv-empty { color:var(--dim); font-size:0.74rem; padding:14px 8px; text-align:center; }
 @media (max-width:1080px) { .it-card .iamv-split { grid-template-columns:minmax(0,1fr); } }
+@container (max-width:1040px) { .it-card .iamv-split { grid-template-columns:minmax(0,1fr); } }
+@container (max-width:640px) { .it-card .iamv-struct { grid-template-columns:repeat(2,minmax(0,1fr)); } }
+html[data-userfx="off"] .it-card .iamv-tbl th, html[data-userfx="off"] .it-card .iamv-row, html[data-userfx="off"] .it-card .iamv-dp-btn { transition:none; }
+html[data-userfx="off"] .it-card .iamv-dp-btn:active { transform:none; }
+@media (prefers-reduced-motion: reduce) { .it-card .iamv-tbl th, .it-card .iamv-row, .it-card .iamv-dp-btn { transition:none; } .it-card .iamv-dp-btn:active { transform:none; } }
 `;
 
 export const injectIndexAmvCss = (doc) => injectCss('intraday-index-amv-css', INDEX_AMV_CSS, doc);

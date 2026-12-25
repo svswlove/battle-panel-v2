@@ -35,6 +35,8 @@ export const TURNOVER_CSS = `
 .it-card .it-macro-top .to-kv .to-val{font-size:0.86rem}
 @media (max-width:1180px){.it-card .it-macro-top .to-cards{grid-template-columns:minmax(0,1fr)}.it-card .it-macro-top .to-cards > .it-to-card:nth-child(3){grid-column:auto;grid-row:auto}}
 @media (max-width:1024px){.it-card .it-sector-split{grid-template-columns:minmax(0,1fr)}}
+@container (max-width:1040px){.it-card .it-sector-split{grid-template-columns:minmax(0,1fr)}}
+@container (max-width:720px){.it-card .it-macro-top .to-cards{grid-template-columns:minmax(0,1fr)}.it-card .it-macro-top .to-cards > .it-to-card:nth-child(3){grid-column:auto;grid-row:auto}}
 `;
 
 export const injectTurnoverCss = (doc) => injectCss('intraday-turnover-css', TURNOVER_CSS, doc);

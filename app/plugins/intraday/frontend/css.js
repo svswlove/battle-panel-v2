@@ -1,14 +1,14 @@
 // 盘中卡主样式 + 共享样式注入/作用域工具
 const STYLE_ID = 'intraday-card-css';
 const CSS = [
-  '.it-card{display:flex;flex-direction:column;gap:12px;color:var(--fg);min-width:0}.it-top{display:flex;align-items:baseline;gap:10px;flex-wrap:wrap}',
+  '.it-card{display:flex;flex-direction:column;gap:12px;color:var(--fg);min-width:0}.it-card:not(:has(.it-wb-stage,.dp-modal-backdrop)){container-type:inline-size}.it-top{display:flex;align-items:baseline;gap:10px;flex-wrap:wrap}',
   '.it-title{font-size:1rem;font-weight:600;color:var(--fg-strong)}.it-badge{display:inline-block;padding:1px 9px;border-radius:var(--radius-pill);background:var(--card2);color:var(--dim);font-size:0.72rem;white-space:nowrap}',
   '.it-badge.ok{background:var(--down-bg);color:var(--down-ink,var(--down))}.it-badge.warn{background:var(--warn-bg);color:var(--warn-ink,var(--warn))}.it-badge.danger{background:var(--danger-bg);color:var(--danger-ink,var(--danger))}',
-  '.it-sub{color:var(--dim);font-size:0.72rem;margin-left:auto;font-variant-numeric:tabular-nums}.it-btn{border:var(--border-w) var(--border-style) var(--border-color);background:transparent;color:var(--fg);border-radius:var(--radius-sm);padding:3px 10px;font-size:0.72rem;font-family:inherit;cursor:pointer;white-space:nowrap}',
+  '.it-sub{color:var(--dim);font-size:0.72rem;margin-left:auto;font-variant-numeric:tabular-nums}.it-btn{border:var(--border-w) var(--border-style) var(--border-color);background:transparent;color:var(--fg);border-radius:var(--radius-sm);padding:3px 10px;font-size:0.72rem;font-family:inherit;cursor:pointer;white-space:nowrap;transition:background var(--fx-fast) var(--ease-out),border-color var(--fx-fast) var(--ease-out),color var(--fx-fast) var(--ease-out)}.it-card :is(.rs-back,.rs-open){transition:color var(--fx-fast) var(--ease-out),background var(--fx-fast) var(--ease-out),border-color var(--fx-fast) var(--ease-out)}',
   '.it-btn:hover{background:var(--card2)}.it-btn:disabled{opacity:.45;cursor:not-allowed}.it-err,.it-warn{padding:6px 9px;border-radius:var(--radius-sm);font-size:0.75rem;line-height:1.5}',
   '.it-err{background:var(--danger-bg);color:var(--danger-ink,var(--danger));word-break:break-word}.it-warn{background:var(--warn-bg);color:var(--warn-ink,var(--warn))}',
-  '.it-sec{border:var(--border-w) var(--border-style) var(--border-color);border-radius:var(--radius-lg);background:color-mix(in srgb,var(--card) 78%,transparent);backdrop-filter:blur(var(--pop-blur,16px));padding:12px 14px;box-shadow:var(--shadow-card),var(--card-hairline);min-width:0}',
-  '.it-sec.it-sec-hero{border:0;background:transparent;backdrop-filter:none;box-shadow:none;padding:0}.it-sec.it-sec-matrix{padding:12px 14px 14px}',
+  '.it-sec{border:var(--border-w) var(--border-style) var(--border-color);border-radius:var(--radius-lg);background:var(--card);backdrop-filter:var(--card-blur);-webkit-backdrop-filter:var(--card-blur);padding:12px 14px;box-shadow:var(--shadow-card),var(--card-hairline);min-width:0}',
+  '.it-sec.it-sec-hero{border:0;background:transparent;backdrop-filter:none;-webkit-backdrop-filter:none;box-shadow:none;padding:0}.it-sec.it-sec-matrix{padding:12px 14px 14px}',
   '.it-sec-hd{display:flex;align-items:baseline;gap:8px;font-size:0.72rem;color:var(--dim);margin-bottom:8px;flex-wrap:wrap}.it-sec-hd b{color:var(--accent);font-size:0.9375rem;font-weight:700}.it-sec-n{display:none}',
   '.it-muted{color:var(--dim);font-size:0.74rem;line-height:1.55}.it-src{font-size:0.66rem;color:var(--dim);line-height:1.6}.it-up{color:var(--up)}.it-down{color:var(--down)}.it-n{font-variant-numeric:tabular-nums}',
   '.it-split-hd{margin:10px 0 6px;padding-top:8px;border-top:1px solid var(--line-soft);color:var(--dim);font-size:0.72rem}.it-panic{display:grid;grid-template-columns:132px minmax(230px,0.85fr) minmax(280px,1.5fr);gap:12px;align-items:stretch}',
@@ -47,11 +47,19 @@ const CSS = [
   '.it-sector-top-split{display:grid;grid-template-columns:minmax(0,1.08fr) minmax(0,1fr);gap:10px;align-items:stretch}',
   '.it-sector-top-split>.it-sec{display:flex;flex-direction:column;padding:10px 12px}.it-sector-top-split .it-sec-hd{margin-bottom:6px}',
   '.it-sector-top-split .st-body,.it-sector-top-split .evo-body{display:flex;flex-direction:column;flex:1 1 auto;min-height:0}',
-  '.it-sec-flash{box-shadow:0 0 0 2px var(--accent),var(--shadow-card);transition:box-shadow var(--fx-base) var(--ease-standard)}',
+  '.it-sec-flash{box-shadow:0 0 0 2px var(--accent),var(--shadow-card);transition:box-shadow var(--fx-base) var(--ease-out)}',
   '@media (max-width:1200px){.it-macro-top .it-pitems{grid-template-columns:minmax(0,1fr)}}',
   '@media (max-width:1100px){.it-panic{grid-template-columns:110px minmax(200px,1fr)}.it-pchart-box{grid-column:1 / -1}}',
   '@media (max-width:960px){.it-macro-top,.it-sector-top-split{grid-template-columns:minmax(0,1fr)}}',
-  '@media (max-width:760px){.it-panic,.it-amv,.it-track{grid-template-columns:minmax(0,1fr)}}',
+  '@media (max-width:760px){.it-panic,.it-macro-top .it-panic,.it-amv,.it-track{grid-template-columns:minmax(0,1fr)}}',
+  '@container (max-width:1040px){.it-card .it-macro-top,.it-card .it-sector-top-split{grid-template-columns:minmax(0,1fr)}}',
+  '@container (max-width:920px){.it-card .it-panic{grid-template-columns:110px minmax(200px,1fr)}.it-card .it-pchart-box{grid-column:1 / -1}.it-card .rs-split{grid-template-columns:minmax(0,1fr)}}',
+  '@container (max-width:760px){.it-card .it-panic,.it-card .it-macro-top .it-panic,.it-card .it-amv,.it-card .it-track,.it-card .it-macro-top .it-pitems{grid-template-columns:minmax(0,1fr)}}',
+  'html[data-userfx="off"] .it-card :is(button,.it-btn,.ig-btn,.rs-back,.rs-open,.it-badge,.it-pb-state,.it-wb-tab,.it-wb-pill,.it-wb-dot,.it-hero-pill,.it-dot,.it-sec,.it-sec-flash,.it-hero-pane,.it-to-card,.kpi,.st-cell,.st-ql,.evo-pane,.evo-rank-row,.evo-kpi-pill,.iamv-master,.iamv-detail,.iamv-tbl th,.iamv-row,.ig-cell,.ig-amv-regime,.rs-tone-pill,.stale-warn,.it-tbl tbody tr td,.rs-tbl tbody tr td,.iamv-tbl tbody tr td){transition:none !important;animation:none !important}',
+  'html[data-userfx="off"] .it-card :is(button:active,.it-btn:active,.it-hero-pill:active,.iamv-dp-btn:active){transform:none !important}',
+  'html[data-userfx="off"] .it-card .rs-back.busy::before{animation:none !important;opacity:1;transform:none}',
+  'html[data-userfx="off"] .it-card .st-quad :is(.st-tf,.st-tg){display:none;animation:none !important}',
+  '@media (prefers-reduced-motion:reduce){.it-card :is(button,.it-btn,.it-badge,.it-pb-state,.it-wb-tab,.it-wb-pill,.it-wb-dot,.it-hero-pill,.it-dot,.it-sec,.it-sec-flash,.it-hero-pane,.it-to-card,.kpi,.st-cell,.st-ql,.evo-pane,.evo-rank-row,.evo-kpi-pill,.iamv-master,.iamv-detail,.iamv-tbl th,.iamv-row,.ig-cell,.ig-amv-regime,.rs-tone-pill,.stale-warn,.it-tbl tbody tr td,.rs-tbl tbody tr td,.iamv-tbl tbody tr td){transition:none !important;animation:none !important}.it-card :is(button:active,.it-btn:active,.it-hero-pill:active,.iamv-dp-btn:active){transform:none !important}.it-card .rs-back.busy::before{animation:none !important;opacity:1;transform:none}.it-card .st-quad :is(.st-tf,.st-tg){display:none;animation:none !important}}',
 ].join('\n');
 
 export function injectCss(id, css, doc) {

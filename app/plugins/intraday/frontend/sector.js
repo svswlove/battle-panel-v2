@@ -144,8 +144,16 @@ export function applyHl(st) {
     n.classList.toggle('dim', any && !on); n.classList.toggle('hi', on);
     n.classList.toggle('st-range-hi', !!(rSet && rSet.has(code)));
   });
+  const noFx = (() => {
+    try {
+      const doc = st.el?.ownerDocument || (typeof document !== 'undefined' ? document : null);
+      if (doc?.documentElement?.getAttribute('data-userfx') === 'off') return true;
+      const win = doc?.defaultView || (typeof window !== 'undefined' ? window : null);
+      return !!(win?.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches);
+    } catch (e) { return false; }
+  })();
   st.body.querySelectorAll('.st-tf, .st-tg').forEach((n) => {
-    const on = isOn(n.getAttribute('data-code')), glow = n.classList.contains('st-tg');
+    const on = !noFx && isOn(n.getAttribute('data-code')), glow = n.classList.contains('st-tg');
     n.style.opacity = on ? (glow ? '0.22' : '0.85') : '0';
     n.style.animation = on ? `stFlow 1.8s linear ${glow ? '0.22s' : '0s'} infinite` : 'none';
   });

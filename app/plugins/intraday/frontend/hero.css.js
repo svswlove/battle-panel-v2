@@ -4,13 +4,14 @@ import { injectCss } from './css.js';
 export const HERO_CSS = `
 .it-card .it-hero { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:12px; align-items:stretch; --pill-tone:var(--accent); }
 @media (max-width:1040px) { .it-card .it-hero { grid-template-columns:minmax(0,1fr); } }
+@container (max-width:1040px) { .it-card .it-hero { grid-template-columns:minmax(0,1fr); } }
 .it-card .it-hero-pane { position:relative; display:flex; flex-direction:column; gap:8px; min-width:0; background:var(--card); border:var(--border-w) var(--border-style) var(--border-color); border-radius:var(--radius-lg); padding:12px 14px 10px; box-shadow:var(--shadow-card),var(--card-hairline); }
 .it-card .it-hero-top, .it-card .it-hero-title-grp, .it-card .it-hero-pills, .it-card .it-hero-foot { display:flex; align-items:center; flex-wrap:wrap; }
 .it-card .it-hero-top, .it-card .it-hero-foot { justify-content:space-between; gap:8px; }
 .it-card .it-hero-title-grp { gap:8px; min-width:0; }
 .it-card .it-hero-title { font-size:0.9375rem; font-weight:700; color:var(--fg-strong); letter-spacing:0.01em; }
 .it-card .it-hero-pills { gap:6px; }
-.it-card .it-hero-pill { display:inline-flex; align-items:center; gap:5px; padding:2px 9px; border-radius:var(--radius-pill); background:var(--card2); border:1px solid var(--line); color:var(--fg); font-size:0.72rem; font-family:inherit; font-variant-numeric:tabular-nums; line-height:1.45; cursor:pointer; transition:border-color 160ms ease, background 160ms ease, opacity 160ms ease; }
+.it-card .it-hero-pill { display:inline-flex; align-items:center; gap:5px; padding:2px 9px; border-radius:var(--radius-pill); background:var(--card2); border:1px solid var(--line); color:var(--fg); font-size:0.72rem; font-family:inherit; font-variant-numeric:tabular-nums; line-height:1.45; cursor:pointer; transition:border-color var(--fx-fast) var(--ease-out), background var(--fx-fast) var(--ease-out), opacity var(--fx-fast) var(--ease-out), transform var(--fx-fast) var(--ease-press); }
 .it-card .it-hero-pill:hover { border-color:color-mix(in srgb,var(--pill-tone) 65%,var(--line)); }
 .it-card .it-hero-pill[aria-pressed="true"] { background:color-mix(in srgb,var(--pill-tone) 15%,var(--card2)); border-color:color-mix(in srgb,var(--pill-tone) 55%,var(--line)); }
 .it-card .it-hero-pill[aria-pressed="false"] { opacity:0.55; }
@@ -21,7 +22,7 @@ export const HERO_CSS = `
 .it-card .it-hero-pill .it-tag-stale { background:var(--warn-bg); color:var(--warn-ink,var(--warn)); }
 .it-card .it-hero-pill .it-tag-err { background:var(--danger-bg); color:var(--danger-ink,var(--danger)); }
 .it-card .it-hero-seg { display:inline-flex; padding:2px; gap:2px; background:var(--card2); border:1px solid var(--line); border-radius:var(--radius-pill); }
-.it-card .it-hero-seg button { border:0; background:transparent; color:var(--dim); font-size:0.72rem; font-family:inherit; padding:2px 10px; border-radius:var(--radius-pill); cursor:pointer; transition:background 160ms ease, color 160ms ease; }
+.it-card .it-hero-seg button { border:0; background:transparent; color:var(--dim); font-size:0.72rem; font-family:inherit; padding:2px 10px; border-radius:var(--radius-pill); cursor:pointer; transition:background var(--fx-fast) var(--ease-out), color var(--fx-fast) var(--ease-out), transform var(--fx-fast) var(--ease-press); }
 .it-card .it-hero-seg button:hover { color:var(--fg); }
 .it-card .it-hero-seg button[aria-pressed="true"] { background:var(--accent-bg); color:var(--accent-ink,var(--accent)); font-weight:600; }
 .it-card .it-hero-pill:focus-visible, .it-card .it-hero-seg button:focus-visible { outline:2px solid var(--accent); outline-offset:1px; }
@@ -47,6 +48,9 @@ export const HERO_CSS = `
 .it-card .it-hero-tip-r { display:flex; align-items:center; justify-content:space-between; gap:10px; white-space:nowrap; }
 .it-card .it-hero-tip-k { display:inline-flex; align-items:center; gap:5px; color:var(--dim); }
 .it-card .it-hero-foot { font-size:0.68rem; color:var(--dim); }
+html[data-userfx="off"] .it-card .it-hero-pill, html[data-userfx="off"] .it-card .it-hero-seg button { transition:none; }
+html[data-userfx="off"] .it-card .it-hero-pill:active, html[data-userfx="off"] .it-card .it-hero-seg button:active { transform:none; }
+@media (prefers-reduced-motion: reduce) { .it-card .it-hero-pill, .it-card .it-hero-seg button { transition:none; } .it-card .it-hero-pill:active, .it-card .it-hero-seg button:active { transform:none; } }
 `;
 
 export const injectHeroCss = (doc) => injectCss('intraday-hero-css', HERO_CSS, doc);
