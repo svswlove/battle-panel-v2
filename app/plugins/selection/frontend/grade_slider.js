@@ -69,6 +69,13 @@ export function normStkMinGrade(rawMin, rawGrades, rawGradeFilter) {
 
 export const gradePillSummary = (minVal) => (minVal ? `≥${minVal}` : '不限');
 
+export function gradeBtnSummary(mlMin, stkMin) {
+  const parts = [];
+  if (mlMin) parts.push(`主线≥${String(mlMin).toUpperCase()}`);
+  if (stkMin) parts.push(`个股≥${String(stkMin).toUpperCase()}`);
+  return parts.join(' · ');
+}
+
 export function rowMlGradeOf(r) {
   const ml = r && r.mainline;
   if (!ml || typeof ml !== 'object') return '';
@@ -105,18 +112,35 @@ export function stepSliderIndex(kind, curVal, key) {
 export function renderGradeSliderHtml(kind, curVal, hitCount, totalCount) {
   const steps = stepsOfKind(kind), step = stepByVal(kind, curVal), maxIdx = steps.length - 1;
   const pctLeft = maxIdx > 0 ? Math.round((step.idx / maxIdx) * 10000) / 100 : 0;
-  const ariaLabel = kind === 'mlgrade' ? '主线等级最低档位滑块' : '个股等级最低档位滑块';
-  const zeroCls = (hitCount === 0 && totalCount > 0) ? ' is-zero' : '';
+  const isMl = kind === 'mlgrade';
+  const titleText = isMl ? '主线/板块等级' : '个股等级';
+  const ariaLabel = isMl ? '主线或板块等级最低档位滑块' : '个股等级最低档位滑块';
   const stopsHtml = steps.map((st, i) => {
     const isCur = i === step.idx, isInc = step.idx === 0 || i >= step.idx;
     return `<button type="button" class="sel-gs-stop${isCur ? ' is-cur' : ''}${isInc ? ' is-inc' : ''}" data-grade-step="${kind}:${i}" title="${esc(`${st.label} · ${st.desc}`)}"><i class="sel-gs-dot"></i><span>${esc(st.label)}</span></button>`;
   }).join('');
   return `<div class="sel-gs" data-gs-box="${kind}">`
-    + `<div class="sel-gs-head"><span class="sel-gs-cur" data-gs-desc="${kind}">当前档位：<b>${esc(step.label)}</b> · ${esc(step.desc)}</span>`
-    + `<span class="sel-gs-hit${zeroCls}" data-gs-hit="${kind}">命中 <b>${hitCount}</b> / ${totalCount} 只</span></div>`
+    + `<div class="sel-gs-head"><span class="sel-gs-lbl">${esc(titleText)}</span>`
+    + `<span class="sel-gs-cur" data-gs-desc="${kind}"><b>${esc(step.label)}</b></span>`
+    + (hitCount != null && totalCount != null
+      ? `<span class="sel-gs-hit${hitCount === 0 && totalCount > 0 ? ' is-zero' : ''}" data-gs-hit="${kind}">命中 <b>${hitCount}</b> / ${totalCount} 只</span>`
+      : '')
+    + `</div>`
     + `<div class="sel-gs-track-wrap"><div class="sel-gs-track"><div class="sel-gs-inc" data-gs-inc="${kind}" style="left:${pctLeft}%;width:${100 - pctLeft}%"></div></div>`
     + `<input type="range" class="sel-gs-inp" data-grade-slider="${kind}" min="0" max="${maxIdx}" step="1" value="${step.idx}" aria-label="${ariaLabel}" aria-valuemin="0" aria-valuemax="${maxIdx}" aria-valuenow="${step.idx}" aria-valuetext="${esc(`${step.label} · ${step.desc}`)}"></div>`
     + `<div class="sel-gs-stops">${stopsHtml}</div></div>`;
+}
+
+export function renderDualGradePopoverHtml(mlVal, stkVal, combHit, combTotal) {
+  const zeroCls = (combHit === 0 && combTotal > 0) ? ' is-zero' : '';
+  return `<div class="sel-gp-hd"><b class="sel-gp-title">等级筛选</b>`
+    + `<span class="sel-gs-hit${zeroCls}" data-gs-hit="combo">命中 <b>${combHit}</b> / ${combTotal} 只</span>`
+    + `<button type="button" class="sel-mini sel-gp-x" data-act="panel-close" aria-label="关闭等级筛选" title="关闭 (Esc)">×</button></div>`
+    + `<div class="sel-gp-body">`
+    + renderGradeSliderHtml('mlgrade', mlVal)
+    + `<div class="sel-gp-sep" aria-hidden="true"></div>`
+    + renderGradeSliderHtml('stkgrade', stkVal)
+    + `</div>`;
 }
 
 export function syncGradeSliderDom(rootEl, kind, curVal, hitCount, totalCount) {
@@ -126,9 +150,9 @@ export function syncGradeSliderDom(rootEl, kind, curVal, hitCount, totalCount) {
   const steps = stepsOfKind(kind), step = stepByVal(kind, curVal), maxIdx = steps.length - 1;
   const pctLeft = maxIdx > 0 ? Math.round((step.idx / maxIdx) * 10000) / 100 : 0;
   const descEl = box.querySelector(`[data-gs-desc="${kind}"]`);
-  if (descEl) descEl.innerHTML = `当前档位：<b>${esc(step.label)}</b> · ${esc(step.desc)}`;
+  if (descEl) descEl.innerHTML = `<b>${esc(step.label)}</b>`;
   const hitEl = box.querySelector(`[data-gs-hit="${kind}"]`);
-  if (hitEl) {
+  if (hitEl && hitCount != null && totalCount != null) {
     hitEl.className = `sel-gs-hit${hitCount === 0 && totalCount > 0 ? ' is-zero' : ''}`;
     hitEl.innerHTML = `命中 <b>${hitCount}</b> / ${totalCount} 只`;
   }
@@ -147,18 +171,38 @@ export function syncGradeSliderDom(rootEl, kind, curVal, hitCount, totalCount) {
   return true;
 }
 
+export function syncDualGradePopoverDom(rootEl, mlVal, stkVal, combHit, combTotal) {
+  if (!rootEl || !rootEl.querySelector) return false;
+  const ok1 = syncGradeSliderDom(rootEl, 'mlgrade', mlVal);
+  const ok2 = syncGradeSliderDom(rootEl, 'stkgrade', stkVal);
+  const hitEl = rootEl.querySelector('[data-gs-hit="combo"]');
+  if (hitEl) {
+    hitEl.className = `sel-gs-hit${combHit === 0 && combTotal > 0 ? ' is-zero' : ''}`;
+    hitEl.innerHTML = `命中 <b>${combHit}</b> / ${combTotal} 只`;
+  }
+  return ok1 || ok2;
+}
+
 const BDR = 'border:var(--border-w) var(--border-style) var(--border-color)';
 const TR = 'transition:background var(--fx-fast) var(--ease-standard),color var(--fx-fast) var(--ease-standard),border-color var(--fx-fast) var(--ease-standard)';
 
 export const GRADE_SLIDER_CSS = [
-  '.sel-gs{display:flex;flex-direction:column;gap:10px;padding:4px 2px 2px}.sel-gs-head{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;font-size:0.74rem}',
-  '.sel-gs-cur{color:var(--fg)}.sel-gs-cur b{color:var(--accent-ink,var(--accent));font-size:0.82rem;font-weight:700}.sel-gs-hit{display:inline-flex;align-items:center;gap:4px;padding:2px 10px;border-radius:var(--radius-pill);background:var(--accent-bg);border:1px solid color-mix(in srgb,var(--accent) 36%,transparent);color:var(--accent-ink,var(--accent));font-size:0.7rem;font-variant-numeric:tabular-nums}',
+  `.sel-grade-pop{position:absolute;top:0;left:0;z-index:var(--z-search,90);width:360px;max-width:min(380px,calc(100vw - 24px));padding:10px 12px;border-radius:var(--radius-md);background:var(--panel-bg,var(--card));border:var(--border-w) var(--border-style) color-mix(in srgb,var(--accent) 32%,var(--border,var(--border-color)));box-shadow:var(--shadow-pop);display:flex;flex-direction:column;gap:8px;color:var(--fg);font-size:0.74rem;animation:selPanelIn var(--fx-fast) var(--ease-out)}`,
+  '.sel-grade-pop[hidden]{display:none !important}',
+  '.sel-gp-hd{display:flex;align-items:center;gap:8px;padding-bottom:6px;border-bottom:1px solid var(--line-soft)}',
+  '.sel-gp-title{color:var(--fg-strong);font-size:0.78rem;font-weight:700}',
+  '.sel-gp-x{margin-left:auto;min-width:22px;height:22px;padding:0;justify-content:center;font-size:0.86rem;line-height:1}',
+  '.sel-gp-body{display:flex;flex-direction:column;gap:8px}.sel-gp-sep{height:1px;background:var(--line-soft)}',
+  '.sel-gs{display:flex;flex-direction:column;gap:6px}.sel-gs-head{display:flex;align-items:center;gap:6px;font-size:0.72rem}',
+  '.sel-gs-lbl{color:var(--fg-strong);font-weight:600;white-space:nowrap}',
+  '.sel-gs-cur{color:var(--accent-ink,var(--accent));font-size:0.72rem;font-weight:700}.sel-gs-cur b{font-weight:700}',
+  '.sel-gs-hit{display:inline-flex;align-items:center;gap:3px;padding:1px 8px;border-radius:var(--radius-pill);background:var(--accent-bg);border:1px solid color-mix(in srgb,var(--accent) 36%,transparent);color:var(--accent-ink,var(--accent));font-size:0.68rem;font-variant-numeric:tabular-nums;white-space:nowrap}',
   '.sel-gs-hit.is-zero{background:var(--warn-bg);border-color:color-mix(in srgb,var(--warn-solid) 42%,transparent);color:var(--warn-ink,var(--warn))}',
-  '.sel-gs-track-wrap{position:relative;height:28px;display:flex;align-items:center;padding:0 10px}.sel-gs-track{position:relative;width:100%;height:8px;border-radius:var(--radius-pill);background:var(--card3);border:1px solid var(--line-soft);overflow:hidden}',
+  '.sel-gs-track-wrap{position:relative;height:24px;display:flex;align-items:center;padding:0 6px}.sel-gs-track{position:relative;width:100%;height:6px;border-radius:var(--radius-pill);background:var(--card3);border:1px solid var(--line-soft);overflow:hidden}',
   '.sel-gs-inc{position:absolute;top:0;bottom:0;border-radius:var(--radius-pill);background:linear-gradient(90deg,var(--accent-solid),var(--up-solid));transition:left var(--fx-fast) var(--ease-standard),width var(--fx-fast) var(--ease-standard)}',
-  '.sel-gs-inp{position:absolute;left:0;right:0;top:0;bottom:0;width:100%;height:100%;margin:0;cursor:pointer;accent-color:var(--accent);opacity:.92;background:transparent}',
-  `.sel-gs-stops{display:grid;grid-auto-flow:column;grid-auto-columns:1fr;gap:6px}.sel-gs-stop{display:inline-flex;align-items:center;justify-content:center;gap:5px;height:26px;padding:0 8px;border-radius:var(--radius-pill);${BDR};background:var(--card2);color:var(--dim);font-family:inherit;font-size:0.7rem;cursor:pointer;${TR}}`,
+  '.sel-gs-inp{position:absolute;left:0;right:0;top:0;bottom:0;width:100%;height:100%;margin:0;cursor:pointer;accent-color:var(--accent);opacity:.95;background:transparent}',
+  `.sel-gs-stops{display:grid;grid-auto-flow:column;grid-auto-columns:1fr;gap:4px}.sel-gs-stop{display:inline-flex;align-items:center;justify-content:center;gap:3px;height:22px;padding:0 4px;border-radius:var(--radius-pill);${BDR};background:var(--card2);color:var(--dim);font-family:inherit;font-size:0.66rem;cursor:pointer;white-space:nowrap;${TR}}`,
   '.sel-gs-stop:hover{color:var(--fg-strong);border-color:color-mix(in srgb,var(--accent) 48%,var(--border-color))}.sel-gs-stop.is-inc{background:color-mix(in srgb,var(--accent-bg) 65%,var(--card));color:var(--fg);border-color:color-mix(in srgb,var(--accent) 34%,var(--border-color))}',
-  '.sel-gs-stop.is-cur{background:var(--accent-bg);color:var(--accent-ink,var(--accent));border-color:var(--accent);font-weight:700}.sel-gs-dot{width:6px;height:6px;border-radius:50%;background:var(--line);flex:0 0 auto}.sel-gs-stop.is-inc .sel-gs-dot{background:var(--accent-solid)}.sel-gs-stop.is-cur .sel-gs-dot{background:var(--up-solid)}',
-  'html[data-userfx="off"] .sel-gs-inc,html[data-userfx="off"] .sel-gs-stop{transition:none}@media (prefers-reduced-motion: reduce){.sel-gs-inc,.sel-gs-stop{transition:none}}',
+  '.sel-gs-stop.is-cur{background:var(--accent-bg);color:var(--accent-ink,var(--accent));border-color:var(--accent);font-weight:700}.sel-gs-dot{width:5px;height:5px;border-radius:50%;background:var(--line);flex:0 0 auto}.sel-gs-stop.is-inc .sel-gs-dot{background:var(--accent-solid)}.sel-gs-stop.is-cur .sel-gs-dot{background:var(--up-solid)}',
+  'html[data-userfx="off"] .sel-grade-pop{animation:none}html[data-userfx="off"] .sel-gs-inc,html[data-userfx="off"] .sel-gs-stop{transition:none}@media (prefers-reduced-motion: reduce){.sel-grade-pop{animation:none}.sel-gs-inc,.sel-gs-stop{transition:none}}',
 ].join('\n');

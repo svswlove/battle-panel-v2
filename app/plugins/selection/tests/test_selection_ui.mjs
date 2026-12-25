@@ -95,56 +95,66 @@ try {
     assert.deepEqual(visibleCodes(root), ['600001.SH', '600002.SH', '300003.SZ', '688004.SH', '600005.SH']);
   });
 
-  await test('2. 单层摊平抽屉：展开后所有保留筛选项一展即见（股票池/市值/主线等级/个股等级/龙军/类型/精纯/完美图/N型/KDJ/均线）', async () => {
+  await test('2. 单层摊平抽屉：展开后所有保留筛选项一展即见（股票池/市值/合并等级浮层按钮/龙军/类型/精纯/完美图/N型/KDJ/均线）', async () => {
     click(root.querySelector('[data-act="toggle-fbar"]'));
     assert.ok(!root.querySelector('.sel-fbar').classList.contains('is-collapsed'));
-    for (const sel of ['[data-panel="pool"]', '[data-panel="mcap"]', '[data-panel="mlgrade"]', '[data-panel="stkgrade"]', '[data-toggle="mlrole"]', '[data-panel="sig"]', '[data-toggle="zgclean"]', '[data-toggle="pconly"]', '[data-toggle="ntype"]', '[data-panel="kdj"]', '[data-panel="ma"]']) {
+    for (const sel of ['[data-panel="pool"]', '[data-panel="mcap"]', '[data-panel="grade"]', '[data-toggle="mlrole"]', '[data-panel="sig"]', '[data-toggle="zgclean"]', '[data-toggle="pconly"]', '[data-toggle="ntype"]', '[data-panel="kdj"]', '[data-panel="ma"]']) {
       assert.ok(root.querySelector(`.sel-fbar ${sel}`), `单层筛选栏缺少直接入口 ${sel}`);
     }
+    assert.equal(root.querySelector('.sel-fbar [data-panel="mlgrade"]'), null);
+    assert.equal(root.querySelector('.sel-fbar [data-panel="stkgrade"]'), null);
   });
 
-  await test('3. 主线等级分段滑块：向右拖动自然包含更高等级、上方档位文案与命中数提示、刻度点击与键盘左右键无损焦点', async () => {
-    const mlBtn = root.querySelector('.sel-fbar [data-panel="mlgrade"]');
-    assert.ok(mlBtn.textContent.includes('不限'));
-    click(mlBtn);
-    const slider = root.querySelector('input[data-grade-slider="mlgrade"]');
-    assert.ok(slider && slider.max === '4');
-    assert.ok(root.querySelector('[data-gs-hit="mlgrade"]').textContent.includes('命中 5 / 5'));
+  await test('3. 紧凑双滑块浮动弹层：主线/板块等级滑块、不推下列表、无损焦点、键盘与刻度、点击外部/Esc/×关闭', async () => {
+    const gradeBtn = root.querySelector('.sel-fbar [data-panel="grade"]');
+    assert.ok(gradeBtn.textContent.includes('等级'));
+    click(gradeBtn);
+    const pop = root.querySelector('[data-grade-pop]');
+    assert.ok(pop && !pop.hidden);
+    assert.equal(root.querySelector('.sel-panels').hidden, true, '浮动弹层不得占用内联 .sel-panels 推下列表');
+    const slider = pop.querySelector('input[data-grade-slider="mlgrade"]');
+    const stkSlider = pop.querySelector('input[data-grade-slider="stkgrade"]');
+    assert.ok(slider && slider.max === '4' && stkSlider && stkSlider.max === '5');
+    assert.ok(pop.querySelector('[data-gs-hit="combo"]').textContent.includes('命中 5 / 5'));
 
     slider.focus();
     typeInput(slider, '3');
     assert.equal(document.activeElement, slider, '拖动主线等级滑块不得丢失焦点');
-    assert.equal(root.querySelector('input[data-grade-slider="mlgrade"]'), slider, '滑块节点原地同步不重建');
-    assert.ok(root.querySelector('[data-gs-desc="mlgrade"]').textContent.includes('≥A'));
-    assert.ok(root.querySelector('[data-gs-hit="mlgrade"]').textContent.includes('命中 2 / 5'));
+    assert.equal(pop.querySelector('input[data-grade-slider="mlgrade"]'), slider, '滑块节点原地同步不重建');
+    assert.ok(pop.querySelector('[data-gs-desc="mlgrade"]').textContent.includes('≥A'));
+    assert.ok(pop.querySelector('[data-gs-hit="combo"]').textContent.includes('命中 2 / 5'));
     assert.deepEqual(visibleCodes(root), ['600001.SH', '600002.SH']);
-    assert.ok(root.querySelector('.sel-fbar [data-panel="mlgrade"]').textContent.includes('≥A'));
+    assert.ok(root.querySelector('.sel-fbar [data-panel="grade"]').textContent.includes('主线≥A'));
 
     pressKey(slider, 'ArrowRight');
     assert.deepEqual(visibleCodes(root), ['600001.SH']);
-    assert.ok(root.querySelector('[data-gs-hit="mlgrade"]').textContent.includes('命中 1 / 5'));
+    assert.ok(pop.querySelector('[data-gs-hit="combo"]').textContent.includes('命中 1 / 5'));
     pressKey(slider, 'ArrowLeft');
     pressKey(slider, 'ArrowLeft');
     assert.equal(slider.value, '2');
     assert.deepEqual(visibleCodes(root), ['600001.SH', '600002.SH', '688004.SH']);
 
-    click(root.querySelector('[data-grade-step="mlgrade:0"]'));
+    click(pop.querySelector('[data-grade-step="mlgrade:0"]'));
     assert.equal(visibleCodes(root).length, 5);
-    click(root.querySelector('[data-act="panel-close"]'));
+    click(root.querySelector('.sel-title'));
+    assert.equal(pop.hidden, true, '点击外部应关闭等级浮层');
   });
 
-  await test('4. 个股等级分段滑块独立拆分（不限/≥D/≥C/≥B/≥A/≥S）+ 独立「龙/军」胶囊正交叠加', async () => {
-    click(root.querySelector('.sel-fbar [data-panel="stkgrade"]'));
-    const slider = root.querySelector('input[data-grade-slider="stkgrade"]');
+  await test('4. 个股等级分段滑块（同弹层堆叠 · 不限/≥D/≥C/≥B/≥A/≥S）+ 独立「龙/军」胶囊正交叠加', async () => {
+    click(root.querySelector('.sel-fbar [data-panel="grade"]'));
+    const pop = root.querySelector('[data-grade-pop]');
+    const slider = pop.querySelector('input[data-grade-slider="stkgrade"]');
     assert.ok(slider && slider.max === '5');
     typeInput(slider, '2');
     assert.deepEqual(visibleCodes(root), ['600001.SH', '600002.SH', '300003.SZ']);
-    assert.ok(root.querySelector('[data-gs-hit="stkgrade"]').textContent.includes('命中 3 / 5'));
+    assert.ok(pop.querySelector('[data-gs-hit="combo"]').textContent.includes('命中 3 / 5'));
+    assert.ok(root.querySelector('.sel-fbar [data-panel="grade"]').textContent.includes('个股≥C'));
     typeInput(slider, '4');
     assert.deepEqual(visibleCodes(root), ['600001.SH', '600002.SH']);
     pressKey(slider, 'Home');
     assert.equal(visibleCodes(root).length, 5);
-    click(root.querySelector('[data-act="panel-close"]'));
+    click(pop.querySelector('[data-act="panel-close"]'));
+    assert.equal(pop.hidden, true);
 
     click(root.querySelector('.sel-fbar [data-toggle="mlrole"]'));
     assert.deepEqual(visibleCodes(root), ['600001.SH', '600002.SH']);
@@ -214,10 +224,11 @@ try {
   });
 
   await test('8. 收起抽屉后的活跃筛选标签 × 单项清除与 Escape 一键关闭所有浮层/托盘', async () => {
-    click(root.querySelector('.sel-fbar [data-panel="mlgrade"]'));
+    click(root.querySelector('.sel-fbar [data-panel="grade"]'));
     click(root.querySelector('[data-grade-step="mlgrade:3"]'));
     click(root.querySelector('.sel-fbar [data-toggle="ntype"]'));
     click(root.querySelector('[data-act="toggle-fbar"]'));
+    assert.equal(root.querySelector('[data-grade-pop]').hidden, true);
     assert.ok(root.querySelector('[data-clear-filter="mlgrade"]') && root.querySelector('[data-clear-filter="ntype"]'));
     click(root.querySelector('[data-clear-filter="mlgrade"]'));
     assert.equal(root.querySelector('[data-clear-filter="mlgrade"]'), null);
@@ -226,11 +237,12 @@ try {
     assert.equal(visibleCodes(root).length, 5);
 
     click(root.querySelector('[data-act="toggle-fbar"]'));
-    click(root.querySelector('.sel-fbar [data-panel="pool"]'));
+    click(root.querySelector('.sel-fbar [data-panel="grade"]'));
     click(root.querySelector('[data-act="period-menu"]'));
     assert.ok(document.querySelector('.sel-period-menu'));
     document.body.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
     assert.equal(document.querySelector('.sel-period-menu'), null);
+    assert.equal(root.querySelector('[data-grade-pop]').hidden, true);
     assert.equal(root.querySelector('.sel-panels').hidden, true);
   });
 
@@ -295,10 +307,10 @@ try {
 
     await sleep(380);
     const startPosts = env.calls.post.filter((x) => x.path === '/api/selection_prefs').length;
-    click(root.querySelector('.sel-fbar [data-panel="mlgrade"]'));
+    click(root.querySelector('.sel-fbar [data-panel="grade"]'));
     click(root.querySelector('[data-grade-step="mlgrade:3"]'));
-    click(root.querySelector('.sel-fbar [data-panel="stkgrade"]'));
     click(root.querySelector('[data-grade-step="stkgrade:4"]'));
+    assert.ok(root.querySelector('.sel-fbar [data-panel="grade"]').textContent.includes('主线≥A · 个股≥A'));
     await sleep(400);
     const prefPosts = env.calls.post.filter((x) => x.path === '/api/selection_prefs');
     assert.equal(prefPosts.length, startPosts + 1);
@@ -307,14 +319,12 @@ try {
     assert.ok(root.querySelector('.sel-okbar').textContent.includes('回读一致'));
 
     click(root.querySelector('[data-g="单针"]'));
-    assert.ok(root.querySelector('.sel-fbar [data-panel="mlgrade"]').textContent.includes('不限'));
-    assert.ok(root.querySelector('.sel-fbar [data-panel="stkgrade"]').textContent.includes('不限'));
+    assert.ok(root.querySelector('.sel-fbar [data-panel="grade"]').textContent.includes('等级'));
     click(root.querySelector('[data-g="B1"]'));
-    assert.ok(root.querySelector('.sel-fbar [data-panel="mlgrade"]').textContent.includes('≥A'));
-    assert.ok(root.querySelector('.sel-fbar [data-panel="stkgrade"]').textContent.includes('≥A'));
+    assert.ok(root.querySelector('.sel-fbar [data-panel="grade"]').textContent.includes('主线≥A · 个股≥A'));
 
     env.setPrefsReadbackTamper((doc) => ({ ...doc, byGroup: {} }));
-    click(root.querySelector('.sel-fbar [data-panel="mlgrade"]'));
+    click(root.querySelector('.sel-fbar [data-panel="grade"]'));
     click(root.querySelector('[data-grade-step="mlgrade:2"]'));
     await sleep(400);
     assert.ok(root.querySelector('.sel-err').textContent.includes('回读与提交不一致'));

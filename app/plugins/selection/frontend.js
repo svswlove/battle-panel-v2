@@ -210,7 +210,12 @@ export default {
         if (S.group === 'B1') P.ma = { ...(P.ma || {}), ...cur };
         savePrefs();
       };
-      const setPanel = (kind) => { S.panel = (S.panel === kind) ? '' : kind; S.html.panels = null; pr.paintPanels(); tb.paintFilterBar(); tb.paintTop(); };
+      const setPanel = (kind) => {
+        S.panel = (S.panel === kind) ? '' : kind;
+        S.html.panels = null;
+        if (S.panel !== 'grade') S.html.gradePop = null;
+        pr.paintPanels(); tb.paintFilterBar(); tb.paintTop();
+      };
       const poolToggle = async (code, btnEl) => {
         if (S.submitting) return;
         const inPool = S.poolSet.has(code);
@@ -248,6 +253,7 @@ export default {
         if (S.slotsCtl) S.slotsCtl.closeMenu();
         S.html = Object.create(null); S.sort = { key: null, dir: 1 }; S.panel = ''; S.view = [];
         S.el.fbar.textContent = ''; S.el.panels.textContent = ''; S.el.panels.hidden = true;
+        if (S.el.gradePop) { S.el.gradePop.textContent = ''; S.el.gradePop.hidden = true; }
         S.el.vp.scrollTop = 0; S.el.note.hidden = true; setStatus('', 'ok');
         if (next === 'etf') { if (!S.etf) etfCtl.loadEtf(); else { syncLiveMeta(S, S.etf); etfCtl.renderAllEtf(); } return; }
         if (next === 'pc') {
@@ -318,6 +324,7 @@ export default {
           if (a === 'toggle-fbar') {
             S.fbarOpen = !S.fbarOpen;
             if (S.el.fbar) S.el.fbar.classList.toggle('is-collapsed', !S.fbarOpen);
+            if (!S.fbarOpen && S.panel === 'grade') setPanel('');
             tb.syncFilterToggle(isEtf() ? (S.el.stat ? S.el.stat.querySelectorAll('.sel-atag').length : 0) : activeFilterItems().length);
             if (!isEtf()) tb.paintStat();
             return;
@@ -349,7 +356,13 @@ export default {
       });
       wrap.addEventListener('keydown', (ev) => { if (!isEtf()) pa.handleFilterKeydown(ev); });
 
-      S.onResize = () => { if (S.alive) { S.html.range = null; paintRows(); } };
+      S.onResize = () => { if (S.alive) { S.html.range = null; paintRows(); if (S.panel === 'grade' && pr.placeGradePop) pr.placeGradePop(); } };
+      S.onDocClick = (ev) => {
+        if (!S.alive || root.hidden || S.panel !== 'grade') return;
+        const t = ev && ev.target;
+        if (t && t.closest && (t.closest('[data-grade-pop]') || t.closest('[data-panel="grade"]'))) return;
+        setPanel('');
+      };
       S.onKeydown = (ev) => {
         if (!S.alive || root.hidden || ev.key !== 'Escape') return;
         if (S.liveMenu) liveCtl.closeLiveMenu();
@@ -360,6 +373,7 @@ export default {
         if (S.panel) setPanel('');
       };
       if (typeof window !== 'undefined' && window.addEventListener) { window.addEventListener('resize', S.onResize); window.addEventListener('keydown', S.onKeydown); }
+      if (typeof document !== 'undefined' && document.addEventListener) document.addEventListener('click', S.onDocClick);
       await load();
       if (S.liveTimer) clearInterval(S.liveTimer);
       S.liveTimer = setInterval(() => { if (S.alive && !root.hidden) liveCtl.liveQuotes(); }, LIVE_QUOTE_MS);
@@ -380,6 +394,7 @@ export default {
       if (S.saveTimer) clearTimeout(S.saveTimer);
       if (S.raf) { (typeof cancelAnimationFrame === 'function' ? cancelAnimationFrame : clearTimeout)(S.raf); S.raf = 0; }
       if (typeof window !== 'undefined' && window.removeEventListener) { if (S.onResize) window.removeEventListener('resize', S.onResize); if (S.onKeydown) window.removeEventListener('keydown', S.onKeydown); }
+      if (typeof document !== 'undefined' && document.removeEventListener && S.onDocClick) document.removeEventListener('click', S.onDocClick);
       S.html = Object.create(null); S.view = []; S.data = null; this._sel = null;
     },
 

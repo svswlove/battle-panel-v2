@@ -2,7 +2,7 @@
 import { POOLS, LS_MCAP } from './css.js';
 import { esc } from './cells.js';
 import { maDefaultJ, normMcap } from './prefs.js';
-import { stepByIdx, stepSliderIndex, renderGradeSliderHtml, syncGradeSliderDom } from './grade_slider.js';
+import { stepByIdx, stepSliderIndex, renderDualGradePopoverHtml, syncDualGradePopoverDom } from './grade_slider.js';
 
 const POOL_PRESETS = [
   { key: 'main', label: '仅主板', pools: ['mainboard'] }, { key: 'main_cy', label: '主板+创', pools: ['mainboard', 'chinext'] },
@@ -67,16 +67,6 @@ export function createPanelRenderer({ S, P, maOf, gfOf, groupOf, countGradeSlide
     const wrap = (title, note, body, extra = '') => `<div class="sel-panel"><div class="sel-panel-hd"><b>${esc(title)}</b>${note ? `<span class="n">${esc(note)}</span>` : ''}<span class="sel-panel-acts">${extra}<button type="button" class="sel-mini" data-act="panel-close">关闭</button></span></div>${body}</div>`;
     if (kind === 'pool') return wrap('股票池', '不选任一板块＝不显示任何票', `${poolPresetsHtml()}${poolChecksHtml()}<div class="sel-hint">含 ST 必须同时选板块；未勾「含ST」时剔除 ST/*ST。板块归属按代码前缀判定：主板 60/00、创业板 30、科创板 688、北交所 92。</div>`);
     if (kind === 'mcap') return wrap('流通市值筛选', '按流通市值剔除过小庄股或超大盘', `${mcapControlsHtml()}<div class="sel-hint">设了上下限时，缺流通市值字段的标的一律滤除（不猜值）。点击「≥40亿」可一键切换防小盘噪音。</div>`);
-    if (kind === 'mlgrade') {
-      const { hit, total } = countGradeSliderHit('mlgrade', gfNow.mlMinGrade);
-      return wrap(`主线等级筛选 · ${grpTitle}`, '向右拖动滑块或按键盘 ←/→ 选择最低主线档位，自动包含更高等级（本组独立记忆）',
-        `${renderGradeSliderHtml('mlgrade', gfNow.mlMinGrade, hit, total)}<div class="sel-hint">主线实际存在 C（走坏）/ B（观察）/ A（核心）/ S（最强主升）四档；选 ≥B 即自动剔除 C 走坏与无主线散兵票。个股「龙/军」角色已在筛选栏独立提供开关。</div>`);
-    }
-    if (kind === 'stkgrade') {
-      const { hit, total } = countGradeSliderHit('stkgrade', gfNow.stkMinGrade);
-      return wrap(`个股等级筛选 · ${grpTitle}`, '向右拖动滑块或按键盘 ←/→ 选择最低个股评分档位，自动包含更高等级（本组独立记忆）',
-        `${renderGradeSliderHtml('stkgrade', gfNow.stkMinGrade, hit, total)}<div class="sel-hint">个股 v6 评分存在 D / C / B / A / S 五档；选 ≥A 即同时包含 A 级与 S 级高分标的（未评分标的在设门槛后自动滤除）。</div>`);
-    }
     if (kind === 'top30strats') {
       return wrap('精选Top30 参与策略', '自由勾选哪些战法进入精选观察池，取消后自动按打分重排补位',
         `${top30StratsHtml()}<div class="sel-hint">默认采用精纯 5 战法（B1/B2/B3/砖形图/单针）。取消不熟悉的战法（如单针）后，其余已选战法仍按同等体检门（市值≥40亿、非ST/北交所/走坏C/高位OX）与打分自动补位；也可勾选扩展战法一并纳入。不勾＝如实为空。</div>`);
@@ -102,14 +92,55 @@ export function createPanelRenderer({ S, P, maOf, gfOf, groupOf, countGradeSlide
     return '';
   };
 
-  const paintPanels = () => { const html = panelHtml(); if (S.html.panels !== html) { S.html.panels = html; S.el.panels.innerHTML = html; } S.el.panels.hidden = !html; };
-  const syncActiveSliderPanel = () => {
-    if (S.panel !== 'mlgrade' && S.panel !== 'stkgrade') return false;
-    const gfNow = gfOf(S.group), curVal = S.panel === 'mlgrade' ? gfNow.mlMinGrade : gfNow.stkMinGrade;
-    const { hit, total } = countGradeSliderHit(S.panel, curVal);
-    return syncGradeSliderDom(S.el.panels, S.panel, curVal, hit, total);
+  const countComboGradeHit = () => {
+    const gfNow = gfOf(S.group), curMl = gfNow.mlMinGrade || '', curStk = gfNow.stkMinGrade || '';
+    const hitRes = countGradeSliderHit('mlgrade', curMl);
+    if (!curStk) return { hit: hitRes.hit, total: hitRes.total };
+    const g = S.group, hadGroup = !!(P.byGroup && Object.prototype.hasOwnProperty.call(P.byGroup, g));
+    const prev = hadGroup ? { ...P.byGroup[g] } : null, prevGf = S.gradeFilter;
+    if (hadGroup) P.byGroup[g].stkMinGrade = '';
+    const totalRes = countGradeSliderHit('mlgrade', '');
+    if (hadGroup) P.byGroup[g] = prev;
+    S.gradeFilter = prevGf;
+    return { hit: hitRes.hit, total: totalRes.total };
   };
-  return { paintPanels, syncActiveSliderPanel };
+  const placeGradePop = () => {
+    const pop = S.el.gradePop;
+    if (!pop || S.panel !== 'grade' || !S.fbarOpen) return;
+    const anchor = S.el.fbar && S.el.fbar.querySelector('[data-panel="grade"]');
+    if (!anchor || !S.el.wrap) return;
+    const ar = anchor.getBoundingClientRect(), wr = S.el.wrap.getBoundingClientRect();
+    if (ar.width && wr.width) {
+      const left = Math.max(0, Math.min(ar.left - wr.left, Math.max(0, wr.width - 372)));
+      pop.style.left = `${Math.round(left)}px`;
+      pop.style.top = `${Math.round(ar.bottom - wr.top + 6)}px`;
+    } else {
+      pop.style.left = '10px';
+      pop.style.top = '0px';
+    }
+  };
+  const paintPanels = () => {
+    if (S.panel === 'grade' && S.fbarOpen && S.el.gradePop) {
+      S.el.panels.hidden = true;
+      if (S.html.panels !== '') { S.html.panels = ''; S.el.panels.innerHTML = ''; }
+      const gfNow = gfOf(S.group), { hit, total } = countComboGradeHit();
+      const gHtml = renderDualGradePopoverHtml(gfNow.mlMinGrade, gfNow.stkMinGrade, hit, total);
+      if (S.html.gradePop !== gHtml) { S.html.gradePop = gHtml; S.el.gradePop.innerHTML = gHtml; }
+      S.el.gradePop.hidden = false;
+      placeGradePop();
+      return;
+    }
+    if (S.el.gradePop) S.el.gradePop.hidden = true;
+    const html = panelHtml();
+    if (S.html.panels !== html) { S.html.panels = html; S.el.panels.innerHTML = html; }
+    S.el.panels.hidden = !html;
+  };
+  const syncActiveSliderPanel = () => {
+    if (S.panel !== 'grade' || !S.el.gradePop) return false;
+    const gfNow = gfOf(S.group), { hit, total } = countComboGradeHit();
+    return syncDualGradePopoverDom(S.el.gradePop, gfNow.mlMinGrade, gfNow.stkMinGrade, hit, total);
+  };
+  return { paintPanels, syncActiveSliderPanel, placeGradePop };
 }
 
 export function createPanelActions({ S, P, maOf, gfOf, setGf, pr, top30StrategyOptions, top30DefaultStrats, top30SelectedStrats, savePrefs, writeMa, showToast, repaint, setPanel }) {
@@ -195,10 +226,10 @@ export function createPanelActions({ S, P, maOf, gfOf, setGf, pr, top30StrategyO
     if (tog) {
       const k = tog.getAttribute('data-toggle'), gfNow = gfOf(S.group);
       const togMap = {
-        mlrole: () => { setGf(S.group, { mlRole: !gfNow.mlRole }); commit(S.panel === 'mlgrade' || S.panel === 'stkgrade'); },
-        zgclean: () => { setGf(S.group, { zgClean: !(gfNow.zgClean !== false) }); commit(S.panel === 'mlgrade' || S.panel === 'stkgrade'); },
-        pconly: () => { setGf(S.group, { pcOnly: !gfNow.pcOnly }); commit(S.panel === 'mlgrade' || S.panel === 'stkgrade'); },
-        ntype: () => { setGf(S.group, { ntype: { on: !(gfNow.ntype && gfNow.ntype.on) } }); commit(S.panel === 'mlgrade' || S.panel === 'stkgrade'); },
+        mlrole: () => { setGf(S.group, { mlRole: !gfNow.mlRole }); commit(S.panel === 'grade'); },
+        zgclean: () => { setGf(S.group, { zgClean: !(gfNow.zgClean !== false) }); commit(S.panel === 'grade'); },
+        pconly: () => { setGf(S.group, { pcOnly: !gfNow.pcOnly }); commit(S.panel === 'grade'); },
+        ntype: () => { setGf(S.group, { ntype: { on: !(gfNow.ntype && gfNow.ntype.on) } }); commit(S.panel === 'grade'); },
       };
       if (togMap[k]) { togMap[k](); return true; }
     }

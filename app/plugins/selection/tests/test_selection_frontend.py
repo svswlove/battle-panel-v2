@@ -324,7 +324,9 @@ def test_mainline_and_regime_controls_present() -> None:
     css_src = (PLUGIN_DIR / "frontend" / "css.js").read_text(encoding="utf-8")
     backend_src = (PLUGIN_DIR / "backend.py").read_text(encoding="utf-8")
     assert "mainline: Optional[str] = None" in backend_src
-    assert "'mlgrade', '主线等级'" in toolbar_src and "'stkgrade', '个股等级'" in toolbar_src
+    assert 'data-panel="grade"' in toolbar_src and "主线/板块等级" in slider_src and "个股等级" in slider_src
+    assert 'data-panel="mlgrade"' not in toolbar_src and 'data-panel="stkgrade"' not in toolbar_src
+    assert "sel-grade-pop" in slider_src and "position:absolute" in slider_src
     assert 'data-panel="mainline"' not in toolbar_src and 'data-grade="' not in toolbar_src
     assert 'data-toggle="mlrole"' in toolbar_src and "data-grade-slider=" in slider_src
     assert "ML_SLIDER_STEPS" in slider_src and "STK_SLIDER_STEPS" in slider_src and "ArrowLeft" in slider_src and "ArrowRight" in slider_src

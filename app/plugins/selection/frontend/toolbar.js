@@ -2,7 +2,7 @@
 import { POOLS, COLS, COLS_ETF } from './css.js';
 import { esc } from './cells.js';
 import { ZG_CLEAN_GROUPS, mcapLabel } from './prefs.js';
-import { gradePillSummary } from './grade_slider.js';
+import { gradeBtnSummary } from './grade_slider.js';
 import { buildPeriodTopControl, activePeriodDateOf, isHistoricalPeriod } from './history.js';
 import { liveBadgeHtml } from './live.js';
 import { buildSlotTopControl } from './slots.js';
@@ -42,17 +42,22 @@ export function buildCardShell(root, S, div, btn) {
   const btnTop30Strats = Object.assign(btn('sel-pill-drop sel-top30-btn', '', { 'data-panel': 'top30strats', title: '自由勾选参与精选Top30的策略战法', 'aria-expanded': 'false' }), { hidden: true, innerHTML: '精选策略<span class="sel-caret">▾</span>' });
   const btnRegime = Object.assign(btn('sel-pill-tog sel-regime-btn', '纪律 ⓘ', { 'data-act': 'toggle-regime', title: '查看当前分组纪律与大盘防御说明', 'aria-expanded': 'false' }), { hidden: true });
   const stat = div('sel-stat', ''), sortBar = div('sel-sortbar'), fbar = div('sel-fbar is-collapsed'), panels = div('sel-panels'), regime = div('sel-regime-bar');
+  const gradePop = div('sel-grade-pop');
+  gradePop.setAttribute('data-grade-pop', '1');
+  gradePop.setAttribute('role', 'dialog');
+  gradePop.setAttribute('aria-label', '等级筛选');
+  gradePop.hidden = true;
   ctrlbar.append(btnFilter, pcCtrl, btnTop30Strats, btnRegime, stat, sortBar);
   panels.hidden = regime.hidden = true;
   const head = div('sel-grid sel-head'), rows = div('sel-rows'), vp = div('sel-vp'), tableWrap = div('sel-tablewrap');
   vp.append(rows); tableWrap.append(head, vp);
   const legend = Object.assign(div('sel-lg'), { innerHTML: '<span><i class="l1"></i>收盘</span><span><i class="l2"></i>黄线</span><span><i class="l3"></i>白线</span><span style="margin-left:auto">近 30 交易日 · 三条线共用同一量纲 · 缺值留空不插值</span>' });
   const src = div('sel-src', STOCK_SRC);
-  wrap.append(top, status, note, pcBanner, tabs, ctrlbar, fbar, panels, regime, tableWrap, legend, toast, src); root.append(wrap);
+  wrap.append(top, status, note, pcBanner, tabs, ctrlbar, fbar, gradePop, panels, regime, tableWrap, legend, toast, src); root.append(wrap);
   S.el = {
-    top, title, modeWrap, btnModeStock, btnModePc, btnModeEtf, periodCtrl, btnPeriodPrev, btnPeriodMenu, btnPeriodNext, btnPeriodLat,
+    wrap, top, title, modeWrap, btnModeStock, btnModePc, btnModeEtf, periodCtrl, btnPeriodPrev, btnPeriodMenu, btnPeriodNext, btnPeriodLat,
     badgeFresh, sub, viewWrap, btnViewCard, btnViewList, btnPool, poolCount, liveSplit, btnLive, btnLiveCfg, slotCtrl, btnSlot, btnSlotCfg,
-    status, note, pcBanner, toast, tabs, ctrlbar, btnFilter, pcCtrl, btnTop30Strats, btnRegime, fbar, panels, regime, stat, sortBar, head, rows, vp, tableWrap, legend, src,
+    status, note, pcBanner, toast, tabs, ctrlbar, btnFilter, pcCtrl, btnTop30Strats, btnRegime, fbar, gradePop, panels, regime, stat, sortBar, head, rows, vp, tableWrap, legend, src,
   };
   return { wrap, vp, setSrc: (mode) => { src.textContent = mode === 'etf' ? ETF_SRC : (mode === 'pc' ? PC_SRC : STOCK_SRC); } };
 }
@@ -202,11 +207,13 @@ export function createToolbarRenderer({ S, P, maOf, gfOf, groupOf, top30DefaultS
     const gf = Array.isArray((d.group_filters || {})[S.group]) ? d.group_filters[S.group] : [];
     const hasPin = S.group === '单针' || gf.some((f) => f.type === 'pin_rsv');
     const maSummary = mNow.maOn ? (mNow.shortOverLong === mNow.closeOverLong ? `≥${mNow.shortOverLong}` : `${mNow.shortOverLong}/${mNow.closeOverLong}`) : '不限';
+    const gSum = gradeBtnSummary(gfNow.mlMinGrade, gfNow.stkMinGrade);
+    const gOpen = S.panel === 'grade';
+    const gradeBtn = `<button type="button" class="sel-pill-drop${gSum ? ' on' : ''}${gOpen ? ' open' : ''}" data-panel="grade" aria-expanded="${gOpen ? 'true' : 'false'}" title="主线/板块与个股等级双滑块筛选（本组独立记忆）">${gSum ? `<b>${esc(gSum)}</b>` : '等级'}<span class="sel-caret">▾</span></button>`;
     const g1 = [
       dropPill((gfNow.pools || []).length !== POOLS.length, 'pool', '股票池', poolSummary(), '选择板块范围（本组独立记忆）'),
       dropPill(S.mcap.min !== '' || S.mcap.max !== '', 'mcap', '市值', mcapLabel(S.mcap), '按流通市值区间筛选（本组独立记忆）'),
-      dropPill(!!gfNow.mlMinGrade, 'mlgrade', '主线等级', gradePillSummary(gfNow.mlMinGrade), '拖动分段滑块选择主线最低等级，向右自然包含更高等级（本组独立记忆）'),
-      dropPill(!!gfNow.stkMinGrade, 'stkgrade', '个股等级', gradePillSummary(gfNow.stkMinGrade), '拖动分段滑块选择个股评分最低等级，向右自然包含更高等级（本组独立记忆）'),
+      gradeBtn,
       `<button type="button" class="sel-pill-tog${gfNow.mlRole ? ' on' : ''}" data-toggle="mlrole" title="只看具有「龙」或「军」角色的个股（本组独立记忆）"><span class="sel-dot"></span>龙/军</button>`,
     ];
     const g2 = S.mode === 'pc'
