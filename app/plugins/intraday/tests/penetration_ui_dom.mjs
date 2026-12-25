@@ -387,9 +387,13 @@ async function run() {
   const extraApiCallsOnSettings = apiUrls.length - apiCountBeforeSettings;
   const storedIntra = JSON.parse(dom.window.localStorage.getItem('v2.dp.intraSettings.v2') || '{}');
 
-  // Test single drill-down modal in intraday mode then close
+  // Test unified 3-year chip drill-down modal in intraday mode (projects live waterline, no fake zoomed intraday duplicate) then close
   host.querySelector('[data-dp-drill="000300.SH"]').click();
+  await new Promise((r) => setTimeout(r, 15));
   const singleDrillHasLegend = Boolean(host.querySelector('[data-dp-modal="1"] .dp-legend') && host.querySelector('[data-dp-modal="1"] [data-dp-chart-id="000300.SH"]'));
+  const intraDrillIsChip = Boolean(host.querySelector('[data-dp-modal="1"] .dp-svg-chip') && host.querySelector('[data-dp-modal="1"] [data-dp-chip-live="1"]'));
+  const intraDrillLiveLbl = host.querySelector('[data-dp-modal="1"] .dp-chip-live-lbl')?.textContent || '';
+  const intraDrillHasLiveBin = Boolean(host.querySelector('[data-dp-modal="1"] .dp-chip-bar.is-live'));
   host.querySelector('[data-dp-modal-close="1"]').click();
 
   out.intradayMode = {
@@ -421,6 +425,9 @@ async function run() {
     storedGranularity: storedIntra.granularity,
     storedThresh: storedIntra.surgeThresh,
     singleDrillHasLegend,
+    intraDrillIsChip,
+    intraDrillHasWaterlineLbl: intraDrillLiveLbl.includes('⚡') && intraDrillLiveLbl.includes('距成本'),
+    intraDrillHasLiveBin,
   };
 
   // Switch to historical penetration mode (default range = 1Y / 250 days)
@@ -807,7 +814,17 @@ async function run() {
   await new Promise((r) => setTimeout(r, 10));
   const reviewIntradayUrlHasDate = revUrls.some((u) => u.includes('/penetration-intraday') && u.includes('date=20261214'));
   revInst.destroy();
-  out.reviewMode = { defaultTrackHistory, defaultRange1yPressed, reviewIntradayUrlHasDate };
+  const portalHost = doc.createElement('div'), tabHost = doc.createElement('div');
+  doc.body.append(tabHost, portalHost);
+  const tabInst = mod.createDragonPenetration(tabHost, { api: revApi, mode: 'intraday', defaultTrack: 'history', modalHost: portalHost });
+  await tabInst.load(true);
+  const tabDefaultHistory = tabHost.querySelector('[data-dp-track="history"]')?.getAttribute('aria-pressed') === 'true';
+  await tabInst.openChipDrill('000688.SH', intraPayload);
+  const portalHasChipModal = Boolean(portalHost.querySelector('[data-dp-modal="1"] .dp-svg-chip') && portalHost.querySelector('[data-dp-chip-live="1"]'));
+  portalHost.querySelector('[data-dp-modal-close="1"]')?.click();
+  const portalClosedClean = !portalHost.querySelector('[data-dp-modal="1"]');
+  tabInst.destroy();
+  out.reviewMode = { defaultTrackHistory, defaultRange1yPressed, reviewIntradayUrlHasDate, tabDefaultHistory, portalHasChipModal, portalClosedClean };
 
   // 12. Pure algorithm unit checks for deriveDailyFlows & computeChipModel
   const unitPts = [

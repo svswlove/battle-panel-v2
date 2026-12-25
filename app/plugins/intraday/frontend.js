@@ -9,6 +9,7 @@ import { injectTurnoverCss } from './frontend/turnover.css.js';
 import { injectQuotesCss } from './frontend/quotes.css.js';
 import { injectMainCss } from './frontend/css.js';
 import * as hero from './frontend/hero.js?v=0.2.0';
+import * as dpStrip from './frontend/dp_strip.js';
 import * as workbench from './frontend/workbench.js?v=0.2.0';
 import * as sector from './frontend/sector.js?v=0.2.0';
 import * as evo from './frontend/evo.js?v=0.2.0';
@@ -52,15 +53,19 @@ export default {
       const api = ctx.api;
       const S = {
         ctx, root, api, alive: true, loading: false, amv: null, panic: null, breadth: null, breadthDist: null, track: null, trackRaw: null,
-        intraday: null, allA: null, spark: null, sparkAt: 0, trackAt: 0, hero: null, grid: null, wb: null, penetration: null,
+        intraday: null, allA: null, spark: null, sparkAt: 0, trackAt: 0, hero: null, dpStrip: null, grid: null, wb: null, penetration: null,
         offTheme: null, simBusy: false, simPending: null, penDirty: false, penDirtyDate: false, penDirtyReveal: false,
         lastSimKey: '', lastSimDate: '', lastSimReveal: false, html: Object.create(null), el: {},
       };
       this._it = S;
       injectCardCss(document); injectEvoCss(document); injectResearchCss(document); injectTurnoverCss(document); injectQuotesCss(document); workbench.injectWorkbenchCss(document);
 
-      const sh = buildShell(REFRESH_MS, () => { load(true); if (S.penetration && tabOn('penetration')) S.penetration.refresh(); });
-      const { div, wrap, top, status, workbenchHost, src, secHero, heroHost, secPanic, secSector,
+      const sh = buildShell(REFRESH_MS, () => {
+        load(true);
+        if (S.dpStrip && (!S.wb || tabOn('index'))) dpStrip.load(S.dpStrip, true);
+        if (S.penetration && tabOn('penetration')) S.penetration.refresh();
+      });
+      const { div, wrap, top, status, workbenchHost, src, secHero, heroHost, secDpStrip, dpStripHost, secPanic, secSector,
         secResearch, secQuotes, quotesBody, secTurnover, turnoverBody, secHold, holdBody,
         secEvo, evoBody, sectorBody, secPenetration, penetrationHost } = sh;
       wrap.append(top, status, workbenchHost, src);
@@ -120,7 +125,14 @@ export default {
       S.sector = sector.createState(wrap, sectorBody, { pickBoard, onHoverBoard: (code) => S.evo && evo.setExternalHover(S.evo, code) }); sector.bind(S.sector); sector.paint(S.sector);
       const macroTop = div('it-macro-top'); macroTop.append(secPanic, secTurnover);
       const sectorTopSplit = div('it-sector-top-split'); sectorTopSplit.append(secSector, secEvo);
-      S.penetration = createDragonPenetration(penetrationHost, { api, mode: 'intraday' });
+      const dpModalHost = div('it-dp-modal-host');
+      S.penetration = createDragonPenetration(penetrationHost, { api, mode: 'intraday', defaultTrack: 'history', modalHost: dpModalHost });
+      S.dpStrip = dpStrip.createState(dpStripHost, {
+        api,
+        onData: (doc) => { if (!S.dpStrip?.reqDate) S.penetration?.setExternalIntraday?.(doc); },
+        onOpenDrill: (idxId, doc) => S.penetration?.openChipDrill?.(idxId, doc),
+      });
+      dpStrip.bind(S.dpStrip); dpStrip.paint(S.dpStrip);
 
       const renderHead = () => paintHeadState(S, PANIC_CLS, isCloseFrozen, setText);
       const renderSummary = () => S.wb && workbench.renderSummary(S.wb, { intraday: S.intraday, panic: S.panic, amv: S.amv, breadth: S.breadth }, PANIC_CLS);
@@ -150,11 +162,19 @@ export default {
       const penJump = (args.tab === 'penetration') ? args : null;
       S.wb = workbench.createState(workbenchHost, {
         defaultTab: penJump ? 'penetration' : 'index',
-        panels: { index: [macroTop, secHero, secQuotes, secHold], sector: [sectorTopSplit, secResearch], penetration: [secPenetration] },
+        panels: { index: [macroTop, secHero, secDpStrip, secQuotes, secHold], sector: [sectorTopSplit, secResearch], penetration: [secPenetration] },
         onActivate: (tabId, info) => {
           if (!S.alive) return;
-          if (tabId === 'index') { renderIndexPanel(); if (S.grid?.mode === 'amv') indexgrid.syncMode(S.grid); }
-          else if (tabId === 'sector') {
+          S.penetration?.closeDrill?.();
+          if (tabId === 'index') {
+            renderIndexPanel();
+            if (S.grid?.mode === 'amv') indexgrid.syncMode(S.grid);
+            if (S.dpStrip && !S.dpStrip.data && !S.dpStrip.loading) {
+              const sharedIntra = S.penetration?.getIntradayData?.();
+              if (sharedIntra?.available) { S.dpStrip.data = sharedIntra; dpStrip.paint(S.dpStrip); }
+              else dpStrip.load(S.dpStrip, false);
+            }
+          } else if (tabId === 'sector') {
             S.evoSig = '';
             renderSectorPanel();
             if (!S.trackRaw) loadSector(false); else paintEvo();
@@ -169,6 +189,7 @@ export default {
           }
         },
       });
+      S.wb.stageEl?.appendChild(dpModalHost);
       workbench.bind(S.wb);
       // 深链 defaultTab=penetration：createState 已把该 tab 记入 activated，首次切换不会触发 onActivate；
       // mount 后强制激活一次，保证 penJump 的 focusIntraday 一定执行（S.penJumpDone 防重复）。
@@ -176,8 +197,13 @@ export default {
       S.onDpFocus = (ev) => {
         if (!S.alive || !S.wb) return;
         const d = ev?.detail || {};
-        workbench.activateTab(S.wb, 'penetration');
-        S.penetration?.focusIntraday?.(d.idxId || '', d.slotIdx);
+        if (!workbench.isTabActive(S.wb, 'index')) workbench.activateTab(S.wb, 'index');
+        if (S.dpStrip) {
+          dpStrip.focusIndex(S.dpStrip, d.idxId || '', d.slotIdx);
+          secDpStrip.classList.remove('it-sec-flash'); void secDpStrip.offsetWidth; secDpStrip.classList.add('it-sec-flash');
+          setTimeout(() => { try { secDpStrip.classList.remove('it-sec-flash'); } catch (e) { /* noop */ } }, 650);
+          if (typeof secDpStrip.scrollIntoView === 'function') secDpStrip.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+        }
       };
       if (typeof window !== 'undefined') window.addEventListener('panel:dp-focus', S.onDpFocus);
       S.offTheme = subscribeTheme(() => {
@@ -223,6 +249,7 @@ export default {
         if (opts.dateChanged || opts.revealChanged) {
           S.sparkAt = S.trackAt = 0; S.trackRaw = null; S.track = null; S.breadthDist = null;
           if (S.grid) indexgrid.resetForClockChange(S.grid, true);
+          if (S.dpStrip) dpStrip.resetForClockChange(S.dpStrip, !!opts.dateChanged);
           if (S.hero) { S.hero.loadSeq = (S.hero.loadSeq || 0) + 1; S.hero.aSeries = Object.create(null); S.hero.aBase = Object.create(null); S.hero.aDate = S.hero.baseDate = S.hero.sigs.L = ''; hero.setAmvSummary(S.hero, null); }
         }
         if (isReplayNow() && S.breadthDist && !S.breadthDist.sim_replay) S.breadthDist = null;
@@ -252,11 +279,13 @@ export default {
               const inReplay = isReplayNow();
               const pSummary = (sameDayTick && !inReplay) ? Promise.resolve(undefined) : safeGet('/summary');
               const pSector = needSector ? loadSector(force || (simTick && inReplay) || !!opts.dateChanged) : Promise.resolve();
+              const needDpStrip = (!S.wb || workbench.isTabActive(S.wb, 'index')) && S.dpStrip;
+              const pDpStrip = needDpStrip ? dpStrip.load(S.dpStrip, force) : Promise.resolve(null);
               await indexgrid.load(S.grid, S.intraday && S.intraday.market_quotes, force);
               if (!S.alive || myBg !== bgSeq) return;
               syncHeroShared();
               const pHero = hero.load(S.hero, { force, sharedSeries: S.grid?.today, skipGlobal: sameDayTick && !inReplay });
-              const [tr] = await Promise.all([pSummary, pHero, pSector]);
+              const [tr] = await Promise.all([pSummary, pHero, pSector, pDpStrip]);
               if (!S.alive || myBg !== bgSeq) return;
               syncHeroShared();
               const bgErrs = errs.slice();
@@ -338,7 +367,7 @@ export default {
       if (S.onDpFocus && typeof window !== 'undefined') { window.removeEventListener('panel:dp-focus', S.onDpFocus); S.onDpFocus = null; }
       if (S.amvTimer) { clearInterval(S.amvTimer); S.amvTimer = null; }
       S.amvRefresh = null;
-      if (S.hero) { hero.unbind(S.hero); S.hero = null; } if (S.wb) { workbench.unbind(S.wb); S.wb = null; }
+      if (S.hero) { hero.unbind(S.hero); S.hero = null; } if (S.dpStrip) { dpStrip.unbind(S.dpStrip); S.dpStrip = null; } if (S.wb) { workbench.unbind(S.wb); S.wb = null; }
       if (S.sector) { sector.unbind(S.sector); S.sector = null; } if (S.evo) { evo.unbind(S.evo); S.evo = null; }
       if (S.research) { research.unbind(S.research); S.research = null; } if (S.grid) { indexgrid.unbind(S.grid); S.grid = null; }
       if (S.penetration) { S.penetration.destroy(); S.penetration = null; }

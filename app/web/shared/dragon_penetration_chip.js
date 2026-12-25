@@ -30,8 +30,7 @@ function buildLinePath(vals, xAt, yAt) {
   for (let i = 0; i < vals.length; i += 1) {
     const v = vals[i];
     if (v === null || !Number.isFinite(v)) { open = false; continue; }
-    d += `${open ? ' L ' : 'M '}${xAt(i).toFixed(1)},${yAt(v).toFixed(1)}`;
-    open = true;
+    d += `${open ? ' L ' : 'M '}${xAt(i).toFixed(1)},${yAt(v).toFixed(1)}`; open = true;
   }
   return d;
 }
@@ -42,16 +41,14 @@ function buildAreaPath(vals, xAt, yAt, baseY) {
     if (!seg.length) return;
     d += `M ${seg[0][0]},${seg[0][1]}`;
     for (let k = 1; k < seg.length; k += 1) d += ` L ${seg[k][0]},${seg[k][1]}`;
-    d += ` L ${seg[seg.length - 1][0]},${baseY.toFixed(1)} L ${seg[0][0]},${baseY.toFixed(1)} Z `;
-    seg = [];
+    d += ` L ${seg[seg.length - 1][0]},${baseY.toFixed(1)} L ${seg[0][0]},${baseY.toFixed(1)} Z `; seg = [];
   };
   for (let i = 0; i < vals.length; i += 1) {
     const v = vals[i];
     if (v === null || !Number.isFinite(v)) { flush(); continue; }
     seg.push([xAt(i).toFixed(1), yAt(v).toFixed(1)]);
   }
-  flush();
-  return d.trim();
+  flush(); return d.trim();
 }
 
 export function deriveDailyFlows(pts, prevBeforeWindowPt = null) {
@@ -136,25 +133,18 @@ export function computeChipModel(pts, flows, plotW = CHIP_SVG.PLOT_W) {
     mvs[li] = mv; if (mv > maxMv) maxMv = mv;
   }
   if (maxQ === 0 && firstIdx !== null) {
-    C = firstIdx; lastValidC = firstIdx;
+    C = lastValidC = firstIdx;
     for (let li = 0; li < pts.length; li += 1) if (pts[li] && num(pts[li].idx) > 0) costs[li] = firstIdx;
   } else if (pts.length >= 10 && maxMv > 0) {
     const dust = maxMv * 0.02;
     for (let li = 0; li < pts.length; li += 1) if ((Q > 0 && li <= lastZeroLi) || mvs[li] < dust) costs[li] = null;
   }
-  const lastCost = Q > 0 ? (C ?? lastValidC ?? firstIdx) : (maxQ === 0 ? firstIdx : null);
-  const flow5d = validFlows.length ? validFlows.slice(-5).reduce((a, b) => a + b, 0) : null;
-  const retainedMv = lastIdx !== null ? Q * lastIdx : 0;
-  const pnlYi = (Q > 0 && lastIdx !== null && lastCost !== null) ? Q * (lastIdx - lastCost) : 0;
+  const lastCost = Q > 0 ? (C ?? lastValidC ?? firstIdx) : (maxQ === 0 ? firstIdx : null), flow5d = validFlows.length ? validFlows.slice(-5).reduce((a, b) => a + b, 0) : null;
+  const retainedMv = lastIdx !== null ? Q * lastIdx : 0, pnlYi = (Q > 0 && lastIdx !== null && lastCost !== null) ? Q * (lastIdx - lastCost) : 0;
   const pnlPct = (Q > 0 && lastIdx !== null && lastCost !== null && lastCost > 0) ? ((lastIdx / lastCost) - 1) * 100 : null;
-  const minIdx = idxVals.length ? Math.min(...idxVals) : 0, maxIdx = idxVals.length ? Math.max(...idxVals) : 1;
-  const step = idxVals.length ? pickNiceStep(minIdx, maxIdx) : 50;
-  const loBin = Math.floor(minIdx / step) * step, hiBin = Math.floor(maxIdx / step) * step;
-  const binCount = idxVals.length ? Math.floor((hiBin - loBin) / step) + 1 : 0;
-  const bins = Array.from({ length: binCount }, (_, bi) => ({
-    bi, lo: loBin + bi * step, hi: loBin + (bi + 1) * step, mid: loBin + (bi + 0.5) * step,
-    addYi: 0, hitLis: [], isPeak: false, isCurrent: false, pctShare: 0,
-  }));
+  const minIdx = idxVals.length ? Math.min(...idxVals) : 0, maxIdx = idxVals.length ? Math.max(...idxVals) : 1, step = idxVals.length ? pickNiceStep(minIdx, maxIdx) : 50;
+  const loBin = Math.floor(minIdx / step) * step, hiBin = Math.floor(maxIdx / step) * step, binCount = idxVals.length ? Math.floor((hiBin - loBin) / step) + 1 : 0;
+  const bins = Array.from({ length: binCount }, (_, bi) => ({ bi, lo: loBin + bi * step, hi: loBin + (bi + 1) * step, mid: loBin + (bi + 0.5) * step, addYi: 0, hitLis: [], isPeak: false, isCurrent: false, pctShare: 0 }));
   const findBin = (px) => (!bins.length || px === null || !Number.isFinite(px) ? -1 : Math.max(0, Math.min(bins.length - 1, Math.floor((Math.floor(px / step) * step - loBin) / step))));
   let totalAddYi = 0;
   for (const e of posEntries) { const bi = findBin(e.idx); if (bi >= 0) { bins[bi].addYi += e.flow; bins[bi].hitLis.push(e.li); totalAddYi += e.flow; } }
@@ -174,7 +164,7 @@ export function computeChipModel(pts, flows, plotW = CHIP_SVG.PLOT_W) {
   return { costs, lastIdx, lastPt, lastLi, lastCost, flow5d, netFlowSum: validFlows.length ? netFlowSum : null, retainedMv, pnlYi, pnlPct, devPct: pnlPct, totalAddYi, step, bins, peakBi, maxAdd, addDots, findBin };
 }
 
-export function buildChipChart({ idxId, idxObj, idxMap, masterDates, zoomStart, zoomEnd, showFlowBars = true, showPenMask = true }) {
+export function buildChipChart({ idxId, idxObj, idxMap, masterDates, zoomStart, zoomEnd, showFlowBars = true, showPenMask = true, liveSpot = null }) {
   const { W, H, PAD_L, PLOT_W: plotW, SEP_X, WALL_X, WALL_W, PAD_T, PAD_B } = CHIP_SVG;
   const plotH = H - PAD_T - PAD_B, plotBottom = H - PAD_B;
   const dates = masterDates.slice(zoomStart, zoomEnd + 1), n = dates.length;
@@ -182,9 +172,13 @@ export function buildChipChart({ idxId, idxObj, idxMap, masterDates, zoomStart, 
   const prevPt = (zoomStart > 0 && idxMap) ? (idxMap.byDate.get(masterDates[zoomStart - 1]) || findPrevOnOrBefore(idxMap.sorted, masterDates[zoomStart - 1])) : null;
   const flows = deriveDailyFlows(pts, prevPt);
   const model = computeChipModel(pts, flows, plotW);
+  const livePx = num(liveSpot?.price);
+  const hasLiveSpot = livePx !== null && livePx > 0;
+  const liveBi = hasLiveSpot ? model.findBin(livePx) : -1;
+  if (liveBi >= 0 && model.bins[liveBi]) model.bins[liveBi].isLive = true;
   const idxVals = pts.map((p) => (p ? num(p.idx) : null)), penVals = pts.map((p) => (p ? num(p.p) : null));
-  const priceSamples = [...idxVals, ...model.costs].filter((v) => v !== null && Number.isFinite(v));
-  if (model.bins.length) { priceSamples.push(model.bins[0].lo, model.bins[model.bins.length - 1].hi); }
+  const priceSamples = [...idxVals, ...model.costs, ...(hasLiveSpot ? [livePx] : [])].filter((v) => v !== null && Number.isFinite(v));
+  if (model.bins.length) priceSamples.push(model.bins[0].lo, model.bins[model.bins.length - 1].hi);
   const rawMin = priceSamples.length ? Math.min(...priceSamples) : 0, rawMax = priceSamples.length ? Math.max(...priceSamples) : 1;
   const span = Math.max(rawMax - rawMin, Math.max(Math.abs(rawMax) * 0.02, 1));
   const pLo = rawMin - span * 0.04, pHi = rawMax + span * 0.04;
@@ -234,13 +228,21 @@ export function buildChipChart({ idxId, idxObj, idxMap, masterDates, zoomStart, 
     if (yMid < PAD_T - 4 || yMid > plotBottom + 4) return '';
     const rowH = Math.max(7, Math.abs(yBot - yTop)), barH = Math.max(3.5, Math.min(rowH - 2.5, rowH * 0.76));
     const barW = b.addYi > 0 && model.maxAdd > 0 ? Math.max(3, (b.addYi / model.maxAdd) * maxBarW) : 0;
-    const cls = `dp-chip-bar${b.isPeak ? ' is-peak' : ''}${b.isCurrent ? ' is-current' : ''}`;
+    const cls = `dp-chip-bar${b.isPeak ? ' is-peak' : ''}${b.isCurrent ? ' is-current' : ''}${b.isLive ? ' is-live' : ''}`;
     const vCls = `dp-chip-val${b.isPeak ? ' is-peak' : (b.isCurrent ? ' is-current' : '')}`;
     return `<g class="dp-chip-row" data-dp-bin="${b.bi}" tabindex="0" role="button" aria-label="${esc(`${b.lo}至${b.hi}档 累计加仓${b.addYi.toFixed(1)}亿`)}"><rect class="dp-chip-hit" x="${WALL_X}" y="${(yMid - rowH / 2).toFixed(1)}" width="${WALL_W}" height="${rowH.toFixed(1)}"/>${barW > 0 ? `<rect class="${cls}" x="${WALL_X}" y="${(yMid - barH / 2).toFixed(1)}" width="${barW.toFixed(1)}" height="${barH.toFixed(1)}" rx="2.5"/>` : ''}${b.addYi > 0 ? `<text class="${vCls}" x="${(WALL_X + barW + 5).toFixed(1)}" y="${(yMid + 3).toFixed(1)}">${esc(b.addYi.toFixed(1))}</text>` : ''}</g>`;
   }).join('');
+  let liveSvg = '';
+  if (hasLiveSpot) {
+    const ly = yPrice(livePx), dev = (model.lastCost && model.lastCost > 0) ? ((livePx / model.lastCost - 1) * 100) : null;
+    const txt = `⚡ ${liveSpot?.tag || '盘中现价'} ${fmtNum(livePx, 1)}${dev !== null ? ` (距成本 ${pct(dev, 2)})` : ''}`;
+    const boxW = Math.min(plotW - 12, Math.max(128, txt.length * 7.6 + 16)), boxX = PAD_L + plotW - boxW - 4, above = ly > PAD_T + 22;
+    const boxY = Math.max(PAD_T + 2, Math.min(plotBottom - 18, above ? ly - 18 : ly + 3));
+    liveSvg = `<g class="dp-chip-live" data-dp-chip-live="1"><line class="dp-chip-live-line" x1="${PAD_L}" y1="${ly.toFixed(1)}" x2="${WALL_X + WALL_W}" y2="${ly.toFixed(1)}"/><rect class="dp-chip-live-bg" x="${boxX.toFixed(1)}" y="${boxY.toFixed(1)}" width="${boxW.toFixed(1)}" height="16.5" rx="4"/><text class="dp-chip-live-lbl" x="${(boxX + boxW - 6).toFixed(1)}" y="${(boxY + 11.8).toFixed(1)}" text-anchor="end">${esc(txt)}</text></g>`;
+  }
   const overlaySvg = `<rect class="dp-brush-rect" x="0" y="${PAD_T}" width="0" height="${plotH}" hidden/><line class="dp-brush-l dp-brush-edge" x1="0" y1="${PAD_T}" x2="0" y2="${plotBottom}" hidden/><line class="dp-brush-r dp-brush-edge" x1="0" y1="${PAD_T}" x2="0" y2="${plotBottom}" hidden/><line class="dp-cross-x" x1="0" y1="${PAD_T}" x2="0" y2="${plotBottom}" hidden/><circle class="dp-cross-dot-l dp-cross-dot-price" cx="0" cy="0" r="4" hidden/><circle class="dp-cross-dot-r dp-cross-dot-cost" cx="0" cy="0" r="3.4" hidden/>`;
-  const svgHtml = `<svg class="dp-svg dp-svg-chip" viewBox="0 0 ${W} ${H}" role="img" aria-label="${esc((idxObj?.short_name || idxId) + '成本筹码与龙队穿透率共振图')}">${penMaskSvg}${flowSvg}${gridSvg}${xTicksSvg}${bandHlSvg}${dotsSvg}${linesSvg}${sepSvg}${leftUnitSvg}${wallHdrSvg}${wallRowsSvg}${overlaySvg}</svg>`;
-  return { svgHtml, ctx: { isChip: true, idxId, idxObj, idxMap, isGradeC: String(idxObj?.precision_grade || 'A').toUpperCase() === 'C', caliber: 'main', compact: false, dates, pts, flows, model, zoomStart, zoomEnd, W, H_MAIN: H, totalH: H, PAD_L, PAD_R: W - PAD_L - plotW, PAD_T, PAD_B, plotW, plotH, SEP_X, WALL_X, WALL_W, xAt, yPrice, yLeft: yPrice, yRight: yPrice } };
+  const svgHtml = `<svg class="dp-svg dp-svg-chip" viewBox="0 0 ${W} ${H}" role="img" aria-label="${esc((idxObj?.short_name || idxId) + '成本筹码与龙队穿透率共振图')}">${penMaskSvg}${flowSvg}${gridSvg}${xTicksSvg}${bandHlSvg}${dotsSvg}${linesSvg}${sepSvg}${leftUnitSvg}${wallHdrSvg}${wallRowsSvg}${liveSvg}${overlaySvg}</svg>`;
+  return { svgHtml, ctx: { isChip: true, idxId, idxObj, idxMap, isGradeC: String(idxObj?.precision_grade || 'A').toUpperCase() === 'C', caliber: 'main', compact: false, dates, pts, flows, model, liveSpot: hasLiveSpot ? { ...liveSpot, price: livePx, liveBi } : null, zoomStart, zoomEnd, W, H_MAIN: H, totalH: H, PAD_L, PAD_R: W - PAD_L - plotW, PAD_T, PAD_B, plotW, plotH, SEP_X, WALL_X, WALL_W, xAt, yPrice, yLeft: yPrice, yRight: yPrice } };
 }
 
 export function renderChipKpis(idxObj, liveKpiHtml, model, dates, gradeBadgeHtml) {
@@ -260,8 +262,7 @@ function applyChipBand(ref, bi) {
   if (!bin) {
     ref?.bandHl?.setAttribute('hidden', '');
     ref?.chipDots?.forEach((el) => el.classList.remove('is-band-hit'));
-    ref?.flowBars?.forEach((el) => el.classList.remove('is-band-hit'));
-    return null;
+    ref?.flowBars?.forEach((el) => el.classList.remove('is-band-hit')); return null;
   }
   const hitSet = new Set(bin.hitLis);
   ref.chipDots?.forEach((el) => el.classList.toggle('is-band-hit', hitSet.has(Number(el.getAttribute('data-dp-li')))));
@@ -279,17 +280,10 @@ export function applyChipPin(ref, pinnedBin) {
   if (!ref) return;
   const bin = applyChipBand(ref, pinnedBin);
   ref.chipRows?.forEach((el) => el.classList.toggle('is-pinned', Boolean(bin) && Number(el.getAttribute('data-dp-bin')) === pinnedBin));
-  if (ref.pinPill) {
-    ref.pinPill.hidden = !bin;
-    ref.pinPill.textContent = bin ? `📌 已钉住 ${bin.lo}–${bin.hi} (${bin.hitLis.length}日) ×` : '';
-  }
+  if (ref.pinPill) { ref.pinPill.hidden = !bin; ref.pinPill.textContent = bin ? `📌 已钉住 ${bin.lo}–${bin.hi} (${bin.hitLis.length}日) ×` : ''; }
 }
 
-export function clearChipHover(ref, pinnedBin = null) {
-  if (!ref) return;
-  ref.chipRows?.forEach((el) => el.classList.remove('is-hover'));
-  applyChipBand(ref, pinnedBin);
-}
+export function clearChipHover(ref, pinnedBin = null) { if (ref) { ref.chipRows?.forEach((el) => el.classList.remove('is-hover')); applyChipBand(ref, pinnedBin); } }
 
 export function syncChipBinHover(ref, bi, placeTip, tipRow, pinnedBin = null) {
   const bin = applyChipBand(ref, bi);

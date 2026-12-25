@@ -120,6 +120,21 @@ async function boot(cardArgs, cardId) {
         });
         return out;
       }
+      if (p.indexOf('/api/p/intraday/penetration-intraday') === 0) {
+        return {
+          ok: true, available: true, schema: 1,
+          times: ['09:31', '09:32', '09:33'],
+          order: ['all_a', '000300.SH', '000016.SH', '000905.SH', '000852.SH', '000688.SH', '399006.SZ'],
+          meta: { date: '2026-10-23', anchor_date: '2026-10-23', prev_date: '2026-10-22', asof: '10:30', is_live: true, total_amt_yi: 280.5, prev_diff_pct: 8.6, surge_total_amt_yi: 32.4, surge_etf_count: 3, surge_segment_count: 5 },
+          pen_rank: { available: true, as_of: '2026-10-22', items: [{ id: 'all_a', short_name: '全A宽基', index_code: '880008.SH', pen_pct: 3.25, pctile_3y: 80.5 }, { id: '000300.SH', short_name: '沪深300', index_code: '000300.SH', pen_pct: 2.96, pctile_3y: 61.0 }] },
+          pulse_nodes: [{ slot: 1, t: '09:32', etf_code: '510300', index_id: '000300.SH', ratio: 3.4, amt_yi: 1.2, protect: true }],
+          indices: {
+            all_a: { id: 'all_a', name: '全A龙队宽基', short_name: '全A', index_code: '880008.SH', etf_count: 1, etfs: [], bars: [{ a: 1.0, b: 0.5, i: 0.2, e: 0.25, p: 5 }], summary: { amt_yi: 280.5, cum_ratio: 1.5, idx_pct: 0.2, basket_pct: 0.25, prem_bp: 5 } },
+            '000300.SH': { id: '000300.SH', name: '沪深300', short_name: '沪深300', index_code: '000300.SH', etf_count: 1, etfs: [{ code: '510300', ts_code: '510300.SH', name: '沪深300ETF华泰柏', price: 4.012, prev_close: 4.0, amt_yi: 85.2, avg20_yi: 72.8, ratio: 1.8, pct: 0.3, prem_bp: 8.5, last_min_amt_yi: 0.42, last_min_ratio: 2.8, peak_ratio: 3.4, peak_t: '09:32', surge_count: 1, surge_amt_yi: 1.2, surge_segments: [{ s: 1, e: 1, t0: '09:32', t1: '09:32', amt_yi: 1.2, peak_r: 3.4, protect: true }], m_pct: [0.1, 0.25, 0.3], m_amt: [0.2, 1.2, 0.42], m_base: [0.2, 0.35, 0.15] }], bars: [{ a: 0.2, b: 0.2, i: 0.05, e: 0.1, p: 5 }, { a: 1.2, b: 0.35, i: 0.15, e: 0.25, p: 10 }, { a: 0.42, b: 0.15, i: 0.22, e: 0.3, p: 8 }], summary: { amt_yi: 85.2, cum_ratio: 1.8, idx_pct: 0.22, basket_pct: 0.3, prem_bp: 8.5, peak_min_ratio: 3.4, peak_min_t: '09:32' } },
+          },
+          quadrants: [], timeline: [],
+        };
+      }
       if (p.indexOf('/api/p/intraday/penetration') === 0) {
         const order = ['all_a', '000300.SH', '000016.SH', '000905.SH', '000852.SH', '000688.SH', '399006.SZ'];
         const names = {
@@ -193,8 +208,8 @@ async function boot(cardArgs, cardId) {
 
 export async function run() {
   const { dom, doc, calls, api, card, root, wrap } = await boot(null, 'intraday.main');
-  const researchCallsBeforeOpen = calls.filter((x) => x.indexOf('/api/p/amv/research') === 0).length;
-  const penetrationCallsBeforeOpen = calls.filter((x) => x.indexOf('/api/p/intraday/penetration') === 0).length;
+  const researchCallsBeforeOpen = calls.filter((x) => x === '/api/p/amv/research' || x.indexOf('/api/p/amv/research?') === 0).length;
+  const penetrationCallsBeforeOpen = calls.filter((x) => x === '/api/p/intraday/penetration' || x.indexOf('/api/p/intraday/penetration?') === 0).length;
   const trackCallsBeforeSector = calls.filter((x) => x.indexOf('/api/p/sector/track') === 0).length;
   const turnoverOnIndex = wrap.querySelector('.it-turnover-host');
   const turnoverKVOnIndex = turnoverOnIndex ? turnoverOnIndex.querySelectorAll('.to-kv').length : 0;
@@ -212,7 +227,7 @@ export async function run() {
   const penTabBtn = wrap.querySelector('[data-wb-tab="penetration"]');
   if (penTabBtn) penTabBtn.click();
   await new Promise((r) => setTimeout(r, 30));
-  const penetrationCallsAfterOpen = calls.filter((x) => x.indexOf('/api/p/intraday/penetration') === 0).length;
+  const penetrationCallsAfterOpen = calls.filter((x) => x === '/api/p/intraday/penetration' || x.indexOf('/api/p/intraday/penetration?') === 0).length;
   const penetrationIdxPills = wrap.querySelectorAll('.dp-idx-pill').length;
 
   // 切回「指数与冰点」并切换矩阵至 K线模式，验证懒加载与点击带 9 指数池
@@ -276,6 +291,8 @@ export async function run() {
       order: {
         navBeforePanels: idxOf('.it-wb-nav') < idxOf('.it-wb-stage'),
         panicBeforeHero: idxOf('.it-panic') < idxOf('.it-hero-host') || idxOf('[data-wb-panel="index"]') >= 0,
+        heroBeforeDpStrip: idxOf('.it-hero-host') < idxOf('.it-dps-host'),
+        dpStripBeforeGrid: idxOf('.it-dps-host') < idxOf('.ig-host'),
         heroBeforeGrid: idxOf('.it-hero-host') < idxOf('.ig-host'),
         sectorBeforeEvo: idxOf('.st-body') < idxOf('.evo-body'),
         turnoverBeforeHero: idxOf('.it-turnover-host') < idxOf('.it-hero-host'),
@@ -322,9 +339,10 @@ export async function runDeepLink() {
 
   const p = await boot(null, 'intraday::intraday.main');
   const S2 = p.card._it;
+  const histReq = (arr) => arr.filter((x) => x === '/api/p/intraday/penetration' || x.indexOf('/api/p/intraday/penetration?') === 0).length;
   const normal = {
     activeTab: activeTab(p.wrap),
-    penRequests: penReq(p.calls),
+    penRequests: histReq(p.calls),
     penJumpDone: !!(S2 && S2.penJumpDone),
   };
   await p.card.unmount(); p.wrap.remove(); p.dom.window.close();

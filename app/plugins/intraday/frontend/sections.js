@@ -54,9 +54,10 @@ export function buildShell(refreshMs, onReload) {
   top.append(div('it-title', '盘中'), badgePanic, badgeAmv, sub, btnReload);
   const status = div('it-err'); status.hidden = true;
   const secHero = div('it-sec it-sec-hero'), heroHost = div('it-hero-host'); secHero.appendChild(heroHost);
+  const secDpStrip = div('it-sec it-sec-dps'), dpStripHost = div('it-dps-host'); secDpStrip.appendChild(dpStripHost);
   const secPenetration = div('it-sec it-sec-pen'), penetrationHost = div('it-pen-host'); secPenetration.appendChild(penetrationHost);
   return {
-    div, wrap, top, badgePanic, badgeAmv, sub, status, secHero, heroHost, secPenetration, penetrationHost,
+    div, wrap, top, badgePanic, badgeAmv, sub, status, secHero, heroHost, secDpStrip, dpStripHost, secPenetration, penetrationHost,
     secPanic: div('it-sec'), secSector: div('it-sec'), secResearch: div('it-sec'),
     secQuotes: div('it-sec it-sec-matrix'), quotesBody: div('it-quotes-host'),
     secTurnover: div('it-sec'), turnoverBody: div('it-turnover-host'),

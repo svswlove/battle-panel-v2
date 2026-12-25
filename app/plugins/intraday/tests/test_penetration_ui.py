@@ -75,11 +75,15 @@ def test_intraday_default_mode_settings_and_review_mode(dom_out: dict) -> None:
     assert iv["surgeReducedAt3x"] is True, "放量阈值调高至 3.0x 应动态减少标红柱数量"
     assert iv["storedGranularity"] == "1m" and iv["storedThresh"] == 3.0
     assert iv["singleDrillHasLegend"] is True
+    assert iv["intraDrillIsChip"] is True, "日内点击「精研 ↗」必须统一进入 3 年成本筹码共振舱而非日内放大图"
+    assert iv["intraDrillHasWaterlineLbl"] is True and iv["intraDrillHasLiveBin"] is True, "盘中打开筹码精研舱必须投射盘中现价水位线并高亮命中筹码档"
 
     rv = dom_out["reviewMode"]
     assert rv["defaultTrackHistory"] is True, "复盘页默认应进入「历史穿透」模式"
     assert rv["defaultRange1yPressed"] is True, "历史穿透默认周期必须为「近1年」"
     assert rv["reviewIntradayUrlHasDate"] is True, "复盘页切至「盘中追踪」必须携带 ?date= 请求对应复盘日"
+    assert rv["tabDefaultHistory"] is True, "独立龙队穿透 Tab (defaultTrack=history) 默认应直落历史穿透"
+    assert rv["portalHasChipModal"] is True and rv["portalClosedClean"] is True, "跨面板 modalHost 门户打开筹码精研舱应正常渲染水位线并可关闭"
 
 
 def test_matrix_initial_layout_and_left_edge_alignment(dom_out: dict) -> None:

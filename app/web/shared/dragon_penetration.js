@@ -29,23 +29,26 @@ const segBtn = (attr, val, act, lbl, cls = '') => `<button type="button" class="
 export function createDragonPenetration(host, opts = {}) {
   const doc = host?.ownerDocument || (typeof document !== 'undefined' ? document : null);
   const win = doc?.defaultView || (typeof window !== 'undefined' ? window : null);
-  const api = opts.api, mode = opts.mode || 'intraday';
+  const api = opts.api, mode = opts.mode || 'intraday', modalHost = opts.modalHost || null;
   const st = {
     alive: true, loading: false, loaded: false, loadSeq: 0, mode,
-    trackMode: mode === 'intraday' ? 'live' : 'history', drillOpen: false,
+    trackMode: opts.defaultTrack || (mode === 'intraday' ? 'live' : 'history'), drillOpen: false,
     showFlowBars: readShowFlowBars(), showPenMask: readShowPenMask(),
     reviewDate: opts.reviewDate || '', data: null, error: '', backfilling: false, backfillErr: '',
-    intraData: null, intraLoaded: false, intraLoading: false, intraError: '', intraSeq: 0,
+    intraData: null, extIntraData: null, intraLoaded: false, intraLoading: false, intraError: '', intraSeq: 0,
     intraSettings: readIntraSettings(), dismissedBannerKey: '',
     order: [], activeId: '000300.SH', rangeId: '1y',
     palette: {}, masterDates: [], indexMaps: Object.create(null),
     zoomStart: 0, zoomEnd: 0, isCustomZoom: false, zoomInited: false,
-    chartRefs: [], hoverGi: null, pinnedBin: null, pan: null, brush: null, offTheme: null, ac: null, winHandlers: null, root: null,
+    chartRefs: [], hoverGi: null, pinnedBin: null, pan: null, brush: null, offTheme: null, ac: null, winHandlers: null, root: null, modalRoot: null,
   };
   if (doc) { injectDragonPenetrationCss(doc); st.palette = readThemePalette(doc); }
   const root = doc ? doc.createElement('div') : null;
   if (root) { root.className = 'dp-root notranslate'; root.setAttribute('translate', 'no'); root.setAttribute('data-dp-mode', mode); if (host) { host.textContent = ''; host.appendChild(root); } }
+  if (modalHost && doc) { const mr = doc.createElement('div'); mr.className = 'dp-root dp-modal-portal notranslate'; mr.setAttribute('translate', 'no'); modalHost.textContent = ''; modalHost.appendChild(mr); st.modalRoot = mr; }
   st.root = root;
+  const qAll = (sel) => [...(st.root ? st.root.querySelectorAll(sel) : []), ...(st.modalRoot ? st.modalRoot.querySelectorAll(sel) : [])];
+  const qOne = (sel) => st.root?.querySelector(sel) || st.modalRoot?.querySelector(sel) || null;
 
   const syncZoomToPreset = (rangeId) => { const w = computePresetWindow(st.masterDates.length, rangeId, RANGE_SPECS); st.zoomStart = w.start; st.zoomEnd = w.end; st.isCustomZoom = false; st.zoomInited = true; };
   const checkCustomZoomFlag = () => { const p = computePresetWindow(st.masterDates.length, st.rangeId, RANGE_SPECS); st.isCustomZoom = !(st.zoomStart === p.start && st.zoomEnd === p.end); };
@@ -71,45 +74,29 @@ export function createDragonPenetration(host, opts = {}) {
       const res = await api.post('/api/ops/tasks/dragon_penetration/run', {});
       if (!st.alive) return;
       if (res?.ok) ok = true; else st.backfillErr = res?.detail || res?.message || '回填未成功完成，请稍后重试或查看任务日志。';
-    } catch (e) {
-      if (!st.alive) return;
-      st.backfillErr = e?.payload?.detail || e?.payload?.message || (e?.status === 409 ? '回填任务已在运行中，请勿重复触发。' : errText(e));
-    }
+    } catch (e) { if (!st.alive) return; st.backfillErr = e?.payload?.detail || e?.payload?.message || (e?.status === 409 ? '回填任务已在运行中，请勿重复触发。' : errText(e)); }
     if (!st.alive) return;
     st.backfilling = false;
     if (ok) { emitToast('✓ 龙队穿透率回填完成，正在刷新'); await loadHistory(true); } else render();
   };
-  const ctxAttrsForIndex = (idxObj, fallbackId) => {
-    const code = idxObj?.index_code || (fallbackId === 'all_a' ? '880008.SH' : fallbackId) || '';
-    return code ? ` data-ctx="stock" data-code="${esc(code)}" data-name="${esc(idxObj?.short_name || idxObj?.name || code)}"` : '';
-  };
+  const ctxAttrsForIndex = (idxObj, fallbackId) => { const code = idxObj?.index_code || (fallbackId === 'all_a' ? '880008.SH' : fallbackId) || ''; return code ? ` data-ctx="stock" data-code="${esc(code)}" data-name="${esc(idxObj?.short_name || idxObj?.name || code)}"` : ''; };
   const renderTrackToggle = () => `<div class="dp-seg dp-seg-mode" role="group" aria-label="追踪与历史模式切换">${segBtn('data-dp-track', 'live', st.trackMode === 'live', '⚡ 盘中追踪')}${segBtn('data-dp-track', 'history', st.trackMode !== 'live', '📈 历史穿透')}</div>`;
-  const renderTopStrip = (order, indices, isLive = false) =>
-    `<div class="dp-idx-strip" role="tablist" aria-label="${isLive ? '盘中龙队追踪指数切换' : '龙队穿透指数切换'}">${order.map((id) => {
-      const it = indices[id]; if (!it) return '';
-      const badge = isLive ? `<span class="dp-grade dp-grade-a">${esc(String(it.etf_count || 0))}只ETF</span>` : gradeBadge(it.precision_grade);
-      const val = isLive ? fmtYi(it.summary?.amt_yi, 1) : fmtPctPlain(it.latest?.pen_pct, 2), chgRaw = isLive ? it.summary?.idx_pct : it.latest?.chg_1d_pp;
-      return `<button type="button" class="dp-idx-pill" role="tab" data-dp-idx="${esc(id)}"${ctxAttrsForIndex(it, id)} aria-selected="${id === st.activeId ? 'true' : 'false'}"><div class="dp-idx-hd"><span class="dp-idx-name">${esc(it.short_name || it.name || id)}</span>${badge}</div><div class="dp-idx-val"><span class="dp-idx-pen">${esc(val)}</span><span class="dp-idx-chg ${signCls(chgRaw)}">${esc(isLive ? pct(chgRaw, 2) : pp(chgRaw, 2))}</span></div></button>`;
-    }).join('')}</div>`;
-
+  const renderTopStrip = (order, indices, isLive = false) => `<div class="dp-idx-strip" role="tablist" aria-label="${isLive ? '盘中龙队追踪指数切换' : '龙队穿透指数切换'}">${order.map((id) => {
+    const it = indices[id]; if (!it) return '';
+    const badge = isLive ? `<span class="dp-grade dp-grade-a">${esc(String(it.etf_count || 0))}只ETF</span>` : gradeBadge(it.precision_grade);
+    const val = isLive ? fmtYi(it.summary?.amt_yi, 1) : fmtPctPlain(it.latest?.pen_pct, 2), chgRaw = isLive ? it.summary?.idx_pct : it.latest?.chg_1d_pp;
+    return `<button type="button" class="dp-idx-pill" role="tab" data-dp-idx="${esc(id)}"${ctxAttrsForIndex(it, id)} aria-selected="${id === st.activeId ? 'true' : 'false'}"><div class="dp-idx-hd"><span class="dp-idx-name">${esc(it.short_name || it.name || id)}</span>${badge}</div><div class="dp-idx-val"><span class="dp-idx-pen">${esc(val)}</span><span class="dp-idx-chg ${signCls(chgRaw)}">${esc(isLive ? pct(chgRaw, 2) : pp(chgRaw, 2))}</span></div></button>`;
+  }).join('')}</div>`;
   const renderZoomPill = () => ((st.isCustomZoom && st.masterDates.length) ? `<span class="dp-zoom-pill" data-dp-zoom-pill="1"><span>🔍 已放大：${esc(st.masterDates[st.zoomStart] || '—')} ~ ${esc(st.masterDates[st.zoomEnd] || '—')}（${esc(String(st.zoomEnd - st.zoomStart + 1))}日）</span><button type="button" class="dp-zoom-reset" data-dp-action="reset-zoom">↺ 恢复</button></span>` : '');
-
   const renderToolbar = (meta, idxObj) => {
     const rangeBtns = RANGE_SPECS.map((r) => segBtn('data-dp-range', r.id, !st.isCustomZoom && st.rangeId === r.id, esc(r.label))).join('');
-    const flowToggleHtml = segBtn('data-dp-action', 'toggle-flow', st.showFlowBars, '📊 净申赎柱', 'dp-btn-outline');
-    return `<div class="dp-toolbar"><div class="dp-tb-group">${renderTrackToggle()}<span class="dp-tb-lbl">区间</span><div class="dp-seg">${rangeBtns}</div>${flowToggleHtml}${renderZoomPill()}</div>`
+    return `<div class="dp-toolbar"><div class="dp-tb-group">${renderTrackToggle()}<span class="dp-tb-lbl">区间</span><div class="dp-seg">${rangeBtns}</div>${segBtn('data-dp-action', 'toggle-flow', st.showFlowBars, '📊 净申赎柱', 'dp-btn-outline')}${renderZoomPill()}</div>`
       + `<div class="dp-tb-group"><span class="dp-hover-date" data-dp-hover-date="1" hidden></span><span class="dp-meta-note"><span class="dp-meta-tag">截至 ${esc(meta?.as_of || idxObj?.latest?.date || '—')}</span>${meta?.sim_replay ? '<span class="dp-meta-tag">复盘回放</span>' : ''}<span>${esc(meta?.share_release_note || '盘后22:00放数')}</span></span>`
-      + (st.isCustomZoom ? '' : '<button type="button" class="dp-btn dp-btn-outline dp-btn-xs" data-dp-action="reset-zoom" title="重置到当前预设区间">↺ 重置视角</button>')
-      + '<button type="button" class="dp-btn dp-btn-outline" data-dp-action="refresh">刷新</button></div></div>';
+      + `${st.isCustomZoom ? '' : '<button type="button" class="dp-btn dp-btn-outline dp-btn-xs" data-dp-action="reset-zoom" title="重置到当前预设区间">↺ 重置视角</button>'}<button type="button" class="dp-btn dp-btn-outline" data-dp-action="refresh">刷新</button></div></div>`;
   };
-
   const renderMatrixCard = (id, idxObj, badgeHtml, readoutHtml, chartHtml, hdTitle, drillTitle) =>
-    `<div class="dp-mcard${id === st.activeId ? ' is-selected' : ''}" data-dp-mcard="${esc(id)}"${ctxAttrsForIndex(idxObj, id)}>`
-    + `<div class="dp-mcard-hd" data-dp-select-idx="${esc(id)}" title="${hdTitle}"><span class="dp-mcard-title"><span class="dp-mcard-name">${esc(idxObj.short_name || idxObj.name || id)}</span>${badgeHtml}</span><span class="dp-mcard-acts"><span class="dp-mcard-hdate" data-dp-mdate="${esc(id)}" hidden></span><button type="button" class="dp-mcard-drill" data-dp-drill="${esc(id)}" title="${drillTitle}">精研 ↗</button></span></div>`
-    + `<div class="dp-mcard-readout" data-dp-select-idx="${esc(id)}" data-dp-mreadout="${esc(id)}">${readoutHtml}</div>${chartHtml}</div>`;
-
-  const renderMatrixGrid = (order, indices, renderCard, overviewHtml, extraAttr = '') =>
-    `<div class="dp-matrix-grid" data-dp-matrix="1"${extraAttr}>${orderedIds(order, indices).map(renderCard).join('')}${overviewHtml}</div>`;
+    `<div class="dp-mcard${id === st.activeId ? ' is-selected' : ''}" data-dp-mcard="${esc(id)}"${ctxAttrsForIndex(idxObj, id)}><div class="dp-mcard-hd" data-dp-select-idx="${esc(id)}" title="${hdTitle}"><span class="dp-mcard-title"><span class="dp-mcard-name">${esc(idxObj.short_name || idxObj.name || id)}</span>${badgeHtml}</span><span class="dp-mcard-acts"><span class="dp-mcard-hdate" data-dp-mdate="${esc(id)}" hidden></span><button type="button" class="dp-mcard-drill" data-dp-drill="${esc(id)}" title="${drillTitle}">精研 ↗</button></span></div><div class="dp-mcard-readout" data-dp-select-idx="${esc(id)}" data-dp-mreadout="${esc(id)}">${readoutHtml}</div>${chartHtml}</div>`;
+  const renderMatrixGrid = (order, indices, renderCard, overviewHtml, extraAttr = '') => `<div class="dp-matrix-grid" data-dp-matrix="1"${extraAttr}>${orderedIds(order, indices).map(renderCard).join('')}${overviewHtml}</div>`;
 
   const renderMatrixSection = (order, indices, sentinel) => {
     const contexts = [];
@@ -124,40 +111,47 @@ export function createDragonPenetration(host, opts = {}) {
     return { html, contexts };
   };
 
-  const renderSingleChartSection = (idxId, idxObj, live) => {
-    if (!st.masterDates.length) return { kpisHtml: renderKpis(idxObj, 'main', live), html: `<div class="dp-card dp-modal-chart"><div class="dp-card-hd"><span class="dp-card-title">${esc(idxObj?.name || idxId)} · 成本筹码与穿透率</span></div><div class="dp-dim" style="padding:18px 0">暂无时间序列数据</div></div>`, contexts: [] };
-    const built = buildChipChart({ idxId, idxObj, idxMap: st.indexMaps[idxId], masterDates: st.masterDates, zoomStart: st.zoomStart, zoomEnd: st.zoomEnd, showFlowBars: st.showFlowBars, showPenMask: st.showPenMask });
-    const legItems = [
-      `<span class="dp-leg-item"><span class="dp-leg-line" style="background:var(--cyan-300)"></span>${esc(idxObj?.short_name || '指数')}收盘</span>`,
-      '<span class="dp-leg-item"><span class="dp-leg-cost"></span>滚动成本线</span>',
-      '<span class="dp-leg-item"><span class="dp-leg-dot-soft"></span>加仓点</span>',
-      ...(st.showPenMask ? ['<span class="dp-leg-item"><span class="dp-leg-pen"></span>龙队穿透率(%)</span>'] : []),
-      ...(st.showFlowBars ? ['<span class="dp-leg-item"><span class="dp-leg-dot" style="background:var(--up)"></span>/<span class="dp-leg-dot" style="background:var(--down)"></span>红申绿赎柱</span>'] : []),
-    ];
-    return {
-      kpisHtml: renderChipKpis(idxObj, renderLiveKpiCard(idxObj, live), built.ctx.model, built.ctx.dates, gradeBadge(idxObj?.precision_grade)),
-      html: `<div class="dp-card dp-modal-chart" data-dp-single-lens="chip"><div class="dp-card-hd"${ctxAttrsForIndex(idxObj, idxId)}><span class="dp-card-title">${esc(idxObj?.name || idxId)} · 成本筹码 × 龙队穿透率共振<button type="button" class="dp-pin-pill" data-dp-pin-pill="1" data-dp-action="unpin-bin" title="点击取消钉住 (或按 Esc)" hidden></button></span><div class="dp-legend">${legItems.join('')}</div></div><div class="dp-svg-wrap" data-dp-svg-wrap="1" data-dp-modal-svg="1" data-dp-chart-id="${esc(idxId)}">${built.svgHtml}<div class="dp-brush-badge" data-dp-brush-badge="1" hidden></div><div class="dp-tooltip" data-dp-tip="1" hidden></div></div></div>`,
-      contexts: [built.ctx],
-    };
+  const resolveLiveSpot = (idxId, idxObj) => {
+    const intra = (st.trackMode === 'live' && st.intraData?.available) ? st.intraData : (st.extIntraData?.available ? st.extIntraData : (st.intraData?.available ? st.intraData : null));
+    const iObj = intra?.indices?.[idxId], sm = iObj?.summary, idxPct = num(sm?.idx_pct);
+    if (!intra || idxPct === null) return null;
+    const intraD = String(intra.meta?.date || ''), revD = st.reviewDate ? String(st.reviewDate).replace(/^(\d{4})(\d{2})(\d{2})$/, '$1-$2-$3') : '';
+    if (revD && intraD && intraD !== revD) return null;
+    const ser = Array.isArray(idxObj?.series) ? idxObj.series : [], lastPt = ser[ser.length - 1], lastD = String(lastPt?.d || idxObj?.latest?.date || '');
+    if (intraD && lastD && intraD < lastD) return null;
+    const lastClose = num(lastPt?.idx ?? idxObj?.latest?.index_close);
+    let price = null;
+    if (intraD && lastD && intraD === lastD) {
+      const prevClose = ((intra.meta?.sim_replay || intra.meta?.is_live) && ser.length >= 2) ? num(ser[ser.length - 2]?.idx) : null;
+      price = prevClose && prevClose > 0 ? prevClose * (1 + idxPct / 100) : lastClose;
+    } else if (lastClose && lastClose > 0) price = lastClose * (1 + idxPct / 100);
+    if (!price || price <= 0) return null;
+    const asof = String(intra.meta?.asof || ''), tag = intra.meta?.sim_replay ? `回放现价 ${asof}`.trim() : (intra.meta?.is_live ? `盘中现价 ${asof}`.trim() : `当日现价 ${asof}`.trim());
+    return { price, tag, asof, idxPct, amtYi: num(sm?.amt_yi), cumRatio: num(sm?.cum_ratio), premBp: num(sm?.prem_bp), leadEtf: Array.isArray(iObj?.etfs) ? iObj.etfs[0] : null };
   };
 
-  const renderDrillModal = (order, indices, isLive) => {
-    if (!st.drillOpen) return { html: '', contexts: [] };
-    const navOrder = orderedIds(order, indices), idxId = st.activeId, idxObj = indices[idxId];
-    if (!idxObj) return { html: '', contexts: [] };
-    const tabsHtml = navOrder.map((id) => segBtn('data-dp-modal-idx', id, id === idxId, esc(indices[id]?.short_name || id), 'dp-btn-xs')).join('');
-    const navBar = `<div class="dp-modal-tabs" role="tablist" aria-label="精研悬浮舱指数切换"><button type="button" class="dp-modal-nav-btn" data-dp-modal-step="-1" title="上一个指数 (←)">‹</button><div class="dp-seg">${tabsHtml}</div><button type="button" class="dp-modal-nav-btn" data-dp-modal-step="1" title="下一个指数 (→)">›</button></div>`;
-    const closeBtn = '<button type="button" class="dp-modal-close" data-dp-modal-close="1" aria-label="关闭精研悬浮舱" title="关闭 (Esc)">×</button>';
-    if (isLive) {
-      const set = st.intraSettings, granBtns = ['1m', '5m'].map((g) => segBtn('data-dp-intra-gran', g, set.granularity === g, g === '1m' ? '1分' : '5分', 'dp-btn-xs')).join('');
-      const single = renderIntradaySingleSection(idxId, idxObj, st.intraData?.times || []);
-      return { html: `<div class="dp-modal-backdrop" data-dp-modal-backdrop="1"><div class="dp-modal" data-dp-modal="1" role="dialog" aria-modal="true" aria-label="${esc(idxObj.name || idxId)}盘中单图精研"><div class="dp-modal-top">${navBar}<div class="dp-modal-acts"><div class="dp-seg">${granBtns}</div>${closeBtn}</div></div>${single.html}</div></div>`, contexts: single.contexts };
+  const renderSingleChartSection = (idxId, idxObj, live) => {
+    const spot = resolveLiveSpot(idxId, idxObj);
+    const effLive = live?.available ? live : (spot?.leadEtf ? { available: true, asof: spot.asof, etfs: [{ code: spot.leadEtf.code, name: spot.leadEtf.name, pct: spot.leadEtf.pct, amount_yi: spot.leadEtf.amt_yi }] } : live);
+    const legItems = [`<span class="dp-leg-item"><span class="dp-leg-line" style="background:var(--cyan-300)"></span>${esc(idxObj?.short_name || '指数')}收盘</span>`, '<span class="dp-leg-item"><span class="dp-leg-cost"></span>滚动成本线</span>', '<span class="dp-leg-item"><span class="dp-leg-dot-soft"></span>加仓点</span>', ...(spot ? ['<span class="dp-leg-item"><span class="dp-leg-live"></span>⚡盘中现价水位</span>'] : []), ...(st.showPenMask ? ['<span class="dp-leg-item"><span class="dp-leg-pen"></span>龙队穿透率(%)</span>'] : []), ...(st.showFlowBars ? ['<span class="dp-leg-item"><span class="dp-leg-dot" style="background:var(--up)"></span>/<span class="dp-leg-dot" style="background:var(--down)"></span>红申绿赎柱</span>'] : [])];
+    if (!st.masterDates.length) {
+      const waitTxt = st.loading ? '正在加载 3 年成本筹码与穿透率序列…' : '暂无时间序列数据';
+      return { kpisHtml: renderKpis(idxObj, 'main', effLive), html: `<div class="dp-card dp-modal-chart"><div class="dp-card-hd"><span class="dp-card-title">${esc(idxObj?.name || idxId)} · 成本筹码与穿透率</span><div class="dp-legend">${legItems.join('')}</div></div><div class="dp-svg-wrap" data-dp-svg-wrap="1" data-dp-chart-id="${esc(idxId)}"><div class="dp-dim" style="padding:18px 0">${esc(waitTxt)}</div></div></div>`, contexts: [] };
     }
+    const built = buildChipChart({ idxId, idxObj, idxMap: st.indexMaps[idxId], masterDates: st.masterDates, zoomStart: st.zoomStart, zoomEnd: st.zoomEnd, showFlowBars: st.showFlowBars, showPenMask: st.showPenMask, liveSpot: spot });
+    return { kpisHtml: renderChipKpis(idxObj, renderLiveKpiCard(idxObj, effLive), built.ctx.model, built.ctx.dates, gradeBadge(idxObj?.precision_grade)), html: `<div class="dp-card dp-modal-chart" data-dp-single-lens="chip"><div class="dp-card-hd"${ctxAttrsForIndex(idxObj, idxId)}><span class="dp-card-title">${esc(idxObj?.name || idxId)} · 成本筹码 × 龙队穿透率共振<button type="button" class="dp-pin-pill" data-dp-pin-pill="1" data-dp-action="unpin-bin" title="点击取消钉住 (或按 Esc)" hidden></button></span><div class="dp-legend">${legItems.join('')}</div></div><div class="dp-svg-wrap" data-dp-svg-wrap="1" data-dp-modal-svg="1" data-dp-chart-id="${esc(idxId)}">${built.svgHtml}<div class="dp-brush-badge" data-dp-brush-badge="1" hidden></div><div class="dp-tooltip" data-dp-tip="1" hidden></div></div></div>`, contexts: [built.ctx] };
+  };
+  const renderDrillModal = (fallbackOrder, fallbackIndices) => {
+    if (!st.drillOpen) return { html: '', contexts: [] };
+    const histIndices = st.data?.indices, indices = (histIndices && Object.keys(histIndices).length) ? histIndices : (fallbackIndices || {});
+    const baseOrder = (Array.isArray(st.data?.order) && st.data.order.length ? st.data.order : (fallbackOrder?.length ? fallbackOrder : DEFAULT_ORDER)).filter((id) => Boolean(indices[id]));
+    const navOrder = orderedIds(baseOrder, indices), idxId = indices[st.activeId] ? st.activeId : (navOrder[0] || st.activeId), idxObj = indices[idxId];
+    if (!idxObj) return { html: '', contexts: [] };
+    const navBar = `<div class="dp-modal-tabs" role="tablist" aria-label="精研悬浮舱指数切换"><button type="button" class="dp-modal-nav-btn" data-dp-modal-step="-1" title="上一个指数 (←)">‹</button><div class="dp-seg">${navOrder.map((id) => segBtn('data-dp-modal-idx', id, id === idxId, esc(indices[id]?.short_name || id), 'dp-btn-xs')).join('')}</div><button type="button" class="dp-modal-nav-btn" data-dp-modal-step="1" title="下一个指数 (→)">›</button></div>`;
     const rangeBtns = RANGE_SPECS.map((r) => segBtn('data-dp-range', r.id, !st.isCustomZoom && st.rangeId === r.id, esc(r.label.replace(/^[近全]/, '')), 'dp-btn-xs')).join('');
-    const flowBtn = segBtn('data-dp-action', 'toggle-flow', st.showFlowBars, '📊 量柱', 'dp-btn-outline dp-btn-xs');
-    const penBtn = segBtn('data-dp-action', 'toggle-pen-mask', st.showPenMask, '🌊 穿透率蒙版', 'dp-btn-outline dp-btn-xs');
+    const actsHtml = `<div class="dp-seg">${rangeBtns}</div>${segBtn('data-dp-action', 'toggle-flow', st.showFlowBars, '📊 量柱', 'dp-btn-outline dp-btn-xs')}${segBtn('data-dp-action', 'toggle-pen-mask', st.showPenMask, '🌊 穿透率蒙版', 'dp-btn-outline dp-btn-xs')}<span class="dp-hover-date" data-dp-modal-hover-date="1" hidden></span>${renderZoomPill()}<button type="button" class="dp-modal-close" data-dp-modal-close="1" aria-label="关闭精研悬浮舱" title="关闭 (Esc)">×</button>`;
     const single = renderSingleChartSection(idxId, idxObj, st.data?.live);
-    return { html: `<div class="dp-modal-backdrop" data-dp-modal-backdrop="1"><div class="dp-modal" data-dp-modal="1" role="dialog" aria-modal="true" aria-label="${esc(idxObj.name || idxId)}单图精研"><div class="dp-modal-top">${navBar}<div class="dp-modal-acts"><div class="dp-seg">${rangeBtns}</div>${flowBtn}${penBtn}<span class="dp-hover-date" data-dp-modal-hover-date="1" hidden></span>${renderZoomPill()}${closeBtn}</div></div>${single.kpisHtml}${single.html}</div></div>`, contexts: single.contexts };
+    return { html: `<div class="dp-modal-backdrop" data-dp-modal-backdrop="1"><div class="dp-modal" data-dp-modal="1" role="dialog" aria-modal="true" aria-label="${esc(idxObj.name || idxId)}单图精研"><div class="dp-modal-top">${navBar}<div class="dp-modal-acts">${actsHtml}</div></div>${single.kpisHtml}${single.html}</div></div>`, contexts: single.contexts };
   };
 
   const renderBottom = (idxObj, meta, sentinel) => {
@@ -183,11 +177,11 @@ export function createDragonPenetration(host, opts = {}) {
   const cacheChartRefs = (contexts) => {
     st.chartRefs = [];
     if (!st.root || !contexts.length) return;
-    const wraps = [...st.root.querySelectorAll('[data-dp-svg-wrap]')];
+    const wraps = qAll('[data-dp-svg-wrap]');
     contexts.forEach((ctx, i) => {
       const wrap = wraps[i], svg = wrap?.querySelector('.dp-svg'); if (!svg) return;
       const card = wrap.closest('[data-dp-mcard]'), inModal = Boolean(wrap.closest('[data-dp-modal]'));
-      st.chartRefs.push({ id: ctx.idxId, inModal, ctx, wrap, svg, cross: svg.querySelector('.dp-cross-x'), dotL: svg.querySelector('.dp-cross-dot-l'), dotR: svg.querySelector('.dp-cross-dot-r'), brushRect: svg.querySelector('.dp-brush-rect'), brushL: svg.querySelector('.dp-brush-l'), brushR: svg.querySelector('.dp-brush-r'), brushBadge: wrap.querySelector('[data-dp-brush-badge]'), readoutEl: card ? card.querySelector('[data-dp-mreadout]') : null, dateEl: card ? card.querySelector('[data-dp-mdate]') : null, tipEl: wrap.querySelector('[data-dp-tip]'), pinPill: inModal ? st.root.querySelector('[data-dp-pin-pill]') : null, bandHl: svg.querySelector('.dp-band-hl'), chipRows: [...svg.querySelectorAll('[data-dp-bin]')], chipDots: [...svg.querySelectorAll('.dp-chip-dot')], flowBars: [...svg.querySelectorAll('.dp-flow-bar')] });
+      st.chartRefs.push({ id: ctx.idxId, inModal, ctx, wrap, svg, cross: svg.querySelector('.dp-cross-x'), dotL: svg.querySelector('.dp-cross-dot-l'), dotR: svg.querySelector('.dp-cross-dot-r'), brushRect: svg.querySelector('.dp-brush-rect'), brushL: svg.querySelector('.dp-brush-l'), brushR: svg.querySelector('.dp-brush-r'), brushBadge: wrap.querySelector('[data-dp-brush-badge]'), readoutEl: card ? card.querySelector('[data-dp-mreadout]') : null, dateEl: card ? card.querySelector('[data-dp-mdate]') : null, tipEl: wrap.querySelector('[data-dp-tip]'), pinPill: inModal ? qOne('[data-dp-pin-pill]') : null, bandHl: svg.querySelector('.dp-band-hl'), chipRows: [...svg.querySelectorAll('[data-dp-bin]')], chipDots: [...svg.querySelectorAll('.dp-chip-dot')], flowBars: [...svg.querySelectorAll('.dp-flow-bar')] });
     });
   };
 
@@ -207,50 +201,44 @@ export function createDragonPenetration(host, opts = {}) {
       const idxObj = indices[id]; if (!idxObj) return '';
       const built = buildIntradayChart({ idxId: id, idxObj, times, settings: set, compact: true });
       contexts.push(built.ctx);
-      return renderMatrixCard(id, idxObj, `<span class="dp-grade dp-grade-a">${esc(String(idxObj.etf_count || 0))}只</span>`, formatIntradayReadout(idxObj, null, set), built.svgHtml, '点击切换下方汇金核心ETF成交明细（双击标题弹出精研舱）', '弹出盘中单图精研悬浮舱');
+      return renderMatrixCard(id, idxObj, `<span class="dp-grade dp-grade-a">${esc(String(idxObj.etf_count || 0))}只</span>`, formatIntradayReadout(idxObj, null, set), built.svgHtml, '点击切换下方汇金核心ETF成交明细（双击标题弹出3年筹码精研舱）', '弹出3年成本筹码精研舱（叠加盘中现价水位线）');
     }, renderIntradayMatrixOverview(quadrants, timeline, meta, set), ' data-dp-intra-matrix="1"');
     return { html, contexts };
   };
 
-  const renderIntradaySingleSection = (idxId, idxObj, times) => {
-    const set = st.intraSettings, built = buildIntradayChart({ idxId, idxObj, times, settings: set, compact: false });
-    const legItems = [
-      '<span class="dp-leg-item"><span class="dp-leg-dot" style="background:var(--up)"></span>脉冲/弱势放量柱</span>',
-      `<span class="dp-leg-item"><span class="dp-leg-line" style="background:var(--chart-2,var(--warn))"></span>${esc(idxObj?.short_name || '指数')}分时涨跌(右轴)</span>`,
-      ...(set.showPremium ? ['<span class="dp-leg-item"><span class="dp-leg-line" style="background:var(--chart-1,var(--accent))"></span>ETF−指数溢价差(bp,左轴)</span>'] : []),
-      ...(set.showBaseline ? ['<span class="dp-leg-item"><span class="dp-leg-dashed"></span>5日同分均额基线</span>'] : []),
-    ];
-    return { html: `<div class="dp-card dp-modal-chart"><div class="dp-card-hd"${ctxAttrsForIndex(idxObj, idxId)}><span class="dp-card-title">${esc(idxObj?.name || idxId)} · 盘中宽基 ETF 放量脉冲与溢价追踪</span><div class="dp-legend">${legItems.join('')}</div></div>${built.svgHtml}</div>`, contexts: [built.ctx] };
+  const paintModalPortal = (modal) => { if (st.modalRoot) st.modalRoot.innerHTML = modal.html; };
+  const syncChipPinAfter = () => {
+    const chipRef = st.chartRefs.find((r) => r.ctx?.isChip);
+    if (chipRef && st.pinnedBin !== null) { if (chipRef.ctx.model?.bins?.[st.pinnedBin]) applyChipPin(chipRef, st.pinnedBin); else st.pinnedBin = null; }
   };
 
   const renderIntradayMode = () => {
     if (!st.alive || !st.root) return;
-    if (st.intraError) { st.chartRefs = []; st.root.innerHTML = `${renderIntradayToolbar(null)}<div class="dp-empty"><div class="dp-empty-title">盘中追踪数据读取失败</div><div class="dp-empty-desc">${esc(st.intraError)}</div><div><button type="button" class="dp-btn dp-btn-outline" data-dp-action="refresh">重新加载</button></div></div>`; return; }
-    if (!st.intraData || st.intraData.available === false) { st.chartRefs = []; st.root.innerHTML = `${renderIntradayToolbar(st.intraData?.meta)}<div class="dp-empty"><div class="dp-empty-title">盘中追踪数据暂不可用</div><div class="dp-empty-desc">${esc(st.intraData?.reason || '盘中宽基 ETF 分钟线暂不可用，可点击「历史穿透」查看 3 年官方份额走势。')}</div><div><button type="button" class="dp-btn dp-btn-outline" data-dp-action="refresh">重试</button> <button type="button" class="dp-btn dp-btn-outline" data-dp-track="history">切至历史穿透</button></div></div>`; return; }
+    if (st.intraError) { st.chartRefs = []; paintModalPortal({ html: '' }); st.root.innerHTML = `${renderIntradayToolbar(null)}<div class="dp-empty"><div class="dp-empty-title">盘中追踪数据读取失败</div><div class="dp-empty-desc">${esc(st.intraError)}</div><div><button type="button" class="dp-btn dp-btn-outline" data-dp-action="refresh">重新加载</button></div></div>`; return; }
+    if (!st.intraData || st.intraData.available === false) {
+      const modal = renderDrillModal(DEFAULT_ORDER, st.data?.indices || {});
+      st.root.innerHTML = `${renderIntradayToolbar(st.intraData?.meta)}<div class="dp-empty"><div class="dp-empty-title">盘中追踪数据暂不可用</div><div class="dp-empty-desc">${esc(st.intraData?.reason || '盘中宽基 ETF 分钟线暂不可用，可点击「历史穿透」查看 3 年官方份额走势。')}</div><div><button type="button" class="dp-btn dp-btn-outline" data-dp-action="refresh">重试</button> <button type="button" class="dp-btn dp-btn-outline" data-dp-track="history">切至历史穿透</button></div></div>${st.modalRoot ? '' : modal.html}`;
+      paintModalPortal(modal); cacheChartRefs(modal.contexts); return;
+    }
     const { indices, order } = resolveOrder(st.intraData);
-    if (!order.length) { st.chartRefs = []; st.root.innerHTML = `${renderIntradayToolbar(st.intraData.meta)}<div class="dp-empty"><div class="dp-empty-title">盘中追踪数据为空</div></div>`; return; }
+    if (!order.length) { st.chartRefs = []; paintModalPortal({ html: '' }); st.root.innerHTML = `${renderIntradayToolbar(st.intraData.meta)}<div class="dp-empty"><div class="dp-empty-title">盘中追踪数据为空</div></div>`; return; }
     const idxObj = indices[st.activeId], times = st.intraData.times || [], timeline = buildIntradayTimeline(indices, order, times, st.intraSettings);
     const mat = renderIntradayMatrixSection(order, indices, times, st.intraData.quadrants, st.intraData.meta, timeline);
-    const modal = renderDrillModal(order, indices, true);
-    st.root.innerHTML = renderTopStrip(order, indices, true) + renderIntradayToolbar(st.intraData.meta) + renderIntradayAlertBanner(timeline, st.intraData.meta, st.intraSettings, st.dismissedBannerKey) + mat.html + renderIntradayEtfTable(idxObj, st.intraData.meta) + modal.html;
-    cacheChartRefs([...mat.contexts, ...modal.contexts]);
+    const modal = renderDrillModal(order, indices);
+    st.root.innerHTML = renderTopStrip(order, indices, true) + renderIntradayToolbar(st.intraData.meta) + renderIntradayAlertBanner(timeline, st.intraData.meta, st.intraSettings, st.dismissedBannerKey) + mat.html + renderIntradayEtfTable(idxObj, st.intraData.meta) + (st.modalRoot ? '' : modal.html);
+    paintModalPortal(modal); cacheChartRefs([...mat.contexts, ...modal.contexts]);
   };
 
   const render = () => {
     if (!st.alive || !st.root) return;
-    if (st.trackMode === 'live') return renderIntradayMode();
-    if (st.error) return renderFallback('龙队穿透数据读取失败', `${st.error}。请确认后端已构建并重试。`);
-    if (!st.data || st.data.available === false) return renderFallback('龙队穿透数据暂不可用', st.data?.detail || st.data?.note || '尚未生成龙队多指数穿透率数据产物，请先运行离线回填脚本。');
+    if (st.trackMode === 'live') { renderIntradayMode(); syncChipPinAfter(); return; }
+    if (st.error) { paintModalPortal({ html: '' }); return renderFallback('龙队穿透数据读取失败', `${st.error}。请确认后端已构建并重试。`); }
+    if (!st.data || st.data.available === false) { paintModalPortal({ html: '' }); return renderFallback('龙队穿透数据暂不可用', st.data?.detail || st.data?.note || '尚未生成龙队多指数穿透率数据产物，请先运行离线回填脚本。'); }
     const { indices, order } = resolveOrder(st.data);
-    if (!order.length) return renderFallback('龙队穿透数据为空', '返回结果中缺少有效指数序列，请重新运行构建脚本。');
-    const idxObj = indices[st.activeId], mat = renderMatrixSection(order, indices, st.data.sentinel), modal = renderDrillModal(order, indices, false);
-    st.root.innerHTML = renderTopStrip(order, indices, false) + renderToolbar(st.data.meta, idxObj) + mat.html + renderBottom(idxObj, st.data.meta, st.data.sentinel) + modal.html;
-    cacheChartRefs([...mat.contexts, ...modal.contexts]);
-    const chipRef = st.chartRefs.find((r) => r.ctx?.isChip);
-    if (chipRef && st.pinnedBin !== null) {
-      if (chipRef.ctx.model?.bins?.[st.pinnedBin]) applyChipPin(chipRef, st.pinnedBin);
-      else st.pinnedBin = null;
-    }
+    if (!order.length) { paintModalPortal({ html: '' }); return renderFallback('龙队穿透数据为空', '返回结果中缺少有效指数序列，请重新运行构建脚本。'); }
+    const idxObj = indices[st.activeId], mat = renderMatrixSection(order, indices, st.data.sentinel), modal = renderDrillModal(order, indices);
+    st.root.innerHTML = renderTopStrip(order, indices, false) + renderToolbar(st.data.meta, idxObj) + mat.html + renderBottom(idxObj, st.data.meta, st.data.sentinel) + (st.modalRoot ? '' : modal.html);
+    paintModalPortal(modal); cacheChartRefs([...mat.contexts, ...modal.contexts]); syncChipPinAfter();
   };
 
   const findChartRefByWrap = (wrap) => (wrap ? (st.chartRefs.find((r) => r.wrap === wrap) || null) : null);
@@ -269,17 +257,14 @@ export function createDragonPenetration(host, opts = {}) {
     if (!html) { tipEl.hidden = true; return; }
     tipEl.innerHTML = html; tipEl.hidden = false;
     const leftPct = (x / W) * 100;
-    if (leftPct > 62) { tipEl.style.left = 'auto'; tipEl.style.right = `${(100 - leftPct + 2).toFixed(1)}%`; }
-    else { tipEl.style.right = 'auto'; tipEl.style.left = `${(leftPct + 2).toFixed(1)}%`; }
+    if (leftPct > 62) { tipEl.style.left = 'auto'; tipEl.style.right = `${(100 - leftPct + 2).toFixed(1)}%`; } else { tipEl.style.right = 'auto'; tipEl.style.left = `${(leftPct + 2).toFixed(1)}%`; }
   };
-  const setHoverDates = (txt) => {
-    st.root?.querySelectorAll('[data-dp-hover-date],[data-dp-modal-hover-date]').forEach((el) => { el.textContent = txt || ''; el.hidden = !txt; });
-  };
+  const setHoverDates = (txt) => { qAll('[data-dp-hover-date],[data-dp-modal-hover-date]').forEach((el) => { el.textContent = txt || ''; el.hidden = !txt; }); };
 
-  const syncCrosshair = (gi) => {
+  const syncCrosshair = (gi, isIntraHover = st.trackMode === 'live') => {
     if (!st.chartRefs.length || gi == null) return;
     st.hoverGi = gi;
-    if (st.trackMode === 'live') {
+    if (isIntraHover) {
       st.chartRefs.forEach((ref) => {
         const { ctx } = ref;
         if (!ctx?.isIntraday || !ctx.slots || gi < 0 || gi >= ctx.slots.length) return;
@@ -304,7 +289,7 @@ export function createDragonPenetration(host, opts = {}) {
     setHoverDates(hoverDate);
     st.chartRefs.forEach((ref) => {
       const { ctx } = ref;
-      if (li < 0 || li >= ctx.dates.length) return;
+      if (ctx?.isIntraday || !ctx?.dates || li < 0 || li >= ctx.dates.length) return;
       const x = ctx.xAt(li), xStr = x.toFixed(1), look = lookupPointAt(ctx.idxMap, hoverDate, ctx.isGradeC), pt = look.pt;
       const flowVal = Array.isArray(ctx.flows) ? ctx.flows[li] : null;
       if (ref.cross) { ref.cross.setAttribute('x1', xStr); ref.cross.setAttribute('x2', xStr); ref.cross.removeAttribute('hidden'); }
@@ -402,13 +387,11 @@ export function createDragonPenetration(host, opts = {}) {
     if (bottomEl) bottomEl.outerHTML = isLive ? renderIntradayEtfTable(curIndices[nextId], st.intraData.meta) : renderBottom(curIndices[nextId], st.data.meta, st.data.sentinel);
   };
   const stepModalIndex = (delta) => {
-    const raw = st.trackMode === 'live' ? st.intraData : st.data, nav = orderedIds(st.order, raw?.indices);
+    const raw = st.data?.indices ? st.data : st.intraData, ord = Array.isArray(raw?.order) && raw.order.length ? raw.order : (st.order.length ? st.order : DEFAULT_ORDER);
+    const nav = orderedIds(ord.filter((id) => Boolean(raw?.indices?.[id])), raw?.indices);
     if (nav.length <= 1) return;
     const pos = Math.max(0, nav.indexOf(st.activeId));
-    st.activeId = nav[(pos + delta + nav.length) % nav.length];
-    st.pinnedBin = null;
-    clearCrosshair();
-    render();
+    st.activeId = nav[(pos + delta + nav.length) % nav.length]; st.pinnedBin = null; clearCrosshair(); render();
   };
 
   const loadChannel = async (isLive, force = false, loadOpts = {}) => {
@@ -431,21 +414,27 @@ export function createDragonPenetration(host, opts = {}) {
         if (!st.zoomInited || st.zoomEnd >= st.masterDates.length) syncZoomToPreset(st.rangeId);
         else { const w = clampWindow(st.zoomStart, st.zoomEnd, st.masterDates.length, 1); st.zoomStart = w.start; st.zoomEnd = w.end; checkCustomZoomFlag(); }
       }
-      if (!st.pan && !st.brush && st.trackMode === modeName) render();
+      if (!st.pan && !st.brush && (st.trackMode === modeName || (!isLive && st.drillOpen))) render();
       return true;
-    } catch (e) { if (!st.alive || seq !== st[seqKey]) return false; const msg = errText(e); if (st[loadedKey] && st[dataKey]) { if (!loadOpts.silent) emitToast(`⚠ 刷新失败，已保留上次数据（${msg}）`); return false; } st[errKey] = msg; if (st.trackMode === modeName) render(); return false; }
+    } catch (e) { if (!st.alive || seq !== st[seqKey]) return false; const msg = errText(e); if (st[loadedKey] && st[dataKey]) { if (!loadOpts.silent) emitToast(`⚠ 刷新失败，已保留上次数据（${msg}）`); return false; } st[errKey] = msg; if (st.trackMode === modeName || (!isLive && st.drillOpen)) render(); return false; }
     finally { if (seq === st[seqKey]) st[loadingKey] = false; }
   };
   const loadHistory = (force = false, o = {}) => loadChannel(false, force, o);
   const loadIntraday = (force = false, o = {}) => loadChannel(true, force, o);
   const load = (force = false, o = {}) => (st.trackMode === 'live' ? loadIntraday(force, o) : loadHistory(force, o));
+  const openChipDrill = (id, extIntra = null) => {
+    if (!st.alive || !id) return Promise.resolve(false);
+    st.extIntraData = extIntra || null; st.activeId = id; st.drillOpen = true; st.pinnedBin = null; clearCrosshair(); render();
+    return (!st.loaded && !st.loading) ? loadHistory(false, { silent: true }) : Promise.resolve(true);
+  };
+  const closeDrill = () => { if (st.drillOpen) { st.drillOpen = false; st.pinnedBin = null; clearCrosshair(); render(); } };
 
   const bindEvents = () => {
     if (!st.root) return;
     st.ac = typeof AbortController === 'function' ? new AbortController() : null;
     const sig = st.ac ? { signal: st.ac.signal } : undefined;
     const updateIntra = (patch) => { st.intraSettings = writeIntraSettings({ ...st.intraSettings, ...patch }); try { if (win && typeof CustomEvent === 'function') win.dispatchEvent(new CustomEvent('panel:dp-settings-change', { detail: st.intraSettings })); } catch (_) {} render(); };
-    st.root.addEventListener('click', async (ev) => {
+    const onClick = async (ev) => {
       const t = ev.target; if (!t?.closest) return;
       if (t.getAttribute?.('data-dp-modal-backdrop') === '1' || t.closest('[data-dp-modal-close]')) { if (st.drillOpen) { st.drillOpen = false; st.pinnedBin = null; clearCrosshair(); render(); } return; }
       let btn;
@@ -460,11 +449,11 @@ export function createDragonPenetration(host, opts = {}) {
       if ((btn = t.closest('[data-dp-intra-gran]'))) { const g = btn.getAttribute('data-dp-intra-gran') === '1m' ? '1m' : '5m'; if (g !== st.intraSettings.granularity) updateIntra({ granularity: g }); return; }
       if ((btn = t.closest('[data-dp-intra-thresh]'))) { const th = Number(btn.getAttribute('data-dp-intra-thresh')); if (Number.isFinite(th) && th !== st.intraSettings.surgeThresh) updateIntra({ surgeThresh: th }); return; }
       if ((btn = t.closest('[data-dp-intra-toggle]'))) { const k = btn.getAttribute('data-dp-intra-toggle'); if (k && Object.prototype.hasOwnProperty.call(st.intraSettings, k)) updateIntra({ [k]: !st.intraSettings[k] }); return; }
-      if ((btn = t.closest('[data-dp-banner-jump]'))) { selectIndexInPlace(btn.getAttribute('data-dp-banner-idx'), true); const s = Number(btn.getAttribute('data-dp-banner-jump')); if (Number.isFinite(s)) syncCrosshair(s); return; }
+      if ((btn = t.closest('[data-dp-banner-jump]'))) { selectIndexInPlace(btn.getAttribute('data-dp-banner-idx'), true); const s = Number(btn.getAttribute('data-dp-banner-jump')); if (Number.isFinite(s)) syncCrosshair(s, true); return; }
       if ((btn = t.closest('[data-dp-banner-dismiss]'))) { st.dismissedBannerKey = btn.getAttribute('data-dp-banner-dismiss') || ''; return render(); }
-      if ((btn = t.closest('[data-dp-drill]'))) { const id = btn.getAttribute('data-dp-drill'); if (id) { st.activeId = id; st.drillOpen = true; st.pinnedBin = null; clearCrosshair(); render(); } return; }
+      if ((btn = t.closest('[data-dp-drill]'))) { const id = btn.getAttribute('data-dp-drill'); if (id) await openChipDrill(id); return; }
       if ((btn = t.closest('[data-dp-select-idx]'))) return selectIndexInPlace(btn.getAttribute('data-dp-select-idx'), st.trackMode === 'live');
-      if ((btn = t.closest('[data-dp-idx]'))) { const id = btn.getAttribute('data-dp-idx'); if (id) { st.activeId = id; st.drillOpen = true; st.pinnedBin = null; clearCrosshair(); render(); } return; }
+      if ((btn = t.closest('[data-dp-idx]'))) { const id = btn.getAttribute('data-dp-idx'); if (id) await openChipDrill(id); return; }
       if ((btn = t.closest('[data-dp-range]'))) { const rg = btn.getAttribute('data-dp-range'); if (rg) { st.rangeId = rg; st.pinnedBin = null; syncZoomToPreset(rg); render(); } return; }
       if ((btn = t.closest('[data-dp-action]'))) {
         const act = btn.getAttribute('data-dp-action');
@@ -475,44 +464,52 @@ export function createDragonPenetration(host, opts = {}) {
         else if (act === 'backfill') await runBackfill();
         else if (act === 'refresh') { st.backfillErr = ''; if (await load(true)) emitToast('✓ 龙队穿透数据已刷新'); }
       }
-    }, sig);
+    };
     const onHoverMove = (ev) => {
       if (st.pan || st.brush) return;
       const ref = findChartRefByWrap(ev.target?.closest?.('.dp-svg-wrap'));
-      if (!ref) { if (st.hoverGi !== null || st.root?.querySelector('.dp-tooltip:not([hidden]), .dp-chip-row.is-hover')) clearCrosshair(); return; }
+      if (!ref) { if (st.hoverGi !== null || qOne('.dp-tooltip:not([hidden]), .dp-chip-row.is-hover')) clearCrosshair(); return; }
       const binEl = ref.ctx?.isChip ? ev.target?.closest?.('[data-dp-bin]') : null;
       if (binEl) { setHoverDates(''); syncChipBinHover(ref, Number(binEl.getAttribute('data-dp-bin')), placeTip, tipRow, st.pinnedBin); return; }
       const pos = clientXToPos(ref, ev.clientX);
       if (!pos) return;
       if (ref.ctx?.isChip && pos.svgX > CHIP_SVG.LEFT_MAX_X) { clearCrosshair(); return; }
-      syncCrosshair(pos.gi);
+      syncCrosshair(pos.gi, Boolean(ref.ctx?.isIntraday));
     };
-    const onLeave = (ev) => { if (st.pan || st.brush) return; const rel = ev.relatedTarget; if (rel && st.root?.contains(rel) && rel.closest?.('.dp-svg-wrap')) return; clearCrosshair(); };
-    ['pointermove', 'mousemove'].forEach((e) => st.root.addEventListener(e, onHoverMove, sig));
-    ['pointerleave', 'mouseleave'].forEach((e) => st.root.addEventListener(e, onLeave, sig));
-    st.root.addEventListener('keydown', (ev) => {
+    const inHost = (node) => Boolean(node && (st.root?.contains(node) || st.modalRoot?.contains(node)));
+    const onLeave = (ev) => { if (st.pan || st.brush) return; const rel = ev.relatedTarget; if (inHost(rel) && rel.closest?.('.dp-svg-wrap')) return; clearCrosshair(); };
+    const onKey = (ev) => {
       if (ev.key !== 'Enter' && ev.key !== ' ') return;
       const binEl = ev.target?.closest?.('[data-dp-bin]'); if (!binEl) return;
       const ref = findChartRefByWrap(binEl.closest('.dp-svg-wrap')); if (!ref?.ctx?.isChip) return;
       ev.preventDefault(); const bi = Number(binEl.getAttribute('data-dp-bin'));
       st.pinnedBin = st.pinnedBin === bi ? null : bi; applyChipPin(ref, st.pinnedBin); syncChipBinHover(ref, bi, placeTip, tipRow, st.pinnedBin);
-    }, sig);
-    st.root.addEventListener('dblclick', (ev) => {
+    };
+    const onDbl = (ev) => {
       const hd = ev.target?.closest?.('.dp-mcard-hd');
-      if (hd) { const id = hd.getAttribute('data-dp-select-idx'); if (id) { st.activeId = id; st.drillOpen = true; st.pinnedBin = null; clearCrosshair(); render(); } return; }
-      if (st.trackMode !== 'live' && ev.target?.closest?.('.dp-svg-wrap') && !ev.target?.closest?.('[data-dp-bin]')) {
-        const ref = findChartRefByWrap(ev.target.closest('.dp-svg-wrap')), pos = clientXToPos(ref, ev.clientX);
-        if (!ref?.ctx?.isChip || !pos || pos.svgX <= CHIP_SVG.LEFT_MAX_X) resetZoom(false);
+      if (hd) { const id = hd.getAttribute('data-dp-select-idx'); if (id) openChipDrill(id); return; }
+      const wrap = ev.target?.closest?.('.dp-svg-wrap'), ref = findChartRefByWrap(wrap);
+      if (ref && !ref.ctx?.isIntraday && !ev.target?.closest?.('[data-dp-bin]')) {
+        const pos = clientXToPos(ref, ev.clientX);
+        if (!ref.ctx?.isChip || !pos || pos.svgX <= CHIP_SVG.LEFT_MAX_X) resetZoom(false);
       }
-    }, sig);
-    st.root.addEventListener('contextmenu', (ev) => { if (st.trackMode === 'history' && ev.target?.closest?.('.dp-svg-wrap')) { ev.preventDefault(); ev.stopPropagation(); } }, sig);
-    st.root.addEventListener('pointerdown', (ev) => {
-      if (st.trackMode === 'live' || st.masterDates.length <= 1) return;
-      const wrap = ev.target?.closest?.('.dp-svg-wrap'), ref = findChartRefByWrap(wrap), pos = clientXToPos(ref, ev.clientX);
+    };
+    const onCtx = (ev) => { const ref = findChartRefByWrap(ev.target?.closest?.('.dp-svg-wrap')); if (ref && !ref.ctx?.isIntraday) { ev.preventDefault(); ev.stopPropagation(); } };
+    const onDown = (ev) => {
+      const wrap = ev.target?.closest?.('.dp-svg-wrap'), ref = findChartRefByWrap(wrap);
+      if (!ref || ref.ctx?.isIntraday || st.masterDates.length <= 1) return;
+      const pos = clientXToPos(ref, ev.clientX);
       if (!pos || (ref.ctx?.isChip && pos.svgX > CHIP_SVG.LEFT_MAX_X)) return;
       if (ev.button === 0) { st.pan = { id: ref.id, inModal: ref.inModal, wrap, startX: ev.clientX, startZoomStart: st.zoomStart, startZoomEnd: st.zoomEnd, plotPxW: Math.max(pos.plotPxW, 1), moved: false }; wrap.classList.add('is-panning'); clearCrosshair(); }
       else if (ev.button === 2) { ev.preventDefault(); st.brush = { id: ref.id, inModal: ref.inModal, wrap, startX: ev.clientX, curX: ev.clientX, plotPxW: Math.max(pos.plotPxW, 1), anchorGi: pos.gi, curGi: pos.gi, movedPx: 0, active: true }; wrap.classList.add('is-brushing'); clearCrosshair(); }
-    }, sig);
+    };
+    [st.root, st.modalRoot].filter(Boolean).forEach((el) => {
+      el.addEventListener('click', onClick, sig);
+      ['pointermove', 'mousemove'].forEach((e) => el.addEventListener(e, onHoverMove, sig));
+      ['pointerleave', 'mouseleave'].forEach((e) => el.addEventListener(e, onLeave, sig));
+      el.addEventListener('keydown', onKey, sig); el.addEventListener('dblclick', onDbl, sig);
+      el.addEventListener('contextmenu', onCtx, sig); el.addEventListener('pointerdown', onDown, sig);
+    });
     const onWinMove = (ev) => {
       if (!st.alive) return;
       if (st.pan) {
@@ -522,7 +519,7 @@ export function createDragonPenetration(host, opts = {}) {
         if (next.start !== st.zoomStart || next.end !== st.zoomEnd) {
           st.zoomStart = next.start; st.zoomEnd = next.end; st.pinnedBin = null; checkCustomZoomFlag(); render();
           const sel = st.pan.inModal ? '[data-dp-modal] [data-dp-svg-wrap]' : `[data-dp-mcard="${st.pan.id}"] [data-dp-svg-wrap]`;
-          const w = st.root?.querySelector(sel); if (w) { st.pan.wrap = w; w.classList.add('is-panning'); }
+          const w = qOne(sel); if (w) { st.pan.wrap = w; w.classList.add('is-panning'); }
         }
         return;
       }
@@ -562,7 +559,8 @@ export function createDragonPenetration(host, opts = {}) {
   bindEvents();
   st.offTheme = subscribeTheme((_detail, pal) => { if (st.alive) { st.palette = pal || readThemePalette(doc); if (st.loaded || st.intraLoaded) render(); } });
   return {
-    load, refresh: () => load(true),
+    load, refresh: () => load(true), openChipDrill, closeDrill, getIntradayData: () => st.intraData,
+    setExternalIntraday(docIntra) { st.extIntraData = docIntra || null; if (st.drillOpen && st.loaded) render(); },
     setDate(dateStr) { const next = String(dateStr || '').trim(); if (next === st.reviewDate) return Promise.resolve(); st.reviewDate = next; st.pinnedBin = null; st.loaded = false; st.intraLoaded = false; st.zoomInited = false; return load(true); },
     async focusIntraday(idxId, slotIdx) {
       if (!st.alive) return;
@@ -570,11 +568,11 @@ export function createDragonPenetration(host, opts = {}) {
       await loadIntraday(false);
       if (!st.alive || st.trackMode !== 'live') return;
       if (idxId && st.intraData?.indices?.[idxId]) { st.activeId = idxId; render(); }
-      if (Number.isFinite(Number(slotIdx))) syncCrosshair(Number(slotIdx));
+      if (Number.isFinite(Number(slotIdx))) syncCrosshair(Number(slotIdx), true);
     },
     syncSimClock(ev = {}) {
       if (ev?.dateChanged || ev?.revealChanged) {
-        st.pinnedBin = null;
+        st.pinnedBin = null; st.extIntraData = null;
         if (ev.dateChanged) st.zoomInited = false;
         if (st.trackMode === 'live') { st.loaded = false; return loadIntraday(false, { bypassLocal: true, silent: true }); }
         st.intraLoaded = false; return loadHistory(false, { bypassLocal: true, silent: true });
@@ -590,6 +588,7 @@ export function createDragonPenetration(host, opts = {}) {
         st.winHandlers = null;
       }
       if (st.ac) { try { st.ac.abort(); } catch (_) {} st.ac = null; }
+      st.modalRoot?.parentNode?.removeChild(st.modalRoot); st.modalRoot = null;
       st.root?.parentNode?.removeChild(st.root); st.root = null;
     },
   };

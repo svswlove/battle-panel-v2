@@ -511,6 +511,18 @@ def test_penetration_intraday_live_5d_baseline_and_surge(tmp_path: Path) -> None
     assert bar_933["p"] == pytest.approx(30.0, abs=0.5)
     assert len(body["quadrants"]) == 4
     assert any(ev["t"] == "09:33" and ev["tag"] == "弱势放量" for ev in body["timeline"])
+    # 验证单 ETF 分钟序列、较昨同期、放量分段与纯粹汇金穿透率榜（不含 A500 / 中证2000）
+    etf_510300 = next(e for e in hs300["etfs"] if e["code"] == "510300")
+    assert len(etf_510300["m_pct"]) == 5 and len(etf_510300["m_amt"]) == 5 and len(etf_510300["m_base"]) == 5
+    assert etf_510300["surge_count"] == 1 and etf_510300["surge_segments"][0]["t0"] == "09:33"
+    assert etf_510300["surge_segments"][0]["protect"] is True
+    assert body["meta"]["prev_date"] == "2026-12-14"
+    assert body["meta"]["prev_same_time_yi"] is not None and body["meta"]["prev_diff_pct"] > 0
+    assert body["meta"]["surge_etf_count"] == 6 and body["meta"]["surge_segment_count"] == 6
+    assert len(body["pulse_nodes"]) >= 1
+    pr_ids = [it["id"] for it in body["pen_rank"]["items"]]
+    assert "000510.CSI" not in pr_ids and "932000.CSI" not in pr_ids
+    assert set(pr_ids) <= {"all_a", "000300.SH", "000016.SH", "000905.SH", "000852.SH", "000688.SH", "399006.SZ"}
 
 
 def test_penetration_intraday_history_and_sim_replay_cutoff(tmp_path: Path) -> None:
@@ -539,6 +551,14 @@ def test_penetration_intraday_history_and_sim_replay_cutoff(tmp_path: Path) -> N
     assert body["meta"]["baseline_source"] == "u_curve_avg20"
     assert body["times"][-1] == "09:32"
     assert "14:55" not in body["times"], "回放态严禁泄露截断时刻之后的分钟线"
+    # 回放态切换到 T-1 已完结历史日可看全天，但传入未来日期必须严格钳制回 wm_d8
+    hist_map["sh000300"]["20261210"] = [{"t": "20261210 14:55", "c": 3995.0, "amount": 0.4e8, "pc": 4000.0}]
+    hist_map["sh510300"]["20261210"] = [{"t": "20261210 14:55", "c": 3.99, "amount": 0.3e8, "pc": 4.00}]
+    hist_map["sh510300"]["20261214"] = [{"t": "20261214 14:55", "c": 4.25, "amount": 5.0e8, "pc": 4.00}]
+    body_t_minus_1 = _client(ctx).get("/api/p/intraday/penetration-intraday?date=20261210").json()
+    assert body_t_minus_1["meta"]["date"] == "2026-12-10" and body_t_minus_1["times"][-1] == "14:55"
+    body_future = _client(ctx).get("/api/p/intraday/penetration-intraday?date=20261214").json()
+    assert body_future["meta"]["date"] == "2026-12-11" and body_future["times"][-1] == "09:32"
 
     # 缺行情时优雅降级不 500
     penetration_intraday.clear_cache()

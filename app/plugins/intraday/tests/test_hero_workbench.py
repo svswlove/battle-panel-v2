@@ -259,6 +259,8 @@ def test_full_card_mount_and_no_audit(mount_out: dict) -> None:
     o = m["order"]
     assert o["navBeforePanels"] is True
     assert o["panicBeforeHero"] is True
+    assert o["heroBeforeDpStrip"] is True
+    assert o["dpStripBeforeGrid"] is True
     assert o["heroBeforeGrid"] is True
     assert o["turnoverBeforeHero"] is True
     assert o["sectorBeforeEvo"] is True
@@ -271,6 +273,9 @@ def test_file_line_counts_and_zero_bak() -> None:
         fe_dir / "hero_calc.js",
         fe_dir / "hero.css.js",
         fe_dir / "hero.js",
+        fe_dir / "dp_strip_calc.js",
+        fe_dir / "dp_strip.css.js",
+        fe_dir / "dp_strip.js",
         fe_dir / "workbench.css.js",
         fe_dir / "workbench.js",
         fe_dir / "indexgrid_calc.js",
