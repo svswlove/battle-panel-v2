@@ -100,7 +100,7 @@ export function renderDimBentoCard(dim, opts) {
       it.fullLabel, '原始读数 ' + it.rawText,
       it.pct01 !== null ? `分位 ${(it.pct01 * 100).toFixed(1)}%${it.baseText ? `（${it.baseText}）` : ''}` : '',
       it.prevRawText ? `前日 ${it.prevRawText}${it.prevPctText ? `（分位 ${it.prevPctText}）` : ''}` : '',
-      it.directDisplay ? '按实际家数分位展示（跌停越少对广度得分越正向）' : (it.isLowHot ? '方向：低值偏热（标尺已反向为热度）' : ''),
+      it.directDisplay ? (it.key === 'burst' ? '按实际炸板率分位展示（炸板率越低对接力得分越正向）' : '按实际家数分位展示（跌停越少对广度得分越正向）') : (it.isLowHot ? '方向：低值偏热（标尺已反向为热度）' : ''),
       it.mainNetYi != null ? `净额 ${fmt(it.mainNetYi, 2)} 亿` : '', it.rzNetPctAmt != null ? `占成交 ${fmtSignedPct(it.rzNetPctAmt, 2)}` : '',
       it.rzBalYi != null ? `融资余额 ${fmt(it.rzBalYi, 1)} 亿` : '', it.asof ? '数据日 ' + it.asof : '', it.why || '',
     ].filter(Boolean).join(' · ');

@@ -18,6 +18,7 @@ const DIM_ITEM_SHORT = {
   northbound: '北向资金', dev20: 'MA20偏离', dev60: 'MA60偏离', gap250: '距250日高',
 };
 const DIM_ITEM_DIGITS = { zt_total: 0, dt_total: 0, height: 0, lb2plus: 0 };
+const DIRECT_DISPLAY_KEYS = new Set(['dt_total', 'burst']);
 
 export const num = (v) => (v === null || v === undefined || v === '' ? null : (Number.isFinite(Number(v)) ? Number(v) : null));
 
@@ -189,7 +190,7 @@ function computePrevRulerItem(it, ctx) {
   if (!pair) return PREV_NULL;
   const [prevRawText, prevPct01] = pair;
   if (prevPct01 === null) return { ...PREV_NULL, prevRawText };
-  const direct = it.key === 'dt_total', prevHeat01 = it.direction === 'low_hot' ? 1 - prevPct01 : prevPct01;
+  const direct = DIRECT_DISPLAY_KEYS.has(it.key), prevHeat01 = it.direction === 'low_hot' ? 1 - prevPct01 : prevPct01;
   const prevHeatPct = Math.round(prevHeat01 * 1000) / 10, prevTone = tempTokenForRatio(prevHeat01);
   return { prevRawText, prevPct01, prevPctText: Math.round(prevPct01 * 100) + '%', prevHeat01, prevHeatPct, prevColorVar: prevTone.colorVar, prevBarPct: direct ? Math.round(prevPct01 * 1000) / 10 : prevHeatPct, prevBarColorVar: direct ? '--down' : prevTone.colorVar };
 }
@@ -209,7 +210,7 @@ export function buildDimRulerModel(dim, opts) {
     burst: todayBurst !== null && prevBurst !== null ? deltaInfo(todayBurst, prevBurst, 1, 'pp', 100) : null,
   };
   const rulerItems = (Array.isArray(dim && dim.items) ? dim.items : []).map((it) => {
-    const pct01 = num(it.percentile), isLowHot = it.direction === 'low_hot', directDisplay = it.key === 'dt_total';
+    const pct01 = num(it.percentile), isLowHot = it.direction === 'low_hot', directDisplay = DIRECT_DISPLAY_KEYS.has(it.key);
     const heat01 = num(it.oriented) ?? (pct01 === null ? null : (isLowHot ? 1 - pct01 : pct01));
     const heatPct = heat01 === null ? null : Math.round(heat01 * 1000) / 10, tone = tempTokenForRatio(heat01);
     return {

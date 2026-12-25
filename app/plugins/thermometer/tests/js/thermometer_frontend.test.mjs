@@ -286,10 +286,11 @@ test('JSDOM 挂载：Hero 弧形仪表 + 250 日分位标尺 + 60 日趋势 SVG 
     assert.equal(dtRow.querySelector('.thm-ruler-tag.is-inv'), null, '跌停家数不应显示「反向」标签');
     assert.equal(dtRow.querySelector('.thm-ruler-fill').style.width, '61.8%', '跌停家数条宽应按实际分位 61.8% 展示');
     assert.ok(dtRow.querySelector('.thm-ruler-zone-down-high'), '跌停家数轨道应带右侧绿色高位警示区');
-    // 接力炸板率保留反向标签与反向热度条
+    // 接力炸板率按实际炸板率分位正向展示：无「反向」徽标、条宽=实际分位 31.4%、右侧绿色警示区
     const burstRow = host.querySelector('.thm-ruler-row[data-item-key="burst"]');
-    assert.ok(burstRow.querySelector('.thm-ruler-tag.is-inv'), '炸板率仍保留反向标签');
-    assert.equal(burstRow.querySelector('.thm-ruler-fill').style.width, '68.6%', '炸板率仍按反向热度条展示');
+    assert.equal(burstRow.querySelector('.thm-ruler-tag.is-inv'), null, '炸板率不应显示「反向」标签');
+    assert.equal(burstRow.querySelector('.thm-ruler-fill').style.width, '31.4%', '炸板率条宽应按实际分位 31.4% 展示');
+    assert.ok(burstRow.querySelector('.thm-ruler-zone-down-high'), '炸板率轨道应带右侧绿色高位警示区');
     assert.ok(host.querySelector('.thm-ruler-row[data-item-key="promotion"] .thm-ruler-track.is-empty'));
     for (const key of ['up_ratio', 'zt_total', 'dt_total', 'median_pct', 'height', 'lb2plus', 'burst', 'amount', 'main_ratio']) {
       assert.ok(
