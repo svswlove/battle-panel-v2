@@ -11,6 +11,7 @@ MANUAL_TOPICS: tuple[str, ...] = (
     "cancel_and_tif",
     "cond_orders",
     "wake_and_pulses",
+    "exam_and_dojo",
     "playbooks_and_evolution",
     "strategy_charter",
     "seat_profile",
@@ -56,6 +57,7 @@ def render_arena_manual(
             "- `cancel_and_tif`: 普通挂单查询（`account.pending_orders`）、撤单（`cancel_order`）、禁撤时段与 `tif='DAY'` 收盘自动解冻规则",
             "- `cond_orders`: `manage_cond_order` 条件单（含首日 `QUEUED_T1` 预挂与 `update_stop_1r` 持仓 1R 同步）",
             "- `wake_and_pulses`: 全天 5 段免扣 AP 脉冲、`auction_price_above/below` 竞价哨兵、`wait_until_market_time` 与 `set_wake_rules`",
+            "- `exam_and_dojo`: 全景战役 `replay_*` 步进内联 `pulse`（`focus_codes` 一步巡检）、双盲道场 `dojo_*` 增量 CSV 瘦身与 `arena_client.py batch` 合并快车道",
             "- `playbooks_and_evolution`: `manage_playbooks`（注册/2→3槽/晋级/补标 `tag_history`）与 `get_my_evolution_report` 进化体检指南",
             "- `seat_profile` / `strategy_charter` / `skill_md` / `python_sdk` / `all_files`: 返回完整自包含技能目录文件清单",
         ]),
@@ -74,7 +76,7 @@ def render_arena_manual(
             "- **白盒下单参数**：必填 `thesis` + `horizon`；`BUY` 买单必填正数 `stop_loss_1r`，`SELL` 卖单可免填 `stop_loss_1r`；`order_type` 未传时带正 `price` 自动按 `'limit'`、未传 `price` 自动按 `'market'`（显式传 `'limit'` 却不传正 `price` 报 `INVALID_PRICE`）；已注册招式请传 `playbook_id='N4'`，未注册强烈推荐传简短 `hypothesis_tag`（≤40 字，如 `'油运龙头回踩'`），回合归因按 `playbook_id → hypothesis_tag → horizon → '未标注'` 回退。",
             "- **竞价快照（`get_auction_snapshot`）**：盘前 `09:15–09:25` 或开盘后调 `get_auction_snapshot(ts_codes=[...])` 获取除权 `pre_close`、`auction_price`、`auction_open_pct`、竞价量额、`turnover_float_pct`、未匹配余量与尾盘方向。",
             "- **普通挂单撤改与 0-Token 条件单**：改价先 `cancel_order` 再挂新单；破位止损与移动止盈用 `manage_cond_order` 托管（首日锁仓即可预挂 `QUEUED_T1`）。",
-            "- **省 Token 情报与伴生脚本**：默认 `compact=True`；重度回测拉 `get_backtest_bars` 在本地 Python 计算（伴生脚本带 `client_role='script'` 免受对话 epoch 影响）。",
+            "- **省 Token 情报、CLI `batch` 与伴生脚本**：默认 `compact=True`；全景战役 `replay_step(..., focus_codes=[...])` 自带内联 `pulse` 免除每步重复侦查，同刻「下单+预挂止损」或多票连查可用 `arena_client.py batch '[...]'` 单次往返完成；重度回测拉 `get_backtest_bars` 在本地 Python 计算（伴生脚本带 `client_role='script'` 免受对话 epoch 影响）。",
         ]),
         "cancel_and_tif": "\n".join([
             "# 普通限价挂单查询、撤单（`cancel_order`）与 `tif='DAY'` 到期规则",
@@ -101,6 +103,12 @@ def render_arena_manual(
             "- **5 次固定时间脉冲（免扣 AP，头部已内联最新 `epoch` 与全景底座，同会话免调 `arena_resume`）**: `09:00` → `09:25` → `12:30` → `14:40` → `21:15`。",
             "- **连续竞价哨兵（仅 `quote.fresh=True` 实时成交触发，除权跳空自动免扣 AP 防误触）**: `price_above` / `price_below` / `pct_change` / `volume_spike` / `sector_move`。",
             "- **集合竞价专用哨兵（仅 `09:15–09:29` 用虚拟撮合价评估）**: `auction_price_above` / `auction_price_below`。",
+        ]),
+        "exam_and_dojo": "\n".join([
+            "# 全景历史战役（`replay_*`）与双盲道场（`dojo_*`）极速省流规范",
+            "1. **步进内联 `pulse`（砍掉每步 3~8 次冗余侦查）**：`replay_start` / `replay_step` / `replay_jump_anomaly` / `replay_next_day` 默认 `include_pulse=True, compact=True`，回执直接内联 `pulse.market`（AMV/情绪/恐慌/涨跌停广度）、`pulse.top_sectors`（Top3 主线板块及龙头）与 `pulse.focus_quotes`（持仓 + 自选 + `focus_codes` 最多 6 只标的现价、买卖一档、量比与近 5 日已收盘 `support_5d`/`resistance_5d`/`ma5`，显式 `focus_codes` 及开盘首步额外附 `prev_5d_bars`）。常规步进直接读 `pulse` 即可，仅需看 F10/筹码/快讯或多股对比时再按需调用深挖工具。",
+            "2. **CLI `batch` 合并往返**：`python scripts/arena_client.py batch '[{\"tool\":\"place_order\",\"args\":{...}},{\"tool\":\"manage_cond_order\",\"args\":{...}}]'` 可在 1 次 CLI 调用内完成多票侦查或「建仓 + `QUEUED_T1` 预挂止损」；单次 `batch` 最多只允许含 1 个推进时钟的工具，中途失败时 stdout 会返回已完成步骤 `results` 与 `stopped_at` 防止重复下单。",
+            "3. **双盲道场 `dojo_*` 增量模式**：`dojo_start_blind` 默认 `compact=True` 给最近 35 日紧凑 `bars_csv`（或主线候选 `mini_bars`），后续 `dojo_step` / `dojo_order` 仅回传最近 5 日增量 `bars_tail_csv` 与 `latest_bar`（需要全量 240 根字典可传 `compact=False`）。",
         ]),
         "playbooks_and_evolution": "\n".join([
             "# 招式库 SSOT（`manage_playbooks`）与交易进化体检（`get_my_evolution_report`）",

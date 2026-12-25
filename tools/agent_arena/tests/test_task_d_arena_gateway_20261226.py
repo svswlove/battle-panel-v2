@@ -413,18 +413,20 @@ def test_d4_stock_brief_monotonic_daily_limit_unified_schema_and_replay_sector_d
     # 3. 回放盘前 09:25 -> 盘中 09:35：缓存键含模拟日期+时间绝不串用 09:25 缓存，且盘中自动剔除 PRE_MARKET / pct=None 静态占位板块
     started = svc.replay_start(tok, session_epoch=1, start_date="20261008", campaign_days=2)
     ruid = started["replay_uid"]
+    base_hits = mock["sector_hits"]
+    assert base_hits == 1 and "pulse" in started
     mock["sim_time"] = "09:25:00"
     storage.upsert_replay_campaign("d4_cat", {**(storage.get_replay_campaign("d4_cat", ruid) or {}), "sim_time": "09:25:00"})
 
     sec_pre = svc.get_sector_leaders(tok)
-    assert mock["sector_hits"] == 1
+    assert mock["sector_hits"] == base_hits + 1
     assert sec_pre["mainline_top"][0]["state"] == "PRE_MARKET"
 
     # 模拟时钟在 4s TTL 窗口内推进至 09:35:00（即使不手动清缓存，仅凭回放模拟时钟变化也必须穿透缓存重新拉取）
     mock["sim_time"] = "09:35:00"
     storage.upsert_replay_campaign("d4_cat", {**(storage.get_replay_campaign("d4_cat", ruid) or {}), "sim_time": "09:35:00"})
     sec_intra = svc.get_sector_leaders(tok)
-    assert mock["sector_hits"] == 2
+    assert mock["sector_hits"] == base_hits + 2
     codes_intra = [s["code"] for s in sec_intra["mainline_top"]]
     assert codes_intra == ["881155.TI", "881130.TI"]
     assert all(s.get("state") != "PRE_MARKET" and s.get("pct") is not None for s in sec_intra["mainline_top"])
@@ -433,6 +435,6 @@ def test_d4_stock_brief_monotonic_daily_limit_unified_schema_and_replay_sector_d
 
     # 直接调用 PanelClient 时传入 sim_date/sim_time 同样隔离缓存键
     _ = panel.get_sector_leaders(sim_session=ruid, sim_date="20261008", sim_time="09:35:00")
-    assert mock["sector_hits"] == 2  # 同一模拟时刻命中缓存
+    assert mock["sector_hits"] == base_hits + 2  # 同一模拟时刻命中缓存
     _ = panel.get_sector_leaders(sim_session=ruid, sim_date="20261008", sim_time="09:40:00")
-    assert mock["sector_hits"] == 3  # 模拟时刻变化立即穿透缓存
+    assert mock["sector_hits"] == base_hits + 3  # 模拟时刻变化立即穿透缓存

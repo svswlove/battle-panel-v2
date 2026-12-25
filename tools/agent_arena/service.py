@@ -582,11 +582,11 @@ class ArenaService:
     # ============================================================ E. 全景时光机战役（委托 replay_ops）
 
     def replay_list_presets(self, token: str) -> dict[str, Any]: return _replay_ops.replay_list_presets(self.storage, self.panel, self.auth.authenticate(token))
-    def replay_start(self, token: str, **kwargs: Any) -> dict[str, Any]: return _replay_ops.replay_start(self.storage, self.auth, self.panel, self.auth.authenticate(token), **kwargs)
-    def replay_step(self, token: str, **kwargs: Any) -> dict[str, Any]: return _replay_ops.replay_step(self.storage, self.auth, self.panel, self.auth.authenticate(token), **kwargs)
-    def replay_jump_anomaly(self, token: str, **kwargs: Any) -> dict[str, Any]: return _replay_ops.replay_jump_anomaly(self.storage, self.auth, self.panel, self.auth.authenticate(token), **kwargs)
+    def replay_start(self, token: str, **kwargs: Any) -> dict[str, Any]: return _replay_ops.replay_start(self.storage, self.auth, self.panel, self.auth.authenticate(token), tracer=self.tracer, **kwargs)
+    def replay_step(self, token: str, **kwargs: Any) -> dict[str, Any]: return _replay_ops.replay_step(self.storage, self.auth, self.panel, self.auth.authenticate(token), tracer=self.tracer, **kwargs)
+    def replay_jump_anomaly(self, token: str, **kwargs: Any) -> dict[str, Any]: return _replay_ops.replay_jump_anomaly(self.storage, self.auth, self.panel, self.auth.authenticate(token), tracer=self.tracer, **kwargs)
     def replay_reveal(self, token: str, **kwargs: Any) -> dict[str, Any]: return _replay_ops.replay_reveal(self.storage, self.auth, self.panel, self.auth.authenticate(token), **kwargs)
-    def replay_next_day(self, token: str, **kwargs: Any) -> dict[str, Any]: return _replay_ops.replay_next_day(self.storage, self.auth, self.panel, self.auth.authenticate(token), **kwargs)
+    def replay_next_day(self, token: str, **kwargs: Any) -> dict[str, Any]: return _replay_ops.replay_next_day(self.storage, self.auth, self.panel, self.auth.authenticate(token), tracer=self.tracer, **kwargs)
     def replay_stop(self, token: str, **kwargs: Any) -> dict[str, Any]: return _replay_ops.replay_stop(self.storage, self.auth, self.panel, self.auth.authenticate(token), **kwargs)
     def arena_save_debrief(self, token: str, **kwargs: Any) -> dict[str, Any]: return _nightly.save_debrief_op(self.storage, self.auth.authenticate(token), **kwargs)
     def get_my_evolution_report(self, token: str, **kwargs: Any) -> dict[str, Any]: return _evo_ops.get_my_evolution_report_op(self.storage, self.panel, self.auth.authenticate(token), **kwargs)

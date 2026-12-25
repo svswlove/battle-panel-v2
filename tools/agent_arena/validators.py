@@ -23,7 +23,7 @@ VALID_WAKE_RULE_TYPES: tuple[str, ...] = (
 )
 
 _F10_CLAIM_RE = re.compile(
-    r"(?i)(\bROE\b|\bPE\b|\bPB\b|\bPS\b|\bPEG\b|\bEPS\b|\bF10\b|"
+    r"(?i)((?<![A-Za-z0-9_])(?:ROE|PE|PB|PEG|EPS|F10|PS(?!\s*[:：]))(?![A-Za-z0-9_])|"
     r"市盈率|市净率|净利率|毛利率|净利润|营收同比|业绩预告|财务指标|基本面估值|股东户数|北向持股)"
 )
 _NEWS_CLAIM_RE = re.compile(r"(公告|快讯|中标|减持计划|业绩快报|突发消息|利好消息)")
@@ -60,6 +60,13 @@ class ToolTraceRecorder:
         key = (str(agent_id), int(session_epoch))
         with self._lock:
             buf = self._traces.setdefault(key, [])
+            if entry["tool"] == "replay_inline_pulse":
+                prev = next((r for r in buf if r.get("tool") == "replay_inline_pulse"), None)
+                if prev is not None:
+                    prev["ts"] = entry["ts"]
+                    prev["ts_codes"] = list(dict.fromkeys([*(prev.get("ts_codes") or []), *entry["ts_codes"]]))
+                    prev["sections"] = list(dict.fromkeys([*(prev.get("sections") or []), *entry["sections"]]))
+                    return copy.deepcopy(prev)
             buf.append(entry)
             if len(buf) > self.max_per_session:
                 self._traces[key] = buf[-self.max_per_session:]
@@ -322,30 +329,33 @@ def check_evidence_fingerprint(
             "tool_call_trace": trace_records[-15:],
         }
     inspected_code = False
-    viewed_f10 = False
-    viewed_news = False
-    viewed_chips = False
-    if isinstance(inline_pushed, dict) and ts and ts in inline_pushed:
-        inspected_code = True
-        p_secs = {str(s).lower() for s in (inline_pushed.get(ts) or [])}
-        if "f10" in p_secs: viewed_f10 = True
-        if "chips" in p_secs: viewed_chips = True
-        if "news" in p_secs: viewed_news = True
-    for rec in trace_records:
-        codes = rec.get("ts_codes") or []
-        secs = set(rec.get("sections") or [])
-        tool = str(rec.get("tool") or "")
-        if ts and ts in codes:
-            if tool in ("get_stock_brief", "compare_stocks", "get_backtest_bars", "wake_inline_push"):
+    code_secs: dict[str, set[str]] = {}
+    all_secs: set[str] = set()
+    global_news = False
+    if isinstance(inline_pushed, dict):
+        for p_c, raw_ps in inline_pushed.items():
+            nc = normalize_ts_code(p_c)
+            if not nc:
+                continue
+            ps = {str(s).lower() for s in (raw_ps or [])}
+            code_secs.setdefault(nc, set()).update(ps)
+            all_secs.update(ps)
+            if nc == ts:
                 inspected_code = True
-            if "f10" in secs:
-                viewed_f10 = True
-            if "chips" in secs:
-                viewed_chips = True
-            if "news" in secs:
-                viewed_news = True
+    for rec in trace_records:
+        codes = [normalize_ts_code(c) for c in (rec.get("ts_codes") or []) if normalize_ts_code(c)]
+        secs = {str(s).lower() for s in (rec.get("sections") or [])}
+        tool = str(rec.get("tool") or "")
+        for c_item in codes:
+            code_secs.setdefault(c_item, set()).update(secs)
+            all_secs.update(secs)
+            if c_item == ts and tool in ("get_stock_brief", "compare_stocks", "get_backtest_bars", "wake_inline_push", "replay_inline_pulse"):
+                inspected_code = True
         if tool == "get_news_brief":
-            viewed_news = True
+            global_news = True
+
+    t_secs = code_secs.get(ts, set())
+    viewed_f10, viewed_chips, viewed_news = ("f10" in t_secs), ("chips" in t_secs), ("news" in t_secs or global_news)
 
     flags: list[str] = []
     details: list[str] = []
@@ -357,18 +367,27 @@ def check_evidence_fingerprint(
         else:
             flags.append("HALLUCINATED_REASON")
             details.append(f"未先调用 get_stock_brief/compare_stocks 侦查 {ts} 即发起买入")
-    if _F10_CLAIM_RE.search(text_all) and not viewed_f10:
+
+    thesis_s = str(thesis or "")
+    rej_pairs = [
+        (str(r.get("reason") or ""), code_secs.get(rc, set()) if (rc := normalize_ts_code(str(r.get("ts_code") or r.get("code") or ""))) else all_secs)
+        for r in (rejected_candidates or []) if isinstance(r, dict)
+    ]
+    f10_miss = (_F10_CLAIM_RE.search(thesis_s) and not viewed_f10) or any(_F10_CLAIM_RE.search(txt) and "f10" not in rs for txt, rs in rej_pairs)
+    news_miss = (_NEWS_CLAIM_RE.search(thesis_s) and not viewed_news) or any(_NEWS_CLAIM_RE.search(txt) and not ("news" in rs or global_news) for txt, rs in rej_pairs)
+    chips_miss = (_CHIPS_CLAIM_RE.search(thesis_s) and not viewed_chips) or any(_CHIPS_CLAIM_RE.search(txt) and "chips" not in rs for txt, rs in rej_pairs)
+    if f10_miss:
         if "HALLUCINATED_REASON" not in flags:
             flags.append("HALLUCINATED_REASON")
-        details.append("论据引用 ROE/PE/PB/财务/F10 指标，但本回合未查该标的 F10（或受流派屏蔽）")
-    if _NEWS_CLAIM_RE.search(text_all) and not viewed_news:
+        details.append("论据引用 ROE/PE/PB/财务/F10 指标，但本回合未查对应标的 F10（或受流派屏蔽）")
+    if news_miss:
         if "HALLUCINATED_REASON" not in flags:
             flags.append("HALLUCINATED_REASON")
-        details.append("论据引用公告/快讯/消息面，但本回合未查该标的快讯")
-    if _CHIPS_CLAIM_RE.search(text_all) and not viewed_chips:
+        details.append("论据引用公告/快讯/消息面，但本回合未查对应标的快讯")
+    if chips_miss:
         if "HALLUCINATED_REASON" not in flags:
             flags.append("HALLUCINATED_REASON")
-        details.append("论据引用筹码峰/获利盘，但本回合未查筹码分布")
+        details.append("论据引用筹码峰/获利盘，但本回合未查对应标的筹码分布")
 
     return {
         "hallucinated": bool(flags),

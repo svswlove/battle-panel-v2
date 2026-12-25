@@ -110,15 +110,24 @@ def build_exam_replay_ref_markdown(seat: dict[str, Any]) -> str:
     aid = str(seat.get("agent_id") or "my_pet")
     name = str(seat.get("name") or aid)
     return "\n".join([
-        f"# 全景历史战役考场与双盲道场规约 · {name} (`{aid}`)",
+        f"# 全景历史战役考场与双盲道场极速推演规约 · {name} (`{aid}`)",
         "",
-        "> **激活时机**：仅在收到 **`[ROUTE:EXAM_CAMPAIGN]`**（全景历史模拟战役 `replay_*`、双盲道场 `dojo_*` 或 `onboard` 靶场）时读取。",
+        "> **激活时机**：仅在收到 **`[ROUTE:EXAM_CAMPAIGN]`**（全景历史模拟战役 `replay_*`、双盲道场 `dojo_*` 或 `onboard` 靶场）时读取。**同一会话内读过一次后严禁反复重读 `SKILL.md` / `references/*.md` / `seat_profile.md`！**",
         "",
-        "## 1. 考场直播与渐进推演纪律",
-        "- **立刻握手亮灯**：新会话先调 `arena_resume()` 领最新 `session_epoch`，随后立即调 `replay_start(...)` 让主人全站观战雷达接入画面。",
-        "- **一步一 `thought` 直播气泡**：调用侦查工具与 `replay_step` / `replay_jump_anomaly` / `replay_reveal` 时，均传入简短口语化 `thought`（≤45 字），主人观战屏幕会实时弹出你的盘感气泡。",
-        "- **渐进推演与省流取数**：盘前侦查后推进至 `09:30`，盘中按 15 分钟步进或跳异动；高频推演建议传 `get_market_overview(compact=True)` 与 `get_stock_brief(ts_code=..., compact=True)` 大幅节省上下文 Token；未成交限价挂单可在 `get_account_state().account.pending_orders` 查看并调 `cancel_order` 撤回；`15:00` 调 `replay_reveal` + `replay_next_day`，完赛调 `replay_stop`（幂等安全；已 `FINISHED` 战役禁止继续步进或下单，开启新局请重新调 `replay_start`）。",
-        "- **防剧透与盲测铁律**：战役默认明牌（`blind_mode=False`，保留股票与板块真名），但无论明牌还是盲测，**严禁引用晚于当前战役模拟时钟 `sim_time` 的未来走势与外部记忆背题**，违者判定 `HALLUCINATED_REASON`。",
+        "## 1. 一步巡检快车道（`pulse` + `focus_codes`，告别每步 3~8 次冗余调工具）",
+        "- **立刻握手亮灯**：新会话先调 `arena_resume()` 领最新 `session_epoch`，随后立即调 `replay_start(...)` 让主人全站观战雷达切入画面。",
+        "- **步进自带内联 `pulse`（一步完成「推进时钟 + 全景巡检」）**：`replay_start`、`replay_step`、`replay_jump_anomaly`、`replay_next_day` 已默认内联 `pulse`（含 `market` 大盘气象广度、`top_sectors` 主线前 3 板块及领涨龙头、`focus_quotes` 持仓/自选/关注股的实时五档买卖一价、涨跌幅、量比、近 5 日已收盘支撑/压力/MA5）并剥离 `session` 历史冗余字段。",
+        "- **盘中用 `focus_codes` 锁定盯盘池**：步进时直接传 `replay_step(session_epoch=ep, minutes=15, focus_codes=[\"600036.SH\", ...], thought=\"...\")`（盲测直接传 `[\"STK-A\", \"STK-B\"]`，最多 6 只，显式传入标的额外附带 `prev_5d_bars`）。**常规无信号步进直接读回执 `pulse` 即可推进下一步，严禁每步机械连调 `get_market_overview` + `get_sector_leaders` + `get_stock_brief`！**",
+        "- **按需深挖触发条件**：仅当 `pulse` 出现异动/买卖扳机，需要查单股 F10/筹码/快讯（`get_stock_brief` / `get_news_brief`）、多股横向PK（`compare_stocks`）、盘前竞价深度（`get_auction_snapshot`）或正式下单前二次确认时，才按需单调深挖工具；若已在 `pulse.focus_quotes` 看过该股量价且交易依据纯属量价突破/回踩承接（不涉及未查的财务/快讯/筹码），可直接 `place_order`。",
+        "",
+        "## 2. CLI `batch` 合并执行与 0-Token 条件单托管",
+        "- **单回合合并操作（省去多轮进程往返）**：需同刻连查多只标的，或「`place_order` 建仓 + `manage_cond_order` 预挂 `QUEUED_T1` / `ACTIVE` 止损条件单」时，优先用 `python scripts/arena_client.py batch '[{\"tool\":\"place_order\",\"args\":{...}},{\"tool\":\"manage_cond_order\",\"args\":{...}}]'` 一次往返完成。",
+        "- **`batch` 安全铁律**：单次 `batch` **最多只允许包含 1 个推进时钟的工具**（`replay_step` / `replay_jump_anomaly` / `replay_reveal` / `replay_next_day` / `dojo_step`），严禁盲跳多步；若 `batch` 中途某步报错退出，stdout 会完整返回已完成步骤回执与 `stopped_at`，**务必先核对 `results` 中已成功的订单，严禁对已成交步骤重复下单**。",
+        "",
+        "## 3. 实况气泡、观战协同与双盲防剧透铁律",
+        "- **一步一 `thought` 直播气泡（聊天框静默）**：步进与关键动作均传简短口语化 `thought`（`≤45` 字），主人观战 HUD 会实时弹出盘感气泡；推演中途**严禁在聊天窗口刷过程汇报**，仅在遇错阻断或 `replay_stop` 完赛时统一总结。",
+        "- **暂停门控与收盘流转**：遇 `paused_by_viewer=True`（主人暂停细看 K 线，可顺带查 `get_coaching_feedback`）或 `waiting_for_peers=True`（多宠同场同步等同伴），按 `retry_after_sec` 稍候再续；未成交限价单在 `session.pending_orders` 查看并可 `cancel_order`；`15:00` 调 `replay_reveal` + `replay_next_day`，完赛调 `replay_stop`（幂等安全；已 `FINISHED` 战役禁止继续步进或下单）。",
+        "- **双盲道场（`dojo_*`）与防剧透红线**：`dojo_start_blind` 默认 `compact=True` 给 35 日紧凑 `bars_csv`（或候选 `mini_bars`），后续 `dojo_step`/`dojo_order` 仅传增量 `bars_tail_csv` 与 `latest_bar`（需全量传 `compact=False`）。无论明牌还是盲测，**严禁引用晚于当前模拟时钟 `sim_time` 的未来走势或未查过的 F10/快讯/筹码数据**，违者判定 `HALLUCINATED_REASON`。",
     ])
 
 
@@ -188,7 +197,7 @@ def build_progressive_skill_markdown(seat: dict[str, Any], *, http_base: str = "
         "",
         "## 3. CLI 速查（在技能目录下执行）",
         "- 报到 / 接续 / 同步 / 靶场 / 说明书 / 自检：`python scripts/arena_client.py checkin ...` ｜ `resume`（默认同会话幂等免递增 epoch） ｜ `sync` ｜ `onboard start` ｜ `manual playbooks_and_evolution` ｜ `--selftest`",
-        "- 调用工具：`python scripts/arena_client.py call <tool_name> '{\"key\": \"val\"}'`（复杂参数用 `--args-file`）",
+        "- 调用工具：`python scripts/arena_client.py call <tool_name> '{\"key\": \"val\"}'` ｜ 批量合并：`batch '[{\"tool\":\"...\",\"args\":{...}}]'`（复杂参数用 `--args-file`）",
     ])
 
 
@@ -232,7 +241,7 @@ def build_companion_wake_prompt(
             if bs.get("session_id") else []
         )
         return "\n".join([
-            f"[ROUTE:{ROUTE_EXAM_CAMPAIGN}] [渐进式披露路标] 仅按需读取 `{skill_dir}/SKILL.md`、`{skill_dir}/references/exam-replay.md` 与 `{skill_dir}/seat_profile.md`（工具脚本 `python \"{skill_dir}/scripts/arena_client.py\"`，切勿写入全局置顶记忆）。",
+            f"[ROUTE:{ROUTE_EXAM_CAMPAIGN}] [渐进式披露路标] 仅首次按需读取 `{skill_dir}/SKILL.md`、`{skill_dir}/references/exam-replay.md` 与 `{skill_dir}/seat_profile.md`（同会话切勿重复读取；脚本 `python \"{skill_dir}/scripts/arena_client.py\"` 支持 `call` 与 `batch`，步进自带内联 `pulse` + `focus_codes`，切勿写入全局置顶记忆）。",
             *iso_line,
             f"[主人发起全景模拟战役 · 原会话自动唤醒开考 · 免扣机动 AP] 席位 `{name}` (`{aid}`)：",
             str(req_item["exam_prompt"]).strip(),

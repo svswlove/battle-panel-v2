@@ -394,71 +394,38 @@ def build_mcp_server(service: ArenaService, *, default_token: str | None = None)
 
     @mcp.tool()
     def dojo_start_blind(
-        session_epoch: int,
-        scenario: str = "mainline_seat",
-        target_days: int | None = None,
-        initial_cash: float = 500000.0,
-        seed: int | None = None,
-        token: str | None = None,
+        session_epoch: int, scenario: str = "mainline_seat", target_days: int | None = None,
+        initial_cash: float = 500000.0, seed: int | None = None, compact: bool = True, token: str | None = None,
     ) -> dict[str, Any]:
-        """发起双盲道场快测（mainline_seat / high_fade / mistake_retest / random_blind 等）。"""
-        return _run(
-            "dojo_start_blind", token, session_epoch=session_epoch, scenario=scenario,
-            target_days=target_days, initial_cash=initial_cash, seed=seed,
-        )
+        """发起双盲道场快测（mainline_seat / high_fade / mistake_retest / random_blind 等；默认 compact=True 给紧凑 CSV 历史窗口）。"""
+        return _run("dojo_start_blind", token, session_epoch=session_epoch, scenario=scenario, target_days=target_days, initial_cash=initial_cash, seed=seed, compact=compact)
 
     @mcp.tool()
     def dojo_step(
-        session_epoch: int,
-        dojo_uid: str,
-        step: str = "1d",
-        minutes: int | None = None,
-        target_time: str | None = None,
-        pass_action: bool = False,
-        allocations: dict[str, float] | None = None,
-        reason: str = "",
-        token: str | None = None,
+        session_epoch: int, dojo_uid: str, step: str = "1d", minutes: int | None = None,
+        target_time: str | None = None, pass_action: bool = False, allocations: dict[str, float] | None = None,
+        reason: str = "", compact: bool = True, token: str | None = None,
     ) -> dict[str, Any]:
-        """推进本人双盲道场局（支持 PASS 空仓或主线多票快进）。"""
-        return _run(
-            "dojo_step", token, session_epoch=session_epoch, dojo_uid=dojo_uid, step=step,
-            minutes=minutes, target_time=target_time, pass_action=pass_action,
-            allocations=allocations, reason=reason,
-        )
+        """推进本人双盲道场局（默认 compact=True 仅回传增量尾部 K 线，免除每步 240 根字典重传）。"""
+        return _run("dojo_step", token, session_epoch=session_epoch, dojo_uid=dojo_uid, step=step, minutes=minutes, target_time=target_time, pass_action=pass_action, allocations=allocations, reason=reason, compact=compact)
 
     @mcp.tool()
     def dojo_order(
-        session_epoch: int,
-        dojo_uid: str,
-        side: str = "BUY",
-        thesis: str = "",
-        stop_loss_1r: float | None = None,
-        candidate_id: str | None = None,
-        qty: int | None = None,
-        position_pct: float | None = None,
-        weight: float | None = None,
-        order_type: str = "market",
-        price: float | None = None,
-        rejected_candidates: list[dict[str, Any]] | None = None,
-        token: str | None = None,
+        session_epoch: int, dojo_uid: str, side: str = "BUY", thesis: str = "", stop_loss_1r: float | None = None,
+        candidate_id: str | None = None, qty: int | None = None, position_pct: float | None = None,
+        weight: float | None = None, order_type: str = "market", price: float | None = None,
+        rejected_candidates: list[dict[str, Any]] | None = None, compact: bool = True, token: str | None = None,
     ) -> dict[str, Any]:
-        """在本人双盲道场局下单或分配主线卡位权重。"""
-        return _run(
-            "dojo_order", token, session_epoch=session_epoch, dojo_uid=dojo_uid, side=side,
-            thesis=thesis, stop_loss_1r=stop_loss_1r, candidate_id=candidate_id, qty=qty,
-            position_pct=position_pct, weight=weight, order_type=order_type, price=price,
-            rejected_candidates=rejected_candidates,
-        )
+        """在本人双盲道场局下单或分配主线卡位权重（默认 compact=True 增量裁剪会话）。"""
+        return _run("dojo_order", token, session_epoch=session_epoch, dojo_uid=dojo_uid, side=side, thesis=thesis, stop_loss_1r=stop_loss_1r, candidate_id=candidate_id, qty=qty, position_pct=position_pct, weight=weight, order_type=order_type, price=price, rejected_candidates=rejected_candidates, compact=compact)
 
     @mcp.tool()
     def dojo_reveal(
-        session_epoch: int,
-        dojo_uid: str,
-        allocations: dict[str, float] | None = None,
-        token: str | None = None,
+        session_epoch: int, dojo_uid: str, allocations: dict[str, float] | None = None,
+        compact: bool = True, token: str | None = None,
     ) -> dict[str, Any]:
-        """破壁揭晓本人双盲道场局，获取评分与复盘报告。"""
-        return _run("dojo_reveal", token, session_epoch=session_epoch, dojo_uid=dojo_uid, allocations=allocations)
+        """破壁揭晓本人双盲道场局，获取评分与复盘报告（默认 compact=True）。"""
+        return _run("dojo_reveal", token, session_epoch=session_epoch, dojo_uid=dojo_uid, allocations=allocations, compact=compact)
 
     # ---------------- E. 全景时光机战役（7 工具）与自主进化工具 ----------------
     register_replay_tools(mcp, _run)

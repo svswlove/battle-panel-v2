@@ -105,10 +105,12 @@ def normalize_semi_blind_price(spec: dict[str, Any] | None, ts_code: str, val: A
         return val
     code = normalize_ts_code(ts_code) or str(ts_code or "")
     bp_map = spec.setdefault("code_base_price", {})
+    locked_map = spec.setdefault("code_bp_locked", {})
     bp = bp_map.get(code)
-    if (not bp or float(bp) <= 0) and base_price and float(base_price) > 0:
+    if base_price and float(base_price) > 0 and (not bp or float(bp) <= 0 or not locked_map.get(code)):
         bp = float(base_price)
         bp_map[code] = bp
+        locked_map[code] = True
     elif (not bp or float(bp) <= 0) and float(val) > 0:
         bp = float(val)
         bp_map[code] = bp
@@ -376,11 +378,13 @@ def _mask_dict(spec: dict[str, Any], obj: dict[str, Any], *, cur_day: int | None
     is_sector_item = is_sector_ctx or ("mainline_score" in obj) or ("echelon_health" in obj) or (str(raw_code or "").endswith(".TI"))
     is_f10_obj = ("eps_forecast" in obj) or ("pe_ttm" in obj) or ("float_mcap" in obj) or ("holder_report" in obj)
     code_alias = ""
-    if raw_code and isinstance(raw_code, str):
-        if is_sector_item:
+    if is_sector_item:
+        if raw_code and isinstance(raw_code, str):
             code_alias = register_sector(spec, raw_code, raw_name)
-        elif normalize_ts_code(raw_code):
-            code_alias = register_code(spec, raw_code, raw_name)
+        elif raw_name:
+            code_alias = register_sector_name(spec, raw_name)
+    elif raw_code and isinstance(raw_code, str) and normalize_ts_code(raw_code):
+        code_alias = register_code(spec, raw_code, raw_name)
     if isinstance(obj.get("codes"), list):
         raw_names_arr = obj.get("names") if isinstance(obj.get("names"), list) else []
         for idx, c_item in enumerate(obj["codes"]):
@@ -460,10 +464,18 @@ def _mask_dict(spec: dict[str, Any], obj: dict[str, Any], *, cur_day: int | None
         out["echelon_tag"] = format_anonymous_echelon_tag(spec, obj, code_alias)
     if spec.get("semi_blind") and raw_code and not is_sector_item and normalize_ts_code(str(raw_code)):
         real_c = normalize_ts_code(str(raw_code))
-        bp_seed = obj.get("prev_close") or obj.get("open") or obj.get("close") or obj.get("last")
-        for pk in ("open", "high", "low", "close", "last", "prev_close", "limit_up", "limit_down", "last_price", "avg_cost", "stop_loss_1r"):
+        bp_seed = obj.get("prev_close") or obj.get("pre_close") or obj.get("open") or obj.get("close") or obj.get("last") or obj.get("last_price")
+        if not bp_seed and isinstance(obj.get("prev_5d_bars"), list):
+            bp_seed = next((b.get("close") or b.get("open") for b in reversed(obj["prev_5d_bars"]) if isinstance(b, dict) and (b.get("close") or b.get("open"))), None)
+        bp_num = float(bp_seed) if bp_seed else None
+        for pk in ("open", "high", "low", "close", "last", "prev_close", "pre_close", "limit_up", "limit_down", "last_price", "avg_cost", "stop_loss_1r", "bid1", "ask1", "support_5d", "resistance_5d", "ma5"):
             if pk in out and isinstance(out[pk], (int, float)) and not isinstance(out[pk], bool):
-                out[pk] = normalize_semi_blind_price(spec, real_c, out[pk], base_price=float(bp_seed) if bp_seed else None)
+                out[pk] = normalize_semi_blind_price(spec, real_c, out[pk], base_price=bp_num)
+        for bar_row in (out.get("prev_5d_bars") if isinstance(out.get("prev_5d_bars"), list) else []):
+            if isinstance(bar_row, dict):
+                for bpk in ("open", "high", "low", "close"):
+                    if bpk in bar_row and isinstance(bar_row[bpk], (int, float)) and not isinstance(bar_row[bpk], bool):
+                        bar_row[bpk] = normalize_semi_blind_price(spec, real_c, bar_row[bpk], base_price=bp_num)
     return out
 
 

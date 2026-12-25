@@ -34,14 +34,18 @@ def register_replay_tools(mcp: Any, run_fn: Callable[..., dict[str, Any]]) -> No
         watchlist: list[str] | None = None,
         blind_mode: bool = False,
         strict_date: bool = False,
+        focus_codes: list[str] | None = None,
+        compact: bool = True,
+        include_pulse: bool = True,
         thought: str = "",
         token: str | None = None,
     ) -> dict[str, Any]:
-        """开启独立全景时光机战役（恒传 set_active=False 绝不抢占人类全局时光机；非交易日起始默认顺延并透传 auto_rolled_from/notice，传 strict_date=True 严格校验；支持 blind_mode 与 thought）。"""
+        """开启独立全景时光机战役（恒传 set_active=False；默认内联 pulse 盘前气象/Top3主线/焦点盘口并精简 session；支持 focus_codes、blind_mode 与 thought）。"""
         return run_fn(
             "replay_start", token, session_epoch=session_epoch, start_date=start_date,
             preset_id=preset_id, campaign_days=campaign_days, initial_cash=initial_cash,
-            name=name, watchlist=watchlist, blind_mode=blind_mode, strict_date=strict_date, thought=thought,
+            name=name, watchlist=watchlist, blind_mode=blind_mode, strict_date=strict_date,
+            focus_codes=focus_codes, compact=compact, include_pulse=include_pulse, thought=thought,
         )
 
     @mcp.tool()
@@ -53,14 +57,18 @@ def register_replay_tools(mcp: Any, run_fn: Callable[..., dict[str, Any]]) -> No
         target_time: str | None = None,
         ignore_breakpoints: bool = False,
         auto_pause: bool = True,
+        focus_codes: list[str] | None = None,
+        compact: bool = True,
+        include_pulse: bool = True,
         thought: str = "",
         token: str | None = None,
     ) -> dict[str, Any]:
-        """按分钟数、时段或目标时刻推进全景战役时钟（建议配合 thought 附一句当前盘面判断供主人实况观战）。"""
+        """推进全景战役时钟并一步内联 pulse（大盘气象+Top3主线+持仓/focus_codes 盘口，最多6只；支持盲测 STK-* 代号与 ≤45 字 thought 直播气泡）。"""
         return run_fn(
             "replay_step", token, session_epoch=session_epoch, replay_uid=replay_uid,
             minutes=minutes, step=step, target_time=target_time,
-            ignore_breakpoints=ignore_breakpoints, auto_pause=auto_pause, thought=thought,
+            ignore_breakpoints=ignore_breakpoints, auto_pause=auto_pause,
+            focus_codes=focus_codes, compact=compact, include_pulse=include_pulse, thought=thought,
         )
 
     @mcp.tool()
@@ -69,34 +77,45 @@ def register_replay_tools(mcp: Any, run_fn: Callable[..., dict[str, Any]]) -> No
         replay_uid: str = "",
         amp_pct: float = 1.5,
         vol_mult: float = 3.0,
+        focus_codes: list[str] | None = None,
+        compact: bool = True,
+        include_pulse: bool = True,
         thought: str = "",
         token: str | None = None,
     ) -> dict[str, Any]:
-        """一键跳转到当日下一个盘中异动/脉冲/炸板/快讯断点（可传 thought 汇报盯盘意图）。"""
+        """一键跳转到当日下一个盘中异动/脉冲/炸板/快讯断点并内联 pulse（自动纳入异动标的与 focus_codes，可传 thought）。"""
         return run_fn(
             "replay_jump_anomaly", token, session_epoch=session_epoch, replay_uid=replay_uid,
-            amp_pct=amp_pct, vol_mult=vol_mult, thought=thought,
+            amp_pct=amp_pct, vol_mult=vol_mult,
+            focus_codes=focus_codes, compact=compact, include_pulse=include_pulse, thought=thought,
         )
 
     @mcp.tool()
     def replay_reveal(
         session_epoch: int,
         replay_uid: str = "",
+        compact: bool = True,
         thought: str = "",
         token: str | None = None,
     ) -> dict[str, Any]:
-        """收盘破壁揭晓当日盈亏与纪律审计评分（多日盲测未到终日保持盲测罩防剧透；可传 thought 总结今日得失）。"""
-        return run_fn("replay_reveal", token, session_epoch=session_epoch, replay_uid=replay_uid, thought=thought)
+        """收盘破壁揭晓当日盈亏与纪律审计评分（默认 compact=True 剥离重复 reveal_data 并裁剪超长正文；多日盲测未到终日保持盲测罩防剧透）。"""
+        return run_fn("replay_reveal", token, session_epoch=session_epoch, replay_uid=replay_uid, compact=compact, thought=thought)
 
     @mcp.tool()
     def replay_next_day(
         session_epoch: int,
         replay_uid: str = "",
+        focus_codes: list[str] | None = None,
+        compact: bool = True,
+        include_pulse: bool = True,
         thought: str = "",
         token: str | None = None,
     ) -> dict[str, Any]:
-        """推进全景战役至下一个历史交易日 08:30 盘前晨读（自动完成 T+1 解锁与除权除息结转）。"""
-        return run_fn("replay_next_day", token, session_epoch=session_epoch, replay_uid=replay_uid, thought=thought)
+        """推进全景战役至下一个历史交易日 08:30 盘前晨读（自动完成 T+1 解锁与除权结转，并内联新一日盘前 pulse）。"""
+        return run_fn(
+            "replay_next_day", token, session_epoch=session_epoch, replay_uid=replay_uid,
+            focus_codes=focus_codes, compact=compact, include_pulse=include_pulse, thought=thought,
+        )
 
     @mcp.tool()
     def replay_stop(

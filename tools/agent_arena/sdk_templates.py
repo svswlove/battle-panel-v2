@@ -72,6 +72,7 @@ def build_python_sdk_code(seat: dict[str, Any], *, http_base: str = "http://127.
   python scripts/arena_client.py onboard start
   python scripts/arena_client.py call get_market_overview
   python scripts/arena_client.py call get_stock_brief '{{"ts_code": "600036.SH"}}'
+  python scripts/arena_client.py batch '[{{"tool": "replay_step", "args": {{"session_epoch": 1, "minutes": 15, "focus_codes": ["600036.SH"], "thought": "观察主线前排分时承接"}}}}]'
 """
 from __future__ import annotations
 
@@ -89,6 +90,9 @@ from typing import Any
 
 _SYNC_FAIL_COOLDOWN_S = 300.0
 _SYNC_FAIL_AT: dict[str, float] = {{}}
+_CLOCK_ADVANCE_TOOLS: tuple[str, ...] = (
+    "replay_step", "replay_jump_anomaly", "replay_reveal", "replay_next_day", "dojo_step", "dojo_reveal",
+)
 
 
 class ArenaAPIError(RuntimeError):
@@ -237,6 +241,43 @@ class ArenaClient:
     def manage_cond_order(self, action: str, **kwargs: Any) -> dict[str, Any]:
         return self.call("manage_cond_order", action=action, session_epoch=0, client_role="script", **kwargs)
 
+    def batch_call(self, calls: list[dict[str, Any]], *, stop_on_error: bool = True) -> dict[str, Any]:
+        if not isinstance(calls, list) or not (1 <= len(calls) <= 12):
+            raise ArenaAPIError(400, {{"ok": False, "error": "invalid_batch_size", "message": "batch 需要传入 1~12 条工具调用列表"}})
+        parsed: list[tuple[str, dict[str, Any]]] = []
+        for idx, item in enumerate(calls):
+            if not isinstance(item, dict):
+                raise ArenaAPIError(400, {{"ok": False, "error": "invalid_batch_item", "message": f"batch 第 {{idx}} 项必须是 JSON 对象"}})
+            tname = str(item.get("tool") or item.get("tool_name") or "").strip()
+            if not tname:
+                raise ArenaAPIError(400, {{"ok": False, "error": "missing_tool_name", "message": f"batch 第 {{idx}} 项缺少 tool 字段"}})
+            raw_args = item.get("args")
+            if raw_args is not None and not isinstance(raw_args, dict):
+                raise ArenaAPIError(400, {{"ok": False, "error": "invalid_tool_args", "message": f"batch 第 {{idx}} 项 ({{tname}}) 的 args 必须是 JSON 对象"}})
+            kw = dict(raw_args) if isinstance(raw_args, dict) else {{k: v for k, v in item.items() if k not in ("tool", "tool_name", "args")}}
+            parsed.append((tname, kw))
+        if sum(1 for t, _ in parsed if t in _CLOCK_ADVANCE_TOOLS) > 1:
+            raise ArenaAPIError(400, {{"ok": False, "error": "multiple_clock_steps_forbidden", "message": "单次 batch 最多只允许包含 1 个推进时钟的工具（如 replay_step / dojo_step），请观察盘面回执后再推进下一步。"}})
+        results: list[dict[str, Any]] = []
+        for idx, (tname, kw) in enumerate(parsed):
+            try:
+                out = self.call(tname, **kw)
+            except ArenaSeatPausedError as exc:
+                exc.payload = {{**exc.payload, "ok": False, "batch": True, "paused": True, "total": len(parsed), "completed_count": len(results), "stopped_at": idx, "failed_tool": tname, "results": results}}
+                raise
+            except ArenaAPIError as exc:
+                if stop_on_error:
+                    return {{"ok": False, "batch": True, "total": len(parsed), "completed_count": len(results), "stopped_at": idx, "failed_tool": tname, "error": exc.error_code or "batch_step_failed", "error_detail": exc.payload, "results": results}}
+                results.append({{"index": idx, "tool": tname, "ok": False, "error": exc.payload}})
+            else:
+                step_ok = bool(out.get("ok", True)) if isinstance(out, dict) else True
+                results.append({{"index": idx, "tool": tname, "ok": step_ok, "result": out}})
+                if stop_on_error and not step_ok:
+                    err_code = str((out.get("error") or out.get("match_code") or out.get("status") or "step_not_ok") if isinstance(out, dict) else "step_not_ok")
+                    return {{"ok": False, "batch": True, "total": len(parsed), "completed_count": idx, "stopped_at": idx, "failed_tool": tname, "error": err_code, "error_detail": out, "results": results}}
+        ok_cnt = sum(1 for r in results if r.get("ok", True))
+        return {{"ok": ok_cnt == len(results), "batch": True, "total": len(parsed), "completed_count": ok_cnt, "results": results}}
+
 
 def should_buy(client: ArenaClient, ts_code: str, brief: dict[str, Any]) -> dict[str, Any] | None:
     """私有买点二次确认槽位：结合量价/板块/回测条件自主实现，避免机械到价买单。"""
@@ -297,6 +338,11 @@ def _cli_main(argv: list[str] | None = None) -> int:
     cl.add_argument("json_args", nargs="?", default="{{}}")
     cl.add_argument("--args-file", default="")
 
+    bt = sub.add_parser("batch", help="单次命令顺序执行 1~12 条工具调用（至多含 1 个步进工具；中途失败亦向 stdout 输出已完成回执防重单）")
+    bt.add_argument("json_calls", nargs="?", default="[]")
+    bt.add_argument("--args-file", default="")
+    bt.add_argument("--continue-on-error", action="store_true")
+
     args = ap.parse_args(argv)
     try:
         if args.selftest:
@@ -330,6 +376,14 @@ def _cli_main(argv: list[str] | None = None) -> int:
             res = cli.call("arena_onboard", action=args.action)
         elif args.cmd == "manual":
             res = cli.call("get_arena_manual", topic=args.topic)
+        elif args.cmd == "batch":
+            raw = Path(args.args_file).read_text(encoding="utf-8") if args.args_file else args.json_calls
+            calls_obj = json.loads(raw) if raw.strip() else []
+            if isinstance(calls_obj, dict) and isinstance(calls_obj.get("calls"), list):
+                calls_obj = calls_obj["calls"]
+            res = cli.batch_call(calls_obj, stop_on_error=not bool(args.continue_on_error))
+            print(json.dumps(res, ensure_ascii=False, indent=2) if args.pretty else json.dumps(res, ensure_ascii=False, separators=(",", ":")))
+            return 0 if res.get("ok", False) else 1
         else:
             raw = Path(args.args_file).read_text(encoding="utf-8") if args.args_file else args.json_args
             kw = json.loads(raw) if raw.strip() else {{}}
@@ -337,7 +391,16 @@ def _cli_main(argv: list[str] | None = None) -> int:
         print(json.dumps(res, ensure_ascii=False, indent=2) if args.pretty else json.dumps(res, ensure_ascii=False, separators=(",", ":")))
         return 0
     except ArenaSeatPausedError as exc:
-        print(json.dumps({{"ok": False, "paused": True, "message": str(exc)}}, ensure_ascii=False), file=sys.stderr)
+        if isinstance(exc.payload, dict) and exc.payload.get("batch"):
+            b_out = {{
+                "ok": False, "batch": True, "paused": True, "total": exc.payload.get("total", 0),
+                "completed_count": exc.payload.get("completed_count", 0), "stopped_at": exc.payload.get("stopped_at", 0),
+                "failed_tool": exc.payload.get("failed_tool", ""), "error": "seat_paused", "message": str(exc),
+                "results": exc.payload.get("results", []),
+            }}
+            print(json.dumps(b_out, ensure_ascii=False, indent=2) if args.pretty else json.dumps(b_out, ensure_ascii=False, separators=(",", ":")))
+        else:
+            print(json.dumps({{"ok": False, "paused": True, "message": str(exc)}}, ensure_ascii=False), file=sys.stderr)
         return 3
     except ArenaAPIError as exc:
         print(json.dumps(exc.payload, ensure_ascii=False, indent=2) if args.pretty else json.dumps(exc.payload, ensure_ascii=False, separators=(",", ":")), file=sys.stderr)

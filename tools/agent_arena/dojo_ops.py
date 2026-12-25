@@ -6,6 +6,7 @@ from typing import Any
 
 from tools.agent_arena.auth import ArenaForbiddenError, ArenaValidationError, AuthManager
 from tools.agent_arena.panel_client import PanelClient
+from tools.agent_arena.sim_context_pack import compact_dojo_session
 from tools.agent_arena.storage import ArenaStorage
 
 VALID_DOJO_SCENARIOS: tuple[str, ...] = (
@@ -43,6 +44,7 @@ def dojo_start_blind(
     target_days: int | None = None,
     initial_cash: float = 500000.0,
     seed: int | None = None,
+    compact: bool = True,
 ) -> dict[str, Any]:
     epoch = auth.require_write_epoch(seat, session_epoch)
     sc = str(scenario or "mainline_seat").strip()
@@ -79,7 +81,7 @@ def dojo_start_blind(
         event_type="TOOL_SCAN",
         payload={"tool": "dojo_start_blind", "scenario": sc, "dojo_uid": dojo_uid},
     )
-    out: dict[str, Any] = {"ok": True, "dojo_uid": dojo_uid, "scenario": sc, "session": res.get("session")}
+    out: dict[str, Any] = {"ok": True, "dojo_uid": dojo_uid, "scenario": sc, "session": compact_dojo_session(res.get("session"), stage="start", compact=compact)}
     if isinstance(seat.get("bound_session"), dict) and seat["bound_session"].get("session_id"):
         out["session_isolation_notice"] = "考场防污染提示：dojo_* 建议在独立练习会话执行，或结束后日切 arena_resume 保持实盘会话轻装。"
     return out
@@ -99,6 +101,7 @@ def dojo_step(
     pass_action: bool = False,
     allocations: dict[str, float] | None = None,
     reason: str = "",
+    compact: bool = True,
 ) -> dict[str, Any]:
     epoch = auth.require_write_epoch(seat, session_epoch)
     uid = _require_dojo_owner(seat, dojo_uid)
@@ -120,7 +123,7 @@ def dojo_step(
             event_type="ORDER_PASS",
             payload={"dojo_uid": uid, "step": payload["step"], "reason": str(reason or "道场空仓观望")},
         )
-    return {"ok": True, "dojo_uid": uid, "events": res.get("events") or [], "session": res.get("session")}
+    return {"ok": True, "dojo_uid": uid, "events": res.get("events") or [], "session": compact_dojo_session(res.get("session"), stage="step", compact=compact)}
 
 
 def dojo_order(
@@ -141,6 +144,7 @@ def dojo_order(
     order_type: str = "market",
     price: float | None = None,
     rejected_candidates: list[dict[str, Any]] | None = None,
+    compact: bool = True,
 ) -> dict[str, Any]:
     epoch = auth.require_write_epoch(seat, session_epoch)
     uid = _require_dojo_owner(seat, dojo_uid)
@@ -203,7 +207,7 @@ def dojo_order(
             event_type="ORDER_FILL",
             payload={"dojo_uid": uid, "status": res.get("status"), "allocations": res.get("allocations")},
         )
-    return {"ok": bool(res.get("ok", True)), "dojo_uid": uid, "status": res.get("status"), "allocations": res.get("allocations"), "session": res.get("session")}
+    return {"ok": bool(res.get("ok", True)), "dojo_uid": uid, "status": res.get("status"), "allocations": res.get("allocations"), "session": compact_dojo_session(res.get("session"), stage="order", compact=compact)}
 
 
 def dojo_reveal(
@@ -215,6 +219,7 @@ def dojo_reveal(
     session_epoch: int,
     dojo_uid: str,
     allocations: dict[str, float] | None = None,
+    compact: bool = True,
 ) -> dict[str, Any]:
     epoch = auth.require_write_epoch(seat, session_epoch)
     uid = _require_dojo_owner(seat, dojo_uid)
@@ -235,4 +240,4 @@ def dojo_reveal(
             "quadrant": reveal.get("quadrant"),
         },
     )
-    return {"ok": True, "dojo_uid": uid, "reveal": reveal, "session": res.get("session")}
+    return {"ok": True, "dojo_uid": uid, "reveal": reveal, "session": compact_dojo_session(res.get("session"), stage="reveal", compact=compact)}
