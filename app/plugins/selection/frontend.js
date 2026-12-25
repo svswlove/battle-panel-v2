@@ -210,8 +210,19 @@ export default {
         if (S.group === 'B1') P.ma = { ...(P.ma || {}), ...cur };
         savePrefs();
       };
+      const FBAR_POP_PANELS = new Set(['grade', 'pool', 'mcap', 'kdj', 'ma', 'pin', 'sig']);
+      const closeAllPops = (except) => {
+        if (except !== 'live' && S.liveMenu && typeof S.closeLiveMenu === 'function') S.closeLiveMenu();
+        if (except !== 'period' && S.periodMenu && S.histCtl) S.histCtl.closeMenu();
+        if (except !== 'slot' && S.slotsCtl) S.slotsCtl.closeMenu();
+        if (except !== 'sort' && S.sortOpen) { S.sortOpen = false; tb.paintSortBar(isEtf() ? COLS_ETF : undefined); }
+        if (except !== 'panel' && S.panel) { S.panel = ''; S.html.panels = null; S.html.gradePop = null; pr.paintPanels(); tb.paintFilterBar(); tb.paintTop(); }
+      };
+      S.closeAllPops = closeAllPops;
       const setPanel = (kind) => {
-        S.panel = (S.panel === kind) ? '' : kind;
+        const next = (S.panel === kind) ? '' : kind;
+        if (next) closeAllPops('panel');
+        S.panel = next;
         S.html.panels = null;
         if (S.panel !== 'grade') S.html.gradePop = null;
         pr.paintPanels(); tb.paintFilterBar(); tb.paintTop();
@@ -320,17 +331,17 @@ export default {
           const a = act.getAttribute('data-act');
           if (a === 'refresh') return isEtf() ? etfCtl.loadEtf(true) : (isPc() ? pcCtl.loadPc(true) : load());
           if (a === 'live') return liveCtl.liveRefresh();
-          if (a === 'live-menu') return liveCtl.openLiveMenu(act);
+          if (a === 'live-menu') { closeAllPops('live'); return liveCtl.openLiveMenu(act); }
           if (a === 'toggle-fbar') {
             S.fbarOpen = !S.fbarOpen;
             if (S.el.fbar) S.el.fbar.classList.toggle('is-collapsed', !S.fbarOpen);
-            if (!S.fbarOpen && S.panel === 'grade') setPanel('');
+            if (!S.fbarOpen && FBAR_POP_PANELS.has(S.panel)) setPanel('');
             tb.syncFilterToggle(isEtf() ? (S.el.stat ? S.el.stat.querySelectorAll('.sel-atag').length : 0) : activeFilterItems().length);
             if (!isEtf()) tb.paintStat();
             return;
           }
           if (a === 'toggle-regime') { S.regimeOpen = !S.regimeOpen; tb.paintRegimeBanner(); return; }
-          if (a === 'toggle-sort') { S.sortOpen = !S.sortOpen; tb.paintSortBar(isEtf() ? COLS_ETF : undefined); return; }
+          if (a === 'toggle-sort') { const nextSort = !S.sortOpen; if (nextSort) closeAllPops('sort'); S.sortOpen = nextSort; tb.paintSortBar(isEtf() ? COLS_ETF : undefined); return; }
         }
         const slot = t.closest('[data-slot]');
         if (slot) {
@@ -356,11 +367,11 @@ export default {
       });
       wrap.addEventListener('keydown', (ev) => { if (!isEtf()) pa.handleFilterKeydown(ev); });
 
-      S.onResize = () => { if (S.alive) { S.html.range = null; paintRows(); if (S.panel === 'grade' && pr.placeGradePop) pr.placeGradePop(); } };
+      S.onResize = () => { if (S.alive) { S.html.range = null; paintRows(); if (S.panel && S.panel !== 'slots' && pr.placeGradePop) pr.placeGradePop(); } };
       S.onDocClick = (ev) => {
-        if (!S.alive || root.hidden || S.panel !== 'grade') return;
+        if (!S.alive || root.hidden || !S.panel || S.panel === 'slots') return;
         const t = ev && ev.target;
-        if (t && t.closest && (t.closest('[data-grade-pop]') || t.closest('[data-panel="grade"]'))) return;
+        if (t && t.closest && (t.closest('[data-filter-pop]') || t.closest('[data-panel]'))) return;
         setPanel('');
       };
       S.onKeydown = (ev) => {

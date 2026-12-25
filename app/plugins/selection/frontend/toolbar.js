@@ -42,10 +42,11 @@ export function buildCardShell(root, S, div, btn) {
   const btnTop30Strats = Object.assign(btn('sel-pill-drop sel-top30-btn', '', { 'data-panel': 'top30strats', title: '自由勾选参与精选Top30的策略战法', 'aria-expanded': 'false' }), { hidden: true, innerHTML: '精选策略<span class="sel-caret">▾</span>' });
   const btnRegime = Object.assign(btn('sel-pill-tog sel-regime-btn', '纪律 ⓘ', { 'data-act': 'toggle-regime', title: '查看当前分组纪律与大盘防御说明', 'aria-expanded': 'false' }), { hidden: true });
   const stat = div('sel-stat', ''), sortBar = div('sel-sortbar'), fbar = div('sel-fbar is-collapsed'), panels = div('sel-panels'), regime = div('sel-regime-bar');
-  const gradePop = div('sel-grade-pop');
+  const gradePop = div('sel-grade-pop sel-fpop');
+  gradePop.setAttribute('data-filter-pop', '1');
   gradePop.setAttribute('data-grade-pop', '1');
   gradePop.setAttribute('role', 'dialog');
-  gradePop.setAttribute('aria-label', '等级筛选');
+  gradePop.setAttribute('aria-label', '筛选弹层');
   gradePop.hidden = true;
   ctrlbar.append(btnFilter, pcCtrl, btnTop30Strats, btnRegime, stat, sortBar);
   panels.hidden = regime.hidden = true;
@@ -200,7 +201,7 @@ export function createToolbarRenderer({ S, P, maOf, gfOf, groupOf, top30DefaultS
     if (!gs.length) S.el.tabs.innerHTML = '<span class="sel-hint">快照无分组。</span>';
   };
 
-  const dropPill = (on, panel, label, val, tip) => `<button type="button" class="sel-pill-drop${on ? ' on' : ''}${S.panel === panel ? ' open' : ''}" data-panel="${panel}" title="${esc(tip)}">${label} · <b>${esc(val)}</b><span class="sel-caret">▾</span></button>`;
+  const dropPill = (on, panel, label, val, tip) => { const open = S.panel === panel; return `<button type="button" class="sel-pill-drop${on ? ' on' : ''}${open ? ' open' : ''}" data-panel="${panel}" aria-expanded="${open ? 'true' : 'false'}" title="${esc(tip)}">${label} · <b>${esc(val)}</b><span class="sel-caret">▾</span></button>`; };
   const paintFilterBar = () => {
     const d = S.data || {}, gfNow = gfOf(S.group), mNow = maOf(S.group);
     const sigs = (d.group_sigs || {})[S.group] || [], sigSel = P.sigs && P.sigs[S.group], sigPart = Array.isArray(sigSel) && sigs.length > 1 && sigSel.length < sigs.length;

@@ -152,6 +152,7 @@ export function createHistoryController({ S, div, mountAnchoredMenu, load }) {
   };
   const openMenu = (anchorEl) => {
     if (S.periodMenu) { closeMenu(); return; }
+    if (typeof S.closeAllPops === 'function') S.closeAllPops('period');
     const ps = periodsOf(S), cur = activePeriodDateOf(S), m = div('sel-menu sel-period-menu');
     m.setAttribute('role', 'menu');
     m.setAttribute('aria-label', '历史选股期次');
@@ -187,7 +188,7 @@ export const HISTORY_CSS = [
   '.sel-pnav{display:inline-flex;align-items:center;gap:3px}.sel-pnav-step{padding:0 7px;min-width:24px;font-weight:700}.sel-pnav-pick{font-variant-numeric:tabular-nums}',
   '.sel-pnav-pick.is-hist{background:var(--warn-bg);border-color:color-mix(in srgb,var(--warn-solid) 48%,var(--border-color));color:var(--warn-ink,var(--warn));font-weight:600}',
   '.sel-pnav-lat{background:var(--accent-bg);border-color:color-mix(in srgb,var(--accent) 52%,var(--border-color));color:var(--accent-ink,var(--accent));font-weight:600;padding:0 8px}',
-  `.sel-period-menu{min-width:230px;max-height:320px;overflow-y:auto}.sel-period-item{display:flex;align-items:center;justify-content:space-between;gap:10px;width:100%;border:1px solid transparent;background:transparent;color:var(--fg);padding:6px 8px;border-radius:var(--radius-sm);font-family:inherit;font-size:0.73rem;cursor:pointer;font-variant-numeric:tabular-nums;${TR}}`,
+  `.sel-period-menu{min-width:230px;max-width:min(300px,calc(100vw - 16px));max-height:320px;overflow-y:auto}.sel-period-item{display:flex;align-items:center;justify-content:space-between;gap:10px;width:100%;border:1px solid transparent;background:transparent;color:var(--fg);padding:6px 8px;border-radius:var(--radius-sm);font-family:inherit;font-size:0.73rem;cursor:pointer;font-variant-numeric:tabular-nums;${TR}}`,
   '.sel-period-item:hover{background:var(--card2)}.sel-period-item.on{background:var(--accent-bg);color:var(--accent-ink,var(--accent));border-color:color-mix(in srgb,var(--accent) 42%,transparent)}',
   '.sel-period-tag{display:inline-block;margin-left:6px;padding:0 5px;border-radius:var(--radius-pill);background:var(--card2);color:var(--dim);font-style:normal;font-size:0.62rem;border:1px solid var(--line-soft)}.sel-period-item.on .sel-period-tag{background:var(--card);color:inherit}',
   '.sel-r .c.c-ep{display:flex;flex-direction:column;align-items:flex-end;justify-content:center;line-height:1.18}.sel-ep-px{font-weight:600;color:var(--fg-strong)}.sel-ep-dt{font-size:0.62rem;color:var(--dim)}',

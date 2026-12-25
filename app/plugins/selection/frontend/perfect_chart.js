@@ -233,8 +233,8 @@ export function createPcController({
     if (!inp) {
       box.innerHTML = `<div class="sel-seg" role="group" aria-label="完美图最低匹配度"><span class="sel-seg-lbl">匹配度</span>`
         + PC_MIN_PRESETS.map((v) => `<button type="button" class="sel-seg-btn${Math.abs(minVal - v) < 1e-9 ? ' on' : ''}" data-pc-min-preset="${v}">≥${v}%</button>`).join('')
-        + `</div><input type="number" class="sel-inp" min="40" max="95" step="5" data-pc-min value="${esc(String(minVal))}" aria-label="最低匹配度百分比" title="最低形态匹配度阈值（40%–95%）">`
-        + `<button type="button" class="sel-pill-tog${noDirty ? ' on' : ''}" data-pc-toggle="nodirty" title="排除含高位放量长阴/长上影等出货瑕疵的脏图"><span class="sel-dot"></span>排除脏图</button>`;
+        + `</div><span class="sel-pc-inp-wrap"><input type="number" class="sel-inp" min="40" max="95" step="5" data-pc-min value="${esc(String(minVal))}" aria-label="最低匹配度百分比" title="最低形态匹配度阈值（40%–95%）"><span class="sel-sub">%</span></span>`
+        + `<button type="button" class="sel-pill-tog${noDirty ? ' on' : ''}" data-pc-toggle="nodirty" aria-pressed="${noDirty ? 'true' : 'false'}" title="排除含高位放量长阴/长上影等出货瑕疵的脏图"><span class="sel-dot"></span>排除脏图</button>`;
       return;
     }
     const activeEl = typeof document !== 'undefined' ? document.activeElement : null;
@@ -244,7 +244,7 @@ export function createPcController({
     });
     if (activeEl !== inp && inp.value !== String(minVal)) inp.value = String(minVal);
     const dirtyBtn = box.querySelector('[data-pc-toggle="nodirty"]');
-    if (dirtyBtn) dirtyBtn.classList.toggle('on', noDirty);
+    if (dirtyBtn) { dirtyBtn.classList.toggle('on', noDirty); dirtyBtn.setAttribute('aria-pressed', String(noDirty)); }
   };
 
   const remountPcRows = () => { S.pcMappedRows = mapPcRowsToSelection(S.pcRows || [], S); };

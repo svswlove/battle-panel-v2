@@ -162,17 +162,26 @@ try {
     assert.equal(visibleCodes(root).length, 5);
   });
 
-  await test('5. KDJ & 均线单层直选面板与按策略组独立记忆（B1 vs 砖形图）', async () => {
+  await test('5. KDJ & 均线浮动弹层单层直选（不推下列表、互斥不重叠）与按策略组独立记忆（B1 vs 砖形图）', async () => {
     click(root.querySelector('.sel-fbar [data-panel="kdj"]'));
+    const fpop = root.querySelector('[data-filter-pop]');
+    assert.ok(fpop && !fpop.hidden && fpop.getAttribute('data-pop-kind') === 'kdj');
+    assert.equal(root.querySelector('.sel-panels').hidden, true, 'KDJ 浮动弹层不得占用内联 .sel-panels 推下列表');
     click(root.querySelector('[data-kdj-preset="13"]'));
-    assert.equal(root.querySelector('.sel-panels').hidden, false);
+    assert.equal(root.querySelector('.sel-panels').hidden, true);
     assert.deepEqual(visibleCodes(root), ['600001.SH']);
     typeInput(root.querySelector('[data-kdj="jMax"]'), '35', true);
     assert.deepEqual(visibleCodes(root), ['600001.SH', '600002.SH', '600005.SH']);
 
+    click(root.querySelector('.sel-fbar [data-panel="mcap"]'));
+    assert.equal(fpop.getAttribute('data-pop-kind'), 'mcap', '打开市值浮层应自动替换 KDJ 浮层避免重叠');
+    click(root.querySelector('.sel-title'));
+    assert.equal(fpop.hidden, true, '点击外部应关闭非等级筛选浮层');
+
     click(root.querySelector('[data-g="砖形图"]'));
     assert.deepEqual(visibleCodes(root), ['600001.SH', '600002.SH']);
     click(root.querySelector('.sel-fbar [data-panel="ma"]'));
+    assert.ok(!fpop.hidden && fpop.getAttribute('data-pop-kind') === 'ma' && root.querySelector('.sel-panels').hidden === true);
     click(root.querySelector('[data-ma-preset="0.995"]'));
     assert.deepEqual(visibleCodes(root), ['600001.SH']);
     click(root.querySelector('[data-ma-preset="off"]'));
@@ -191,7 +200,8 @@ try {
     const pinBtn = root.querySelector('.sel-fbar [data-panel="pin"]');
     assert.ok(pinBtn);
     click(pinBtn);
-    assert.ok(root.querySelector('.sel-panel').textContent.includes('黄金针内置长≥79/短≤30'));
+    assert.ok(root.querySelector('[data-filter-pop]').textContent.includes('黄金针内置长≥79/短≤30'));
+    assert.equal(root.querySelector('.sel-panels').hidden, true);
     assert.equal(root.querySelector('[data-pin-preset="70,35"]'), null);
     click(root.querySelector('[data-pin-preset="80,30"]'));
     assert.deepEqual(visibleCodes(root), ['600001.SH']);
@@ -240,6 +250,7 @@ try {
     click(root.querySelector('.sel-fbar [data-panel="grade"]'));
     click(root.querySelector('[data-act="period-menu"]'));
     assert.ok(document.querySelector('.sel-period-menu'));
+    assert.equal(root.querySelector('[data-grade-pop]').hidden, true, '打开期次下拉应关闭等级浮层');
     document.body.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
     assert.equal(document.querySelector('.sel-period-menu'), null);
     assert.equal(root.querySelector('[data-grade-pop]').hidden, true);

@@ -28,7 +28,7 @@ export function createPanelRenderer({ S, P, maOf, gfOf, groupOf, countGradeSlide
   const mcapControlsHtml = () => {
     const curMin = S.mcap.min === '' ? '' : String(S.mcap.min), curMax = S.mcap.max === '' ? '' : String(S.mcap.max);
     return presetsBar(MCAP_PRESETS, (p) => (p.ge40 ? 'data-act="mcap-ge40"' : `data-mcap-preset="${p.key}"`), (p) => curMin === p.min && curMax === p.max)
-      + `<div class="sel-frow"><span class="sel-fpair"><label>流通市值</label><input type="number" step="10" min="0" data-mcap="min" placeholder="下限" value="${esc(curMin)}" aria-label="流通市值下限"><span>–</span><input type="number" step="10" min="0" data-mcap="max" placeholder="上限" value="${esc(curMax)}" aria-label="流通市值上限"><span>亿</span></span><button type="button" class="sel-mini" data-act="mcap-apply">应用</button></div>`;
+      + `<div class="sel-frow"><span class="sel-fpair"><label>区间</label><input type="number" step="10" min="0" data-mcap="min" placeholder="下限" value="${esc(curMin)}" aria-label="流通市值下限"><span>–</span><input type="number" step="10" min="0" data-mcap="max" placeholder="上限" value="${esc(curMax)}" aria-label="流通市值上限"><span>亿</span></span><button type="button" class="sel-mini" data-act="mcap-apply">应用</button></div>`;
   };
   const kdjPresetsHtml = (m) => presetsBar(KDJ_PRESETS, (p) => `data-kdj-preset="${p.key}"`, (p) => p.val === null ? !m.kdjOn : (m.kdjOn && Math.abs(Number(m.jMax) - p.val) < 1e-6));
   const maPresetsHtml = (m) => presetsBar(MA_PRESETS, (p) => `data-ma-preset="${p.key}"`, (p) => p.val === null ? !m.maOn : (m.maOn && Math.abs(Number(m.shortOverLong) - p.val) < 1e-6 && Math.abs(Number(m.closeOverLong) - p.val) < 1e-6));
@@ -58,36 +58,34 @@ export function createPanelRenderer({ S, P, maOf, gfOf, groupOf, countGradeSlide
       + (extra.length ? `<div class="sel-frow"><label>扩展战法（勾选即纳入精选池）</label></div>${renderList(extra)}` : '');
   };
 
+  const FLOATING_PANELS = new Set(['grade', 'pool', 'mcap', 'kdj', 'ma', 'pin', 'sig', 'top30strats', 'poolview']);
+  const FBAR_PANELS = new Set(['grade', 'pool', 'mcap', 'kdj', 'ma', 'pin', 'sig', 'top30strats']);
+
+  const popWrap = (title, body, wide = false) => `<div class="sel-gp-hd"><b class="sel-gp-title">${esc(title)}</b><button type="button" class="sel-mini sel-gp-x" data-act="panel-close" aria-label="关闭${esc(title)}" title="关闭 (Esc)">×</button></div><div class="sel-fpop-body${wide ? ' is-wide' : ''}">${body}</div>`;
+
   const panelHtml = () => {
     const kind = S.panel;
     if (!kind) return '';
     if (kind === 'slots' && S.slotsCtl) return S.slotsCtl.panelHtml();
-    const d = S.data || {}, m = maOf(S.group), sigs = (d.group_sigs || {})[S.group] || [], gfNow = gfOf(S.group);
+    const d = S.data || {}, m = maOf(S.group), sigs = (d.group_sigs || {})[S.group] || [];
     const grpTitle = ((groupOf(S.group) || {}).name) || S.group || '';
-    const wrap = (title, note, body, extra = '') => `<div class="sel-panel"><div class="sel-panel-hd"><b>${esc(title)}</b>${note ? `<span class="n">${esc(note)}</span>` : ''}<span class="sel-panel-acts">${extra}<button type="button" class="sel-mini" data-act="panel-close">关闭</button></span></div>${body}</div>`;
-    if (kind === 'pool') return wrap('股票池', '不选任一板块＝不显示任何票', `${poolPresetsHtml()}${poolChecksHtml()}<div class="sel-hint">含 ST 必须同时选板块；未勾「含ST」时剔除 ST/*ST。板块归属按代码前缀判定：主板 60/00、创业板 30、科创板 688、北交所 92。</div>`);
-    if (kind === 'mcap') return wrap('流通市值筛选', '按流通市值剔除过小庄股或超大盘', `${mcapControlsHtml()}<div class="sel-hint">设了上下限时，缺流通市值字段的标的一律滤除（不猜值）。点击「≥40亿」可一键切换防小盘噪音。</div>`);
-    if (kind === 'top30strats') {
-      return wrap('精选Top30 参与策略', '自由勾选哪些战法进入精选观察池，取消后自动按打分重排补位',
-        `${top30StratsHtml()}<div class="sel-hint">默认采用精纯 5 战法（B1/B2/B3/砖形图/单针）。取消不熟悉的战法（如单针）后，其余已选战法仍按同等体检门（市值≥40亿、非ST/北交所/走坏C/高位OX）与打分自动补位；也可勾选扩展战法一并纳入。不勾＝如实为空。</div>`);
-    }
-    if (kind === 'sig') return wrap(`显示形态 · ${grpTitle}`, '不勾＝一种都不显示（如实空，不回退全开）', sigChecksHtml(sigs));
+    if (kind === 'pool') return popWrap('股票池', `${poolPresetsHtml()}${poolChecksHtml()}<div class="sel-hint">未勾「含ST」时剔除 ST/*ST；不选板块则列表为空。</div>`);
+    if (kind === 'mcap') return popWrap('流通市值', `${mcapControlsHtml()}<div class="sel-hint">设上下限时，缺市值字段的标的一律滤除。</div>`);
+    if (kind === 'top30strats') return popWrap('精选策略', `${top30StratsHtml()}<div class="sel-hint">默认精纯 5 战法；取消后其余战法按体检门与打分自动补位。</div>`, true);
+    if (kind === 'sig') return popWrap(`形态 · ${grpTitle}`, sigChecksHtml(sigs));
     if (kind === 'kdj') {
-      return wrap(`KDJ 过滤 · ${S.group || ''}`, `单层直选 · 选预设或填阈值即启用，点「不限」关闭（默认 J<${maDefaultJ(S.group)}）`, `${kdjPresetsHtml(m)}<div class="sel-frow"><label>J 上限</label><input type="number" step="0.5" data-kdj="jMax" value="${esc(m.jMax)}"></div><div class="sel-hint">缺 J 值即判不通过，不插值、不补 0。${S.group === '周B1' ? '周线组默认 <b>0</b>。' : ''}</div>`);
+      return popWrap(`KDJ 过滤 · ${S.group || ''}`, `${kdjPresetsHtml(m)}<div class="sel-frow"><span class="sel-fpair"><label>J 上限</label><input type="number" step="0.5" data-kdj="jMax" value="${esc(m.jMax)}" aria-label="KDJ J 上限"></span><span class="sel-hint">默认 J&lt;${maDefaultJ(S.group)}</span></div><div class="sel-hint">缺 J 值判不通过。${S.group === '周B1' ? '周线组默认 <b>0</b>。' : ''}</div>`);
     }
     if (kind === 'ma') {
-      return wrap(`均线过滤 · ${S.group || ''}`, '单层直选 · 选预设或填系数即启用，点「不限」关闭（默认 0.995）', `${maPresetsHtml(m)}<div class="sel-frow"><span class="sel-fpair"><label>白线 ≥ 黄线 ×</label><input type="number" step="0.001" data-ma="shortOverLong" value="${esc(m.shortOverLong)}"></span><span class="sel-fpair"><label>收盘 ≥ 黄线 ×</label><input type="number" step="0.001" data-ma="closeOverLong" value="${esc(m.closeOverLong)}"></span></div><div class="sel-hint">白线＝短期均线 · 黄线＝长期均线；缺值判不通过。</div>`);
+      return popWrap(`均线过滤 · ${S.group || ''}`, `${maPresetsHtml(m)}<div class="sel-frow"><span class="sel-fpair"><label>白≥黄×</label><input type="number" step="0.001" data-ma="shortOverLong" value="${esc(m.shortOverLong)}" aria-label="白线相对黄线系数"></span><span class="sel-fpair"><label>收≥黄×</label><input type="number" step="0.001" data-ma="closeOverLong" value="${esc(m.closeOverLong)}" aria-label="收盘相对黄线系数"></span></div><div class="sel-hint">白线＝短期 · 黄线＝长期；缺值判不通过。</div>`);
     }
-    if (kind === 'pin') {
-      return wrap(`单针长短期过滤（${P.pin.on ? `≥${P.pin.longMin}/≤${P.pin.shortMax}` : '不限'}）`, '单层直选 · 选预设或填阈值即启用，点「不限」关闭',
-        `${pinPresetsHtml()}<div class="sel-frow"><span class="sel-fpair"><label>长 RSV ≥</label><input type="number" step="1" data-pin="longMin" value="${esc(P.pin.longMin)}"></span><span class="sel-fpair"><label>短 RSV ≤</label><input type="number" step="1" data-pin="shortMax" value="${esc(P.pin.shortMax)}"></span></div><div class="sel-hint">提示：黄金针内置长≥79/短≤30，设过严会滤掉大部分白金针。</div>`);
-    }
+    if (kind === 'pin') return popWrap(`长短期过滤 · ${P.pin.on ? `≥${P.pin.longMin}/≤${P.pin.shortMax}` : '不限'}`, `${pinPresetsHtml()}<div class="sel-frow"><span class="sel-fpair"><label>长RSV≥</label><input type="number" step="1" data-pin="longMin" value="${esc(P.pin.longMin)}" aria-label="长RSV下限"></span><span class="sel-fpair"><label>短RSV≤</label><input type="number" step="1" data-pin="shortMax" value="${esc(P.pin.shortMax)}" aria-label="短RSV上限"></span></div><div class="sel-hint">黄金针内置长≥79/短≤30，设过严会滤掉大部分白金针。</div>`);
     if (kind === 'poolview') {
       const pool = S.pool || {}, items = (pool.items || []).slice().sort((a, b) => (a.order || 0) - (b.order || 0)), slots = pool.slots || [];
       const cur = pool.is_current !== false;
-      const bar = slots.length ? `<span class="sel-hint" style="margin:0">近 ${slots.length} 个收盘日：</span>${slots.map((s) => `<button type="button" class="sel-slot${s.date === pool.date ? ' on' : ''}" data-slot="${esc(s.date)}" title="${esc(s.date)} · ${s.count} 只">${esc(String(s.date || '').slice(5))}<i>${s.count}</i></button>`).join('')}` : '<span class="sel-hint" style="margin:0">还没有快照（每天收盘后自动固化当日名单）。</span>';
+      const bar = slots.length ? `<span class="sel-hint" style="margin:0">近 ${slots.length} 日：</span>${slots.map((s) => `<button type="button" class="sel-slot${s.date === pool.date ? ' on' : ''}" data-slot="${esc(s.date)}" title="${esc(s.date)} · ${s.count} 只">${esc(String(s.date || '').slice(5))}<i>${s.count}</i></button>`).join('')}` : '<span class="sel-hint" style="margin:0">暂无收盘快照。</span>';
       const list = items.length ? items.map((x) => `<div class="sel-pitem"><span class="nm">${esc(x.name || x.code)}</span><span class="mut">${esc(String(x.code || '').split('.')[0])}</span><span class="mut">${esc(x.group || '—')}</span><span class="mut">${esc(String(x.added_at || '').slice(5, 16))}</span>` + (cur ? '<button type="button" class="sel-star on" data-pool="' + esc(x.code) + '" title="从选股池移出（需二次点击）">×</button>' : '<span class="mut">—</span>') + '</div>').join('') : '<span class="sel-hint">该收盘日没有名单。</span>';
-      return wrap(`选股池 · ${pool.date || d.date || '—'}（${items.length} 只）`, `最多保留 ${pool.keep || 5} 个收盘日快照`, `<div class="sel-slots">${bar}</div><div class="sel-hint">${esc(pool.is_current === false ? `这是「${pool.date || '—'}」的历史名单（非今日，只读不可移出）；当日名单保留不清零。` : '这是当日精筛名单；结果表行尾 ☆ 可随时加票。')}</div><div class="sel-plist">${list}</div>`);
+      return popWrap(`选股池 · ${pool.date || d.date || '—'}（${items.length}）`, `<div class="sel-slots">${bar}</div><div class="sel-hint">${esc(pool.is_current === false ? `历史名单（${pool.date || '—'}，只读）。` : '当日名单；行尾 ☆ 可加票。')}</div><div class="sel-plist">${list}</div>`, true);
     }
     return '';
   };
@@ -104,34 +102,71 @@ export function createPanelRenderer({ S, P, maOf, gfOf, groupOf, countGradeSlide
     S.gradeFilter = prevGf;
     return { hit: hitRes.hit, total: totalRes.total };
   };
+  const findAnchor = (kind) => {
+    const sel = `[data-panel="${kind}"]`;
+    if (S.fbarOpen && S.el.fbar) {
+      const fb = S.el.fbar.querySelector(sel);
+      if (fb) return fb;
+    }
+    if (S.el.ctrlbar) {
+      const cb = S.el.ctrlbar.querySelector(sel);
+      if (cb && !cb.hidden) return cb;
+    }
+    if (S.el.top) {
+      const tb = S.el.top.querySelector(sel);
+      if (tb && !tb.hidden) return tb;
+    }
+    return S.el.wrap ? S.el.wrap.querySelector(sel) : null;
+  };
   const placeGradePop = () => {
-    const pop = S.el.gradePop;
-    if (!pop || S.panel !== 'grade' || !S.fbarOpen) return;
-    const anchor = S.el.fbar && S.el.fbar.querySelector('[data-panel="grade"]');
+    const pop = S.el.gradePop, kind = S.panel;
+    if (!pop || !FLOATING_PANELS.has(kind)) return;
+    if (kind !== 'poolview' && kind !== 'top30strats' && !S.fbarOpen) return;
+    const anchor = findAnchor(kind);
     if (!anchor || !S.el.wrap) return;
     const ar = anchor.getBoundingClientRect(), wr = S.el.wrap.getBoundingClientRect();
+    const isWide = kind === 'poolview' || kind === 'top30strats';
+    const popW = pop.offsetWidth || (isWide ? 440 : 356);
     if (ar.width && wr.width) {
-      const left = Math.max(0, Math.min(ar.left - wr.left, Math.max(0, wr.width - 372)));
+      const maxLeft = Math.max(0, wr.width - popW);
+      const anchorLeft = ar.left - wr.left;
+      const anchorRight = ar.right - wr.left;
+      const preferRight = kind === 'poolview' || anchorLeft + popW > wr.width - 8;
+      const left = preferRight ? Math.max(0, Math.min(anchorRight - popW, maxLeft)) : Math.max(0, Math.min(anchorLeft, maxLeft));
       pop.style.left = `${Math.round(left)}px`;
       pop.style.top = `${Math.round(ar.bottom - wr.top + 6)}px`;
     } else {
-      pop.style.left = '10px';
+      pop.style.left = kind === 'poolview' ? 'auto' : '10px';
+      pop.style.right = kind === 'poolview' ? '0px' : '';
       pop.style.top = '0px';
     }
   };
   const paintPanels = () => {
-    if (S.panel === 'grade' && S.fbarOpen && S.el.gradePop) {
+    const kind = S.panel, isFloat = FLOATING_PANELS.has(kind), needFbar = FBAR_PANELS.has(kind) && kind !== 'top30strats';
+    if (isFloat && (!needFbar || S.fbarOpen) && S.el.gradePop) {
       S.el.panels.hidden = true;
       if (S.html.panels !== '') { S.html.panels = ''; S.el.panels.innerHTML = ''; }
-      const gfNow = gfOf(S.group), { hit, total } = countComboGradeHit();
-      const gHtml = renderDualGradePopoverHtml(gfNow.mlMinGrade, gfNow.stkMinGrade, hit, total);
-      if (S.html.gradePop !== gHtml) { S.html.gradePop = gHtml; S.el.gradePop.innerHTML = gHtml; }
-      S.el.gradePop.hidden = false;
+      const pop = S.el.gradePop;
+      const isWide = kind === 'poolview' || kind === 'top30strats';
+      pop.className = `sel-grade-pop sel-fpop${isWide ? ' is-wide' : ''}`;
+      pop.setAttribute('data-filter-pop', '1');
+      pop.setAttribute('data-pop-kind', kind);
+      if (kind === 'grade') pop.setAttribute('data-grade-pop', '1'); else pop.removeAttribute('data-grade-pop');
+      let pHtml = '';
+      if (kind === 'grade') {
+        const gfNow = gfOf(S.group), { hit, total } = countComboGradeHit();
+        pHtml = renderDualGradePopoverHtml(gfNow.mlMinGrade, gfNow.stkMinGrade, hit, total);
+      } else {
+        pHtml = panelHtml();
+      }
+      if (S.html.gradePop !== pHtml) { S.html.gradePop = pHtml; pop.innerHTML = pHtml; }
+      pop.hidden = false;
+      pop.style.right = '';
       placeGradePop();
       return;
     }
-    if (S.el.gradePop) S.el.gradePop.hidden = true;
-    const html = panelHtml();
+    if (S.el.gradePop) { S.el.gradePop.hidden = true; S.el.gradePop.removeAttribute('data-pop-kind'); }
+    const html = (kind === 'slots' && S.slotsCtl) ? S.slotsCtl.panelHtml() : '';
     if (S.html.panels !== html) { S.html.panels = html; S.el.panels.innerHTML = html; }
     S.el.panels.hidden = !html;
   };
@@ -164,7 +199,7 @@ export function createPanelActions({ S, P, maOf, gfOf, setGf, pr, top30StrategyO
     const parseVal = (v) => (v === '' || v == null ? NaN : parseFloat(v));
     let loV, hiV;
     if (explicitMin !== undefined || explicitMax !== undefined) { loV = parseVal(explicitMin); hiV = parseVal(explicitMax); }
-    else { const lo = S.el.panels.querySelector('[data-mcap="min"]'), hi = S.el.panels.querySelector('[data-mcap="max"]'); loV = lo ? parseFloat(lo.value) : NaN; hiV = hi ? parseFloat(hi.value) : NaN; }
+    else { const popBox = (S.el.gradePop && !S.el.gradePop.hidden) ? S.el.gradePop : S.el.panels; const lo = popBox.querySelector('[data-mcap="min"]'), hi = popBox.querySelector('[data-mcap="max"]'); loV = lo ? parseFloat(lo.value) : NaN; hiV = hi ? parseFloat(hi.value) : NaN; }
     S.mcap = normMcap({ min: isFinite(loV) ? loV : '', max: isFinite(hiV) ? hiV : '' });
     try { localStorage.setItem(LS_MCAP, JSON.stringify(S.mcap)); } catch (e) { /* ignore */ }
     setGf(S.group, { mcap: { ...S.mcap } }); commit(!!keepPanel);
