@@ -1,8 +1,8 @@
 # Historical Bugs → Property-Based Tests Traceability Map
 
-Complete 100% traceability matrix mapping **129 active fix commits** to deterministic, zero-external-dependency property-based tests (powered by [`app/tests/_prop.py`](../app/tests/_prop.py)).
+Complete 100% traceability matrix mapping **130 active fix commits** to deterministic, zero-external-dependency property-based tests (powered by [`app/tests/_prop.py`](../app/tests/_prop.py)).
 
-Counting rule (aligned with `app/tests/test_historical_bugs_pbt.py`): the validator runs `git log --grep=fix -i` and excludes commit subjects whose leading type is metadata-only (`test|docs|chore|ci|style|refactor|perf:`, regex at `test_historical_bugs_pbt.py:224`). That leaves 129 active fix commits, all mapped below. One extra historical row (`0fc863c`, `test(mount): ...`) is retained in the table for reference even though the validator excludes it, so the table has 130 rows in total.
+Counting rule (aligned with `app/tests/test_historical_bugs_pbt.py`): the validator runs `git log --grep=fix -i` and excludes commit subjects whose leading type is metadata-only (`test|docs|chore|ci|style|refactor|perf:`, regex at `test_historical_bugs_pbt.py:224`). That leaves 130 active fix commits, all mapped below. One extra historical row (`0fc863c`, `test(mount): ...`) is retained in the table for reference even though the validator excludes it, so the table has 131 rows in total.
 
 ## Test Suite Layout
 
@@ -16,10 +16,11 @@ Counting rule (aligned with `app/tests/test_historical_bugs_pbt.py`): the valida
 | `app/tests/pbt_security_contracts.py` | Review/concept/alert/news XSS & SVG path containment, `check_panel_consistency` C1/C2, frontend ESM/STYLE_ID/theme/DOM contracts, ops freshness/off-hours, desktop workspace guard & CI hygiene |
 | `app/tests/test_historical_bugs_pbt.py` | Pytest entrypoint, framework self-tests, and 100% traceability gate against this document |
 
-## Complete 129/129 Active Fix Commits Matrix
+## Complete 130/130 Active Fix Commits Matrix
 
 | Commit | Date | Root Cause | Property Invariant | Test Function |
 |---|---|---|---|---|
+| `bac59e3` | 2026-12-25 | Pet skin-pack modal, `:8819` gateway, and desktop manager retained dead `ghfast.top` mirror URLs (including un-sanitized remote `catalog.json` mirrors), `:8819` disabled proxy detection (`trust_env=False`) while blocking the async event loop, desktop Go `fetchFirstBytes` lacked `newHotfixTransport` proxy+direct fallback, and `:8810` lacked native `/skin_packs/upload` & `/uninstall` plus single-dir wrapped `.zip` support and SVG CSP headers | Retired `https://ghfast.top` URLs are banned across skin-pack frontend/gateway/desktop files, remote catalog mirrors are sanitized, `:8810` native upload/uninstall enforces loopback+CSRF/SHA256/decompressed-size caps & SVG sandbox CSP, and single-dir wrapped `.zip` packs load cleanly | `test_pbt_ops_portable_ci_and_optional_dep_hygiene` |
 | `49a2c2b` | 2026-12-24 | `market_overview_ops` rewrote a live AMV probe `asof` over the snapshot date even in replay, emitted a previous-trading-day label before 15:00 EOD close, and `get_stock_brief` leaked pre-open zero-volume placeholder bars and auction-session (09:15–09:30) breadth `last`/`change_pct`/`high`/`low` while `_infer_quote_fresh` ignored the injected clock | Live AMV probe rewrite is gated to non-replay sessions, EOD-tail staleness keeps the 15:05–15:15 grace window before flagging, pre-open zero-volume bars are filtered, auction breadth quotes mask `last`/`change_pct`/`high`/`low`, and quote freshness uses the injected `now_dt`; static ops/quote contract hygiene preserved | `test_pbt_ops_portable_ci_and_optional_dep_hygiene` |
 | `48cb4d2` | 2026-12-24 | Intraday panic grid labels overflowed, macro/sector split cards left excess vertical whitespace, evo rank bar triggered horizontal scrollbar, and `boardOnly` duplicated the `板块贡献演变` heading | Frontend ESM, zero-raw-color theme tokens, and DOM/CSS structural contracts preserved | `test_pbt_frontend_esm_style_theme_and_dom_contracts` |
 | `34c5888` | 2026-12-24 | `intraday/frontend.js` read `ctx?.args?.tab`, but shell `makeCtx` only exposes `ctx.card.args`, so the `defaultTab=penetration` deep link left `penJump` null in production; `evo.bfMark` could still schedule timers after unbind; `index_amv` rendered `s.n_calc` unescaped | Mount-level test asserts deep-link mount via `ctx.card.args` activates the penetration tab and calls `focusIntraday` once, normal tab switches do not refocus, and a plain mount stays on index (`app/plugins/intraday/tests/test_deep_link.py`); the mapped PBT guards only the static frontend contracts | `test_pbt_frontend_esm_style_theme_and_dom_contracts` |
