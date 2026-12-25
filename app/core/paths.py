@@ -167,7 +167,7 @@ READABLE_LIB: dict[str, LibSpec] = {
     "amv_struct_tag": LibSpec(_TOOLS / "amv_struct_tag.py", ("classify", "display", "compute_row", "ALL_TAGS", "FILTER_GROUPS")),
     "panel_scores": LibSpec(_TOOLS / "panel_scores.py", ("SCORE_W", "MIN_SAMPLES", "score_map", "score_trail", "rank_trail")),
     "indicators": LibSpec(WS / "engine" / "common" / "indicators.py", ("ema", "ma_series", "yellow_white_lines", "YELLOW_PERIODS", "WHITE_PERIOD")),
-    "l2_mf": LibSpec(WS / "Hubagent" / "01" / "_tools" / "l2_mf.py", ("build_mf", "DEFAULT_LOOKBACK", "LOOKBACK_MIN", "LOOKBACK_MAX")),
+    "l2_mf": LibSpec(WS / "engine" / "common" / "l2_mf.py", ("build_mf", "DEFAULT_LOOKBACK", "LOOKBACK_MIN", "LOOKBACK_MAX")),
     "zhixing_tianyan": LibSpec(_TOOLS / "zhixing_tianyan.py", ("build_main_position", "calc_main_position_from_records", "splice_cah_with_intraday", "DEFAULT_PURPLE_WINDOW")),
     "panic_breadth": LibSpec(WS / "engine" / "collectors" / "panic_breadth.py", (
         "WINDOW", "MIN_SAMPLE", "raw_from_snapshot", "score_row", "state_of", "panic_score",
