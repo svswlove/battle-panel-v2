@@ -1,8 +1,8 @@
 # Historical Bugs → Property-Based Tests Traceability Map
 
-Complete 100% traceability matrix mapping **135 active fix commits** to deterministic, zero-external-dependency property-based tests (powered by [`app/tests/_prop.py`](../app/tests/_prop.py)).
+Complete 100% traceability matrix mapping **136 active fix commits** to deterministic, zero-external-dependency property-based tests (powered by [`app/tests/_prop.py`](../app/tests/_prop.py)).
 
-Counting rule (aligned with `app/tests/test_historical_bugs_pbt.py`): the validator runs `git log --grep=fix -i` and excludes commit subjects whose leading type is metadata-only (`test|docs|chore|ci|style|refactor|perf:`, regex at `test_historical_bugs_pbt.py:224`). That leaves 135 active fix commits, all mapped below. One extra historical row (`0fc863c`, `test(mount): ...`) is retained in the table for reference even though the validator excludes it, so the table has 136 rows in total.
+Counting rule (aligned with `app/tests/test_historical_bugs_pbt.py`): the validator runs `git log --grep=fix -i` and excludes commit subjects whose leading type is metadata-only (`test|docs|chore|ci|style|refactor|perf:`, regex at `test_historical_bugs_pbt.py:224`). That leaves 136 active fix commits, all mapped below. One extra historical row (`0fc863c`, `test(mount): ...`) is retained in the table for reference even though the validator excludes it, so the table has 137 rows in total.
 
 ## Test Suite Layout
 
@@ -16,10 +16,11 @@ Counting rule (aligned with `app/tests/test_historical_bugs_pbt.py`): the valida
 | `app/tests/pbt_security_contracts.py` | Review/concept/alert/news XSS & SVG path containment, `check_panel_consistency` C1/C2, frontend ESM/STYLE_ID/theme/DOM contracts, ops freshness/off-hours, desktop workspace guard & CI hygiene |
 | `app/tests/test_historical_bugs_pbt.py` | Pytest entrypoint, framework self-tests, and 100% traceability gate against this document |
 
-## Complete 135/135 Active Fix Commits Matrix
+## Complete 136/136 Active Fix Commits Matrix
 
 | Commit | Date | Root Cause | Property Invariant | Test Function |
 |---|---|---|---|---|
+| `ac4c8a2` | 2026-12-25 | Agent Arena `evolution`, `discipline`, `pick_alpha`, `kline_marks`, `campaign_replay_data`, and `sim` excursion/replay stock `prev_close` read unadjusted `track_pool.db::kline` OHLC, causing false ex-dividend drops, unaligned K-line marks, and unscaled `tomorrow_calls` across cash dividends | All Agent Arena & `sim` evaluation/replay price series uniformly apply forward-adjusted `qfq` (`factor` + `corp_action` pre-sync fallback) and project historical thresholds/episodes/marks into the active `qfq` frame (`app/plugins/agent_arena/tests/test_arena_qfq_unification_20261225.py`) | `test_pbt_pre_open_auction_matching_and_intraday_pnl` |
 | `66d96fe` | 2026-12-25 | 384KB session file-size threshold injected `[日切轻装提醒]` into 09:00 wake pulses, 21:00 evening debrief prompts, and `arena_save_debrief` responses despite platform auto-compaction | Agent wake/evening prompts and debrief responses omit 384KB session rollover hints while preserving `skill_sync_note`, `inspect_session_rollover` panel stats, and post-campaign `context_rollover_hint` (`tools/agent_arena/tests/test_arena_batch_d_rollover_20261225.py`) | `test_pbt_ops_portable_ci_and_optional_dep_hygiene` |
 | `da3f2ec` | 2026-12-25 | `grade_tomorrow_call` lacked intraday order-of-events & ex-dividend `pre_close` scaling, `seen_keys` dropped multi-branch calls, `place_order` lacked `playbook_id`, T+1 locked shares blocked `QUEUED_T1` cond orders, and `arena_resume`/epoch errors lacked direction & idempotency | Call grader enforces PIT/ex-div/multi-branch & sell-ratio accuracy, `playbook_id` + `tag_history` sidecar maps episodes without mutating raw ledgers, T+1 `QUEUED_T1` & `update_stop_1r` sync cleanly, and write validators return batched `field_errors` (`tools/agent_arena/tests/test_arena_fixes_batch3_20261225.py`) | `test_pbt_cond_target_tol_validator_and_preopen_marker` |
 | `8c4e3a2` | 2026-12-25 | Post-close/pre-open `get_market_overview` fell back to afternoon intraday residuals or overwrote intraday `position_cap_pct`, `mainline_top` repeated sibling sub-sectors, `880005.SH`/`880006.SH` exposed stock limit cages, and wake rules fired on `fresh=False` or ex-div gaps | Confirmed EOD synthesizes `CLOSE (15:00:00)` with isolated `latest.eod`, mainline folds overlapping chains, breadth indices emit `quote_kind='breadth_index'`, `get_auction_snapshot` enforces replay `sim_clock`, and wake rules require `fresh=True` with ex-div gap protection (`tools/agent_arena/tests/test_arena_fixes_batch2_20261225.py`) | `test_pbt_ops_portable_ci_and_optional_dep_hygiene` |
