@@ -488,6 +488,58 @@ try {
     assert.ok(root.querySelector('.sel-rows [data-code="601888.SH"]').classList.contains('is-trap'));
     await card.unmount();
   });
+
+  await test('16. T2A 合成层评分条 scaleX、Bento 容器列数阈值与 CSS Anchor 渐进增强 / JSDOM 回退双通路', async () => {
+    const { computeGridCols } = await import(pathToFileURL(resolve(HERE, '..', 'frontend', 'cards.js')).href);
+    assert.equal(computeGridCols({ clientWidth: 0 }), 3, 'JSDOM 零宽回退保持 3 列');
+    assert.equal(computeGridCols({ clientWidth: 1320 }), 4, '超宽舞台升为 4 列');
+    assert.equal(computeGridCols({ clientWidth: 1120 }), 3, '常规桌面保持 3 列');
+    assert.equal(computeGridCols({ clientWidth: 860 }), 2, '打开右侧 400px AI 抽屉平滑折为 2 列');
+    assert.equal(computeGridCols({ clientWidth: 540 }), 1, '窄分屏平滑折为 1 列');
+
+    window.localStorage.clear();
+    const envT2a = createMockEnv();
+    await card.mount(root, { api: envT2a.api, plugin: { id: 'selection' }, card: { id: 'selection.main' }, log() {} });
+    const fill = root.querySelector('.sel-bcard[data-code="600001.SH"] .sel-score-fill');
+    assert.ok(fill && fill.getAttribute('style').includes('transform:scaleX(') && !fill.style.width, '评分条必须采用合成层 scaleX');
+    assert.ok(root.querySelector('.sel-tablewrap').classList.contains('is-card-view'));
+
+    // JSDOM 默认无 CSS.supports('position-area: block-end')：回退走 placeGradePop / mountAnchoredMenu 坐标定位
+    click(root.querySelector('[data-act="toggle-fbar"]'));
+    click(root.querySelector('.sel-fbar [data-panel="grade"]'));
+    const gPop = root.querySelector('[data-grade-pop]');
+    assert.equal(gPop.hasAttribute('data-css-anchored'), false);
+    assert.ok(gPop.style.left !== '' && gPop.style.top !== '');
+    click(root.querySelector('[data-act="period-menu"]'));
+    const pMenuFallback = document.querySelector('.sel-period-menu');
+    assert.equal(pMenuFallback.hasAttribute('data-css-anchored'), false);
+    assert.ok(pMenuFallback.style.left !== '' && pMenuFallback.style.top !== '');
+    document.body.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+
+    // 模拟现代浏览器支持 CSS Anchor Positioning：验证属性挂载、无内联坐标覆盖、滑块重绘不丢锚点与关闭清理
+    const prevCSS = globalThis.CSS;
+    globalThis.CSS = { supports: (q) => String(q).includes('position-area') };
+    try {
+      click(root.querySelector('.sel-fbar [data-panel="grade"]'));
+      assert.equal(gPop.getAttribute('data-css-anchored'), '1');
+      assert.equal(gPop.style.left, '');
+      assert.equal(gPop.style.top, '');
+      assert.equal(root.querySelector('.sel-fbar [data-panel="grade"]').getAttribute('data-sel-anchor'), 'filter');
+      typeInput(gPop.querySelector('input[data-grade-slider="mlgrade"]'), '3');
+      assert.equal(root.querySelector('.sel-fbar [data-panel="grade"]').getAttribute('data-sel-anchor'), 'filter', '筛选栏重绘后仍保持原锚点属性');
+
+      click(root.querySelector('[data-act="period-menu"]'));
+      const pMenuAnchored = document.querySelector('.sel-period-menu');
+      const pBtn = root.querySelector('[data-act="period-menu"]');
+      assert.equal(pMenuAnchored.getAttribute('data-css-anchored'), '1');
+      assert.equal(pBtn.getAttribute('data-sel-anchor'), 'menu');
+      document.body.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+      assert.equal(pBtn.hasAttribute('data-sel-anchor'), false, '关闭菜单后自动清理锚点标记');
+    } finally {
+      if (prevCSS === undefined) delete globalThis.CSS; else globalThis.CSS = prevCSS;
+      await card.unmount();
+    }
+  });
 } finally {
   if (card._sel) await card.unmount();
   dom.window.close();

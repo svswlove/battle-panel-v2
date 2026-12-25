@@ -66,7 +66,7 @@ def test_no_hidden_contextmenu_or_blocking_confirm() -> None:
     assert "armAction(" in (PLUGIN_DIR / "frontend" / "live.js").read_text(encoding="utf-8")
 
 def test_reduced_motion_and_userfx_guards() -> None:
-    for rel in ("css.js", "grade_slider.js", "history.js"):
+    for rel in ("css.js", "cards_css.js", "slots.js", "grade_slider.js", "history.js"):
         s = (PLUGIN_DIR / "frontend" / rel).read_text(encoding="utf-8")
         assert 'html[data-userfx="off"]' in s and "@media (prefers-reduced-motion: reduce)" in s
 
@@ -437,3 +437,50 @@ def test_perfect_chart_fusion_three_modes_and_trap_contract() -> None:
     assert "nav" not in pc_manifest and pc_manifest.get("frontend", {}).get("cards") == []
     assert all(m in toolbar_src for m in ("'data-mode': 'stock'", "'data-mode': 'pc'", "'data-mode': 'etf'", "完美图海选", "规则选股"))
     assert "⚠ 好看的陷阱" in src and "perfect_chart_refresh" in pc_src and "__v2SimShell" in pc_src
+
+
+def test_t2a_pop_blur_denoising_and_typography_floor() -> None:
+    src = _src()
+    css_src = (PLUGIN_DIR / "frontend" / "css.js").read_text(encoding="utf-8")
+    cards_css = (PLUGIN_DIR / "frontend" / "cards_css.js").read_text(encoding="utf-8")
+    assert "blur(10px)" not in src
+    assert "backdrop-filter:var(--pop-blur);-webkit-backdrop-filter:var(--pop-blur)" in css_src
+    assert "backdrop-filter:var(--pop-blur);-webkit-backdrop-filter:var(--pop-blur)" in cards_css
+    assert ".sel-ml.accel" in css_src and "var(--up-bg)" in css_src
+    assert ".sel-htag.bad{" in css_src and ".sel-htag.warn{" in css_src
+    assert ".sel-line{" in css_src and "border:1px solid var(--line-soft)" in css_src
+    assert ".sel-preset{" in css_src and "border-color:var(--line-soft);color:var(--dim)" in css_src
+    assert ".sel-etf-cat{" in cards_css and "border:1px solid var(--line-soft)" in cards_css
+    sizes = re.findall(r"font-size\s*:\s*([0-9.]+)(rem|px)", src)
+    assert sizes and all(unit == "rem" and float(val) >= 0.65 for val, unit in sizes), sizes
+
+
+def test_t2a_compositor_motion_and_live_dot_contract() -> None:
+    src = _src()
+    css_src = (PLUGIN_DIR / "frontend" / "css.js").read_text(encoding="utf-8")
+    cards_css = (PLUGIN_DIR / "frontend" / "cards_css.js").read_text(encoding="utf-8")
+    cards_src = (PLUGIN_DIR / "frontend" / "cards.js").read_text(encoding="utf-8")
+    assert "width:100%" in cards_css and "transform-origin:left center" in cards_css
+    assert "transition:transform var(--fx-base) var(--ease-out)" in cards_css
+    assert "transform:scaleX(" in cards_src and 'style="width:' not in cards_src
+    for tr in re.findall(r"transition\s*:\s*([^;}\"'`]+)", src):
+        assert not re.search(r"\b(?:all|width|height|left|top|margin)\b", tr), tr
+    assert ".sel-btn.is-live::before{" in css_src and "sel-btn.is-live::before" in css_src
+    assert not re.search(r"\.sel-btn\.is-live\{[^}]*animation:", css_src)
+
+
+def test_t2a_container_queries_and_progressive_anchor_positioning() -> None:
+    css_src = (PLUGIN_DIR / "frontend" / "css.js").read_text(encoding="utf-8")
+    cards_css = (PLUGIN_DIR / "frontend" / "cards_css.js").read_text(encoding="utf-8")
+    slider_src = (PLUGIN_DIR / "frontend" / "grade_slider.js").read_text(encoding="utf-8")
+    panels_src = (PLUGIN_DIR / "frontend" / "panels.js").read_text(encoding="utf-8")
+    cells_src = (PLUGIN_DIR / "frontend" / "cells.js").read_text(encoding="utf-8")
+    assert ".sel-tablewrap.is-card-view{container-type:inline-size" in cards_css
+    assert not re.search(r"\.sel-card\{[^}]*container-type", css_src)
+    assert "@container (max-width: 960px)" in cards_css and "@container (max-width: 600px)" in cards_css
+    for mod_css in (css_src, cards_css, slider_src):
+        assert "@supports (position-area: block-end)" in mod_css
+        stripped = re.sub(r"@supports\s*\(position-area:\s*block-end\)\s*\{(?:[^{}]|\{[^{}]*\})*\}", "", mod_css)
+        assert "inset:auto" not in stripped and "inset: auto" not in stripped
+    assert "placeGradePop" in panels_src and "getBoundingClientRect" in panels_src
+    assert "mountAnchoredMenu" in cells_src and "getBoundingClientRect" in cells_src

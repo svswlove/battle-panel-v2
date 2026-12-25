@@ -118,12 +118,28 @@ export function createPanelRenderer({ S, P, maOf, gfOf, groupOf, countGradeSlide
     }
     return S.el.wrap ? S.el.wrap.querySelector(sel) : null;
   };
+  const supportsCssAnchor = () => {
+    try { return typeof CSS !== 'undefined' && typeof CSS.supports === 'function' && CSS.supports('position-area: block-end'); }
+    catch (e) { return false; }
+  };
+  const syncFilterAnchor = (activeEl) => {
+    if (!S.el.wrap || !S.el.wrap.querySelectorAll) return;
+    S.el.wrap.querySelectorAll('[data-sel-anchor="filter"]').forEach((n) => { if (n !== activeEl) n.removeAttribute('data-sel-anchor'); });
+    if (activeEl && typeof activeEl.setAttribute === 'function') activeEl.setAttribute('data-sel-anchor', 'filter');
+  };
   const placeGradePop = () => {
     const pop = S.el.gradePop, kind = S.panel;
     if (!pop || !FLOATING_PANELS.has(kind)) return;
     if (kind !== 'poolview' && kind !== 'top30strats' && !S.fbarOpen) return;
     const anchor = findAnchor(kind);
     if (!anchor || !S.el.wrap) return;
+    syncFilterAnchor(anchor);
+    if (supportsCssAnchor()) {
+      pop.setAttribute('data-css-anchored', '1');
+      pop.style.left = ''; pop.style.right = ''; pop.style.top = '';
+      return;
+    }
+    pop.removeAttribute('data-css-anchored');
     const ar = anchor.getBoundingClientRect(), wr = S.el.wrap.getBoundingClientRect();
     const isWide = kind === 'poolview' || kind === 'top30strats';
     const popW = pop.offsetWidth || (isWide ? 440 : 356);
@@ -165,7 +181,8 @@ export function createPanelRenderer({ S, P, maOf, gfOf, groupOf, countGradeSlide
       placeGradePop();
       return;
     }
-    if (S.el.gradePop) { S.el.gradePop.hidden = true; S.el.gradePop.removeAttribute('data-pop-kind'); }
+    if (S.el.gradePop) { S.el.gradePop.hidden = true; S.el.gradePop.removeAttribute('data-pop-kind'); S.el.gradePop.removeAttribute('data-css-anchored'); }
+    syncFilterAnchor(null);
     const html = (kind === 'slots' && S.slotsCtl) ? S.slotsCtl.panelHtml() : '';
     if (S.html.panels !== html) { S.html.panels = html; S.el.panels.innerHTML = html; }
     S.el.panels.hidden = !html;

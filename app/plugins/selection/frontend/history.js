@@ -104,7 +104,7 @@ export function cardTrackBarHtml(r, S) {
 export function buildPeriodTopControl(div, btn) {
   const periodCtrl = div('sel-pnav');
   const btnPeriodPrev = btn('sel-btn sel-pnav-step', '‹', { 'data-act': 'period-prev', title: '切换至更早一期选股快照', 'aria-label': '上一期' });
-  const btnPeriodMenu = btn('sel-btn sel-pnav-pick', '期次 — ▾', { 'data-act': 'period-menu', title: '查看并切换多期历史选股快照', 'aria-haspopup': 'menu', 'aria-expanded': 'false' });
+  const btnPeriodMenu = btn('sel-btn sel-pnav-pick', '期次 — ▾', { 'data-act': 'period-menu', title: '查看并切换多期历史选股快照', 'aria-expanded': 'false' });
   const btnPeriodNext = btn('sel-btn sel-pnav-step', '›', { 'data-act': 'period-next', title: '切换至更新一期选股快照', 'aria-label': '下一期' });
   const btnPeriodLat = btn('sel-btn sel-pnav-lat', '回最新', { 'data-act': 'period-latest', title: '一键切回最新一期选股快照' });
   btnPeriodLat.hidden = true;
@@ -154,13 +154,13 @@ export function createHistoryController({ S, div, mountAnchoredMenu, load }) {
     if (S.periodMenu) { closeMenu(); return; }
     if (typeof S.closeAllPops === 'function') S.closeAllPops('period');
     const ps = periodsOf(S), cur = activePeriodDateOf(S), m = div('sel-menu sel-period-menu');
-    m.setAttribute('role', 'menu');
+    m.setAttribute('role', 'group');
     m.setAttribute('aria-label', '历史选股期次');
     const replayTag = isReplayNow() ? '（已按回放水线防剧透截断）' : '';
     m.innerHTML = `<div class="sel-menu-h">多期选股快照<span class="sel-menu-sub">共 ${ps.length} 期可用${esc(replayTag)}</span></div>`
       + (ps.length ? ps.map((p) => {
         const on = p.date === cur, tag = p.is_latest ? '最新' : (p.kind === 'pool' ? '历史池' : '快照');
-        return `<button type="button" class="sel-period-item${on ? ' on' : ''}" data-period-pick="${esc(p.date)}" role="menuitem"><span><b>${esc(p.date)}</b><i class="sel-period-tag">${esc(tag)}</i></span><span class="mut">${p.hits ? `${p.hits} 只` : ''}</span></button>`;
+        return `<button type="button" class="sel-period-item${on ? ' on' : ''}" data-period-pick="${esc(p.date)}"><span><b>${esc(p.date)}</b><i class="sel-period-tag">${esc(tag)}</i></span><span class="mut">${p.hits ? `${p.hits} 只` : ''}</span></button>`;
       }).join('') : '<div class="sel-hint">暂无可用期次</div>');
     unmountMenu = mountAnchoredMenu(m, anchorEl, 0, closeMenu, S.el && S.el.btnPeriodMenu);
     S.periodMenu = m;
@@ -183,14 +183,14 @@ export function createHistoryController({ S, div, mountAnchoredMenu, load }) {
   return { closeMenu, syncPeriodBtn, selectPeriod, openMenu, handlePeriodClick, destroy: closeMenu };
 }
 
-const TR = 'transition:background var(--fx-fast) var(--ease-standard),color var(--fx-fast) var(--ease-standard),border-color var(--fx-fast) var(--ease-standard)';
+const TR = 'transition:background var(--fx-fast) var(--ease-out),color var(--fx-fast) var(--ease-out),border-color var(--fx-fast) var(--ease-out)';
 export const HISTORY_CSS = [
   '.sel-pnav{display:inline-flex;align-items:center;gap:3px}.sel-pnav-step{padding:0 7px;min-width:24px;font-weight:700}.sel-pnav-pick{font-variant-numeric:tabular-nums}',
   '.sel-pnav-pick.is-hist{background:var(--warn-bg);border-color:color-mix(in srgb,var(--warn-solid) 48%,var(--border-color));color:var(--warn-ink,var(--warn));font-weight:600}',
   '.sel-pnav-lat{background:var(--accent-bg);border-color:color-mix(in srgb,var(--accent) 52%,var(--border-color));color:var(--accent-ink,var(--accent));font-weight:600;padding:0 8px}',
   `.sel-period-menu{min-width:230px;max-width:min(300px,calc(100vw - 16px));max-height:320px;overflow-y:auto}.sel-period-item{display:flex;align-items:center;justify-content:space-between;gap:10px;width:100%;border:1px solid transparent;background:transparent;color:var(--fg);padding:6px 8px;border-radius:var(--radius-sm);font-family:inherit;font-size:0.73rem;cursor:pointer;font-variant-numeric:tabular-nums;${TR}}`,
   '.sel-period-item:hover{background:var(--card2)}.sel-period-item.on{background:var(--accent-bg);color:var(--accent-ink,var(--accent));border-color:color-mix(in srgb,var(--accent) 42%,transparent)}',
-  '.sel-period-tag{display:inline-block;margin-left:6px;padding:0 5px;border-radius:var(--radius-pill);background:var(--card2);color:var(--dim);font-style:normal;font-size:0.62rem;border:1px solid var(--line-soft)}.sel-period-item.on .sel-period-tag{background:var(--card);color:inherit}',
-  '.sel-r .c.c-ep{display:flex;flex-direction:column;align-items:flex-end;justify-content:center;line-height:1.18}.sel-ep-px{font-weight:600;color:var(--fg-strong)}.sel-ep-dt{font-size:0.62rem;color:var(--dim)}',
-  'html[data-userfx="off"] .sel-period-item{transition:none}@media (prefers-reduced-motion: reduce){.sel-period-item{transition:none}}',
+  '.sel-period-tag{display:inline-block;margin-left:6px;padding:0 5px;border-radius:var(--radius-pill);background:var(--card2);color:var(--dim);font-style:normal;font-size:0.65rem;border:1px solid var(--line-soft)}.sel-period-item.on .sel-period-tag{background:var(--card);color:inherit}',
+  '.sel-r .c.c-ep{display:flex;flex-direction:column;align-items:flex-end;justify-content:center;line-height:1.18}.sel-ep-px{font-weight:600;color:var(--fg-strong)}.sel-ep-dt{font-size:0.65rem;color:var(--dim)}',
+  'html[data-userfx="off"] .sel-period-menu{animation:none}html[data-userfx="off"] .sel-period-item,html[data-userfx="off"] .sel-pnav-step,html[data-userfx="off"] .sel-pnav-pick,html[data-userfx="off"] .sel-pnav-lat{transition:none}@media (prefers-reduced-motion: reduce){.sel-period-menu{animation:none}.sel-period-item,.sel-pnav-step,.sel-pnav-pick,.sel-pnav-lat{transition:none}}',
 ].join('\n');

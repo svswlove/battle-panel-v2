@@ -126,7 +126,7 @@ export function renderGradeSliderHtml(kind, curVal, hitCount, totalCount) {
       ? `<span class="sel-gs-hit${hitCount === 0 && totalCount > 0 ? ' is-zero' : ''}" data-gs-hit="${kind}">命中 <b>${hitCount}</b> / ${totalCount} 只</span>`
       : '')
     + `</div>`
-    + `<div class="sel-gs-track-wrap"><div class="sel-gs-track"><div class="sel-gs-inc" data-gs-inc="${kind}" style="left:${pctLeft}%;width:${100 - pctLeft}%"></div></div>`
+    + `<div class="sel-gs-track-wrap"><div class="sel-gs-track"><div class="sel-gs-inc" data-gs-inc="${kind}" style="transform:scaleX(${((100 - pctLeft) / 100).toFixed(4)})"></div></div>`
     + `<input type="range" class="sel-gs-inp" data-grade-slider="${kind}" min="0" max="${maxIdx}" step="1" value="${step.idx}" aria-label="${ariaLabel}" aria-valuemin="0" aria-valuemax="${maxIdx}" aria-valuenow="${step.idx}" aria-valuetext="${esc(`${step.label} · ${step.desc}`)}"></div>`
     + `<div class="sel-gs-stops">${stopsHtml}</div></div>`;
 }
@@ -157,7 +157,7 @@ export function syncGradeSliderDom(rootEl, kind, curVal, hitCount, totalCount) {
     hitEl.innerHTML = `命中 <b>${hitCount}</b> / ${totalCount} 只`;
   }
   const incEl = box.querySelector(`[data-gs-inc="${kind}"]`);
-  if (incEl) { incEl.style.left = `${pctLeft}%`; incEl.style.width = `${100 - pctLeft}%`; }
+  if (incEl) incEl.style.transform = `scaleX(${((100 - pctLeft) / 100).toFixed(4)})`;
   const inp = box.querySelector(`[data-grade-slider="${kind}"]`);
   if (inp) {
     if (String(inp.value) !== String(step.idx)) inp.value = String(step.idx);
@@ -184,10 +184,10 @@ export function syncDualGradePopoverDom(rootEl, mlVal, stkVal, combHit, combTota
 }
 
 const BDR = 'border:var(--border-w) var(--border-style) var(--border-color)';
-const TR = 'transition:background var(--fx-fast) var(--ease-standard),color var(--fx-fast) var(--ease-standard),border-color var(--fx-fast) var(--ease-standard)';
+const TR = 'transition:background var(--fx-fast) var(--ease-out),color var(--fx-fast) var(--ease-out),border-color var(--fx-fast) var(--ease-out)';
 
 export const GRADE_SLIDER_CSS = [
-  `.sel-grade-pop{position:absolute;top:0;left:0;z-index:var(--z-search,90);width:360px;max-width:min(380px,calc(100vw - 24px));padding:10px 12px;border-radius:var(--radius-md);background:var(--panel-bg,var(--card));border:var(--border-w) var(--border-style) color-mix(in srgb,var(--accent) 32%,var(--border,var(--border-color)));box-shadow:var(--shadow-pop);display:flex;flex-direction:column;gap:8px;color:var(--fg);font-size:0.74rem;animation:selPanelIn var(--fx-fast) var(--ease-out)}`,
+  `.sel-grade-pop{position:absolute;top:0;left:0;z-index:var(--z-search,90);width:360px;max-width:min(380px,calc(100vw - 24px));padding:10px 12px;border-radius:var(--radius-md);background:var(--surface-glass,var(--card));backdrop-filter:var(--pop-blur);-webkit-backdrop-filter:var(--pop-blur);border:var(--border-w) var(--border-style) color-mix(in srgb,var(--accent) 32%,var(--border,var(--border-color)));box-shadow:var(--shadow-pop);display:flex;flex-direction:column;gap:8px;color:var(--fg);font-size:0.74rem;animation:selPanelIn var(--fx-fast) var(--ease-out)}`,
   '.sel-grade-pop[hidden]{display:none !important}',
   '.sel-gp-hd{display:flex;align-items:center;gap:8px;padding-bottom:6px;border-bottom:1px solid var(--line-soft)}',
   '.sel-gp-title{color:var(--fg-strong);font-size:0.78rem;font-weight:700}',
@@ -199,10 +199,11 @@ export const GRADE_SLIDER_CSS = [
   '.sel-gs-hit{display:inline-flex;align-items:center;gap:3px;padding:1px 8px;border-radius:var(--radius-pill);background:var(--accent-bg);border:1px solid color-mix(in srgb,var(--accent) 36%,transparent);color:var(--accent-ink,var(--accent));font-size:0.68rem;font-variant-numeric:tabular-nums;white-space:nowrap}',
   '.sel-gs-hit.is-zero{background:var(--warn-bg);border-color:color-mix(in srgb,var(--warn-solid) 42%,transparent);color:var(--warn-ink,var(--warn))}',
   '.sel-gs-track-wrap{position:relative;height:24px;display:flex;align-items:center;padding:0 6px}.sel-gs-track{position:relative;width:100%;height:6px;border-radius:var(--radius-pill);background:var(--card3);border:1px solid var(--line-soft);overflow:hidden}',
-  '.sel-gs-inc{position:absolute;top:0;bottom:0;border-radius:var(--radius-pill);background:linear-gradient(90deg,var(--accent-solid),var(--up-solid));transition:left var(--fx-fast) var(--ease-standard),width var(--fx-fast) var(--ease-standard)}',
+  '.sel-gs-inc{position:absolute;left:0;top:0;bottom:0;width:100%;border-radius:var(--radius-pill);background:linear-gradient(90deg,var(--accent-solid),var(--up-solid));transform-origin:right center;transition:transform var(--fx-fast) var(--ease-out)}',
   '.sel-gs-inp{position:absolute;left:0;right:0;top:0;bottom:0;width:100%;height:100%;margin:0;cursor:pointer;accent-color:var(--accent);opacity:.95;background:transparent}',
   `.sel-gs-stops{display:grid;grid-auto-flow:column;grid-auto-columns:1fr;gap:4px}.sel-gs-stop{display:inline-flex;align-items:center;justify-content:center;gap:3px;height:22px;padding:0 4px;border-radius:var(--radius-pill);${BDR};background:var(--card2);color:var(--dim);font-family:inherit;font-size:0.66rem;cursor:pointer;white-space:nowrap;${TR}}`,
   '.sel-gs-stop:hover{color:var(--fg-strong);border-color:color-mix(in srgb,var(--accent) 48%,var(--border-color))}.sel-gs-stop.is-inc{background:color-mix(in srgb,var(--accent-bg) 65%,var(--card));color:var(--fg);border-color:color-mix(in srgb,var(--accent) 34%,var(--border-color))}',
   '.sel-gs-stop.is-cur{background:var(--accent-bg);color:var(--accent-ink,var(--accent));border-color:var(--accent);font-weight:700}.sel-gs-dot{width:5px;height:5px;border-radius:50%;background:var(--line);flex:0 0 auto}.sel-gs-stop.is-inc .sel-gs-dot{background:var(--accent-solid)}.sel-gs-stop.is-cur .sel-gs-dot{background:var(--up-solid)}',
-  'html[data-userfx="off"] .sel-grade-pop{animation:none}html[data-userfx="off"] .sel-gs-inc,html[data-userfx="off"] .sel-gs-stop{transition:none}@media (prefers-reduced-motion: reduce){.sel-grade-pop{animation:none}.sel-gs-inc,.sel-gs-stop{transition:none}}',
+  '@supports (position-area: block-end){[data-sel-anchor="filter"]{anchor-name:--sel-filter-anchor}.sel-grade-pop[data-css-anchored="1"]{position-anchor:--sel-filter-anchor;inset:auto;margin:0;margin-block:6px;position-area:block-end span-inline-end;position-try-fallbacks:flip-block,flip-inline,flip-block flip-inline}.sel-grade-pop[data-css-anchored="1"][data-pop-kind="poolview"]{position-area:block-end span-inline-start}}',
+  'html[data-userfx="off"] .sel-grade-pop{animation:none}html[data-userfx="off"] .sel-grade-pop button,html[data-userfx="off"] .sel-gp-x,html[data-userfx="off"] .sel-gs-inp,html[data-userfx="off"] .sel-gs-inc,html[data-userfx="off"] .sel-gs-stop{transition:none}@media (prefers-reduced-motion: reduce){.sel-grade-pop{animation:none}.sel-grade-pop button,.sel-gp-x,.sel-gs-inp,.sel-gs-inc,.sel-gs-stop{transition:none}}',
 ].join('\n');

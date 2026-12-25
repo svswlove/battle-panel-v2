@@ -40,22 +40,38 @@ export function readLiveScope() {
   catch (e) { /* ignore */ }
   return LIVE_GROUPS.slice();
 }
+const supportsCssAnchor = () => {
+  try { return typeof CSS !== 'undefined' && typeof CSS.supports === 'function' && CSS.supports('position-area: block-end'); }
+  catch (e) { return false; }
+};
 export function mountAnchoredMenu(m, anchorEl, y, onClose, ignoreEl) {
   document.body.append(m);
-  const vw = (typeof window !== 'undefined' && window.innerWidth) || 1280, vh = (typeof window !== 'undefined' && window.innerHeight) || 800;
-  const mw = m.offsetWidth || 240, mh = m.offsetHeight || 280;
-  let left = Number(anchorEl) || 8, top = Number(y) || 8;
-  if (anchorEl && typeof anchorEl.getBoundingClientRect === 'function') {
-    const r = anchorEl.getBoundingClientRect();
-    left = (r.right || 320) - mw; top = (r.bottom || 48) + 6;
-    if (top + mh > vh - 8 && r.top - mh - 6 >= 8) top = r.top - mh - 6;
+  const hasAnchorEl = !!(anchorEl && typeof anchorEl.getBoundingClientRect === 'function');
+  if (hasAnchorEl && typeof anchorEl.setAttribute === 'function' && supportsCssAnchor()) {
+    document.querySelectorAll('[data-sel-anchor="menu"]').forEach((n) => n.removeAttribute('data-sel-anchor'));
+    anchorEl.setAttribute('data-sel-anchor', 'menu');
+    m.setAttribute('data-css-anchored', '1');
+  } else {
+    const vw = (typeof window !== 'undefined' && window.innerWidth) || 1280, vh = (typeof window !== 'undefined' && window.innerHeight) || 800;
+    const mw = m.offsetWidth || 240, mh = m.offsetHeight || 280;
+    let left = Number(anchorEl) || 8, top = Number(y) || 8;
+    if (hasAnchorEl) {
+      const r = anchorEl.getBoundingClientRect();
+      left = (r.right || 320) - mw; top = (r.bottom || 48) + 6;
+      if (top + mh > vh - 8 && r.top - mh - 6 >= 8) top = r.top - mh - 6;
+    }
+    Object.assign(m.style, { left: `${Math.max(8, Math.min(left, vw - mw - 8))}px`, top: `${Math.max(8, Math.min(top, vh - mh - 8))}px` });
   }
-  Object.assign(m.style, { left: `${Math.max(8, Math.min(left, vw - mw - 8))}px`, top: `${Math.max(8, Math.min(top, vh - mh - 8))}px` });
   const onOut = (ev) => { if (!m.contains(ev.target) && !(ignoreEl && ignoreEl.contains(ev.target))) onClose(); };
   const onKey = (ev) => { if (ev.key === 'Escape') onClose(); };
   document.addEventListener('keydown', onKey, true);
   const timer = setTimeout(() => { if (m.isConnected) document.addEventListener('mousedown', onOut, true); }, 0);
-  return () => { clearTimeout(timer); if (m.isConnected) m.remove(); document.removeEventListener('mousedown', onOut, true); document.removeEventListener('keydown', onKey, true); };
+  return () => {
+    clearTimeout(timer);
+    if (hasAnchorEl && typeof anchorEl.removeAttribute === 'function' && anchorEl.getAttribute('data-sel-anchor') === 'menu') anchorEl.removeAttribute('data-sel-anchor');
+    if (m.isConnected) m.remove();
+    document.removeEventListener('mousedown', onOut, true); document.removeEventListener('keydown', onKey, true);
+  };
 }
 export function lastSparkVal(r, key) {
   const arr = r && r.spark && r.spark[key];
@@ -144,6 +160,7 @@ export function scoreInfo(r, S) {
   if (S && S.zgClean === false && grade !== 'S' && Number(eff) >= 65 && ['B', 'C', 'D'].includes(grade)) grade = 'A';
   return { score: Number(eff), grade };
 }
+export const scoreBarScale = (score) => (score != null && isFinite(Number(score)) ? (Math.max(4, Math.min(100, Math.round(Number(score)))) / 100).toFixed(2) : '0');
 export const dsCell = (r, S) => { const { score, grade } = scoreInfo(r, S); return score == null ? '—' : `<b>${score.toFixed(1)}</b>${grade ? `<i class="sel-dsg g-${esc(grade)}">${esc(grade)}</i>` : ''}`; };
 export function readHints(j) {
   return (j && !j.__error && j.available && j.map)

@@ -1,6 +1,6 @@
 // 选股卡 · 玻璃 Bento 卡片网格渲染、窗口化分页与 K 线多股并列池透传
 import {
-  esc, isNum, num, numCell, dsTip, scoreInfo, priceOf, turnoverOf, valuationOf, code6Of, liveMetaOf,
+  esc, isNum, num, numCell, dsTip, scoreInfo, scoreBarScale, priceOf, turnoverOf, valuationOf, code6Of, liveMetaOf,
   hitBadges, roleBadge, zgTags, gapWarnBadge, sectorCell, hintCell, hintTip, stratKeyOfGroup,
 } from './cells.js';
 import { pcStampHtml, isPcTrap } from './perfect_chart.js';
@@ -11,7 +11,7 @@ export const ETF_CARD_H = 196, CARD_GAP = 12, CARD_BUFFER_ROWS = 2;
 
 export const computeGridCols = (vpEl) => {
   const w = Number((vpEl && vpEl.clientWidth) || 0);
-  return w <= 0 ? 3 : (w >= 1180 ? 4 : (w >= 820 ? 3 : (w >= 520 ? 2 : 1)));
+  return w <= 0 ? 3 : (w >= 1280 ? 4 : (w > 960 ? 3 : (w > 600 ? 2 : 1)));
 };
 
 export function buildKlinePool(S) {
@@ -39,7 +39,7 @@ export function stockCardHtml(r, S, isTradingNow) {
   const inPool = S.poolSet.has(r.code), code6 = code6Of(r), vetoList = ((r.score || {}).veto_reason || []).filter((x) => /^(V1|V2)/.test(String(x)));
   const trap = isPcTrap(r, S);
   const vetoTip = vetoList.length ? `一票否决：${vetoList.join('；')}` : '', { pctVal, p5Val, pctTip, vrVal, vrTip } = liveMetaOf(r, S, isTradingNow, r.vol_ratio);
-  const sc = scoreInfo(r, S), barW = sc.score != null ? Math.max(4, Math.min(100, Math.round(sc.score))) : 0;
+  const sc = scoreInfo(r, S), barW = sc.score != null ? Math.max(4, Math.min(100, Math.round(sc.score))) : 0, barScale = scoreBarScale(sc.score);
   const sk = stratKeyOfGroup(S && S.group), scLabel = (S && S.zgClean !== false) ? '底座分' : (sk ? `${sk}分` : '评分');
   const px = priceOf(r, S), turn = turnoverOf(r), val = valuationOf(r), hintsHtml = hintCell(r, S);
   const cardTip = [r.code, cleanBuyHint(r.zg_buy_hint), vetoTip].filter(Boolean).join(' · '), tipDs = esc(dsTip(S, code6));
@@ -55,7 +55,7 @@ export function stockCardHtml(r, S, isTradingNow) {
     + `<div class="sel-bc-subrow"><div class="sel-bc-badges">${hitBadges(r)}${zgTags(r)}${pcStampHtml(r, S)}</div><div class="sel-bc-badges">${gapWarnBadge(r, pctVal)}${p5Html(p5Val, S.liveAt)}</div></div>`
     + `${cardTrackBarHtml(r, S)}</div>`
     + `<div class="sel-bc-mid"><div class="sel-bc-sec">${sectorCell(r.sector, r.mainline, r.concept, r.true_cluster)}</div>`
-    + `<div class="sel-bc-score" title="${tipDs}"><span class="sel-score-lbl">${esc(scLabel)}</span><div class="sel-score-track"><div class="sel-score-fill${sc.grade ? ` g-${esc(sc.grade)}` : ''}" style="width:${barW}%"></div></div><span class="sel-score-num">${sc.score != null ? sc.score.toFixed(1) : '—'}</span></div>`
+    + `<div class="sel-bc-score" title="${tipDs}"><span class="sel-score-lbl">${esc(scLabel)}</span><div class="sel-score-track"><div class="sel-score-fill${sc.grade ? ` g-${esc(sc.grade)}` : ''}" data-score-pct="${barW}" style="transform:scaleX(${barScale})"></div></div><span class="sel-score-num">${sc.score != null ? sc.score.toFixed(1) : '—'}</span></div>`
     + (hintsHtml ? `<div class="sel-bcard-reasons c-df" title="${esc(hintTip(r, S))}">${hintsHtml}</div>` : '') + '</div>'
     + `<div class="sel-bc-foot"><div class="sel-bc-metrics">${kv('现价', numCell(px, 2, false), ' data-k="price"')}${m2}${m3}${m4}</div><span class="sel-bc-kline">K线 ›</span></div></article>`;
 }
@@ -75,9 +75,20 @@ export function etfCardHtml(r, S, isTradingNow) {
 export function paintCardGrid(S, vpEl, cardFn, isEtfMode, isTradingNow) {
   const rowsEl = S.el && S.el.rows;
   if (!vpEl || !rowsEl) return;
+  if (!vpEl._selCardRo && typeof ResizeObserver === 'function') {
+    const ro = new ResizeObserver(() => {
+      if (!S.alive || !vpEl.isConnected) { ro.disconnect(); vpEl._selCardRo = null; return; }
+      if (S.viewMode !== 'card') return;
+      const nextCols = computeGridCols(vpEl);
+      if (nextCols !== S._lastCardCols && typeof S._repaintCards === 'function') { S.html.range = null; S._repaintCards(); }
+    });
+    ro.observe(vpEl); vpEl._selCardRo = ro;
+  }
+  S._repaintCards = () => paintCardGrid(S, vpEl, S.mode === 'etf' ? etfCardHtml : stockCardHtml, S.mode === 'etf', isTradingNow);
   const total = S.view.length;
   if (!total) { Object.assign(rowsEl.style, { paddingTop: '', paddingBottom: '', height: 'auto' }); S.html.rowsH = 'auto'; S.html.range = ''; rowsEl.innerHTML = ''; S.html.empty = ''; return; }
   const cols = computeGridCols(vpEl), slotH = (isEtfMode ? ETF_CARD_H : STOCK_CARD_H) + CARD_GAP, totalRows = Math.ceil(total / cols), viewH = vpEl.clientHeight || 540;
+  S._lastCardCols = cols;
   const firstRow = Math.max(0, Math.floor(vpEl.scrollTop / slotH) - CARD_BUFFER_ROWS), lastRow = Math.min(totalRows, Math.ceil((vpEl.scrollTop + viewH) / slotH) + CARD_BUFFER_ROWS);
   const firstIdx = firstRow * cols, lastIdx = Math.min(total, lastRow * cols), range = `card:${cols}:${firstIdx}:${lastIdx}:${total}:${isEtfMode ? 'e' : 's'}`;
   if (S.html.range === range) return;

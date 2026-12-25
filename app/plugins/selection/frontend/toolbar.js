@@ -102,14 +102,15 @@ export function createToolbarRenderer({ S, P, maOf, gfOf, groupOf, top30DefaultS
     const curCol = sortCols.find((c) => c.key === S.sort.key) || null, curLabel = curCol ? `${curCol.label}${S.sort.dir === 1 ? ' ▼' : ' ▲'}` : '默认';
     const chips = [`<button type="button" class="sel-sort-chip${!S.sort.key ? ' on' : ''}" data-sort="" title="按默认快照顺序展示">默认</button>`,
       ...sortCols.map((c) => `<button type="button" class="sel-sort-chip${S.sort.key === c.key ? ' on' : ''}" data-sort="${esc(c.key)}" title="${esc(c.tip || '点击排序')}">${esc(c.label)}${S.sort.key === c.key ? (S.sort.dir === 1 ? ' ▼' : ' ▲') : ''}</button>`)].join('');
-    const html = `<div class="sel-sort-drop"><button type="button" class="sel-pill-drop sel-sort-trig${curCol ? ' on' : ''}${S.sortOpen ? ' open' : ''}" data-act="toggle-sort" aria-expanded="${S.sortOpen ? 'true' : 'false'}" title="切换卡片排序维度">排序 · <b>${esc(curLabel)}</b><span class="sel-caret">▾</span></button><div class="sel-sort-pop${S.sortOpen ? ' open' : ''}" role="menu">${chips}</div></div>`;
+    const html = `<div class="sel-sort-drop"><button type="button" class="sel-pill-drop sel-sort-trig${curCol ? ' on' : ''}${S.sortOpen ? ' open' : ''}" data-act="toggle-sort" aria-expanded="${S.sortOpen ? 'true' : 'false'}" title="切换卡片排序维度">排序 · <b>${esc(curLabel)}</b><span class="sel-caret">▾</span></button><div class="sel-sort-pop${S.sortOpen ? ' open' : ''}" role="group" aria-label="排序维度">${chips}</div></div>`;
     if (S.html.sortBar !== html) { S.html.sortBar = html; S.el.sortBar.innerHTML = html; }
   };
 
   const syncPoolBadge = () => {
-    const d = S.data || {}, n = (S.pool && S.pool.count != null) ? S.pool.count : ((d.pool || {}).count || 0);
+    const d = S.data || {}, n = (S.pool && S.pool.count != null) ? S.pool.count : ((d.pool || {}).count || 0), open = S.panel === 'poolview';
     S.el.poolCount.textContent = String(n);
-    S.el.btnPool.className = `sel-btn sel-pool-btn${n ? ' on' : ''}${S.panel === 'poolview' ? ' open' : ''}`;
+    S.el.btnPool.className = `sel-btn sel-pool-btn${n ? ' on' : ''}${open ? ' open' : ''}`;
+    if (open) S.el.btnPool.setAttribute('data-sel-anchor', 'filter'); else S.el.btnPool.removeAttribute('data-sel-anchor');
   };
 
   const syncFilterToggle = (n) => {
@@ -201,7 +202,7 @@ export function createToolbarRenderer({ S, P, maOf, gfOf, groupOf, top30DefaultS
     if (!gs.length) S.el.tabs.innerHTML = '<span class="sel-hint">快照无分组。</span>';
   };
 
-  const dropPill = (on, panel, label, val, tip) => { const open = S.panel === panel; return `<button type="button" class="sel-pill-drop${on ? ' on' : ''}${open ? ' open' : ''}" data-panel="${panel}" aria-expanded="${open ? 'true' : 'false'}" title="${esc(tip)}">${label} · <b>${esc(val)}</b><span class="sel-caret">▾</span></button>`; };
+  const dropPill = (on, panel, label, val, tip) => { const open = S.panel === panel, anch = open && S.fbarOpen ? ' data-sel-anchor="filter"' : ''; return `<button type="button" class="sel-pill-drop${on ? ' on' : ''}${open ? ' open' : ''}" data-panel="${panel}"${anch} aria-expanded="${open ? 'true' : 'false'}" title="${esc(tip)}">${label} · <b>${esc(val)}</b><span class="sel-caret">▾</span></button>`; };
   const paintFilterBar = () => {
     const d = S.data || {}, gfNow = gfOf(S.group), mNow = maOf(S.group);
     const sigs = (d.group_sigs || {})[S.group] || [], sigSel = P.sigs && P.sigs[S.group], sigPart = Array.isArray(sigSel) && sigs.length > 1 && sigSel.length < sigs.length;
@@ -209,8 +210,8 @@ export function createToolbarRenderer({ S, P, maOf, gfOf, groupOf, top30DefaultS
     const hasPin = S.group === '单针' || gf.some((f) => f.type === 'pin_rsv');
     const maSummary = mNow.maOn ? (mNow.shortOverLong === mNow.closeOverLong ? `≥${mNow.shortOverLong}` : `${mNow.shortOverLong}/${mNow.closeOverLong}`) : '不限';
     const gSum = gradeBtnSummary(gfNow.mlMinGrade, gfNow.stkMinGrade);
-    const gOpen = S.panel === 'grade';
-    const gradeBtn = `<button type="button" class="sel-pill-drop${gSum ? ' on' : ''}${gOpen ? ' open' : ''}" data-panel="grade" aria-expanded="${gOpen ? 'true' : 'false'}" title="主线/板块与个股等级双滑块筛选（本组独立记忆）">${gSum ? `<b>${esc(gSum)}</b>` : '等级'}<span class="sel-caret">▾</span></button>`;
+    const gOpen = S.panel === 'grade', gAnch = gOpen && S.fbarOpen ? ' data-sel-anchor="filter"' : '';
+    const gradeBtn = `<button type="button" class="sel-pill-drop${gSum ? ' on' : ''}${gOpen ? ' open' : ''}" data-panel="grade"${gAnch} aria-expanded="${gOpen ? 'true' : 'false'}" title="主线/板块与个股等级双滑块筛选（本组独立记忆）">${gSum ? `<b>${esc(gSum)}</b>` : '等级'}<span class="sel-caret">▾</span></button>`;
     const g1 = [
       dropPill((gfNow.pools || []).length !== POOLS.length, 'pool', '股票池', poolSummary(), '选择板块范围（本组独立记忆）'),
       dropPill(S.mcap.min !== '' || S.mcap.max !== '', 'mcap', '市值', mcapLabel(S.mcap), '按流通市值区间筛选（本组独立记忆）'),
@@ -239,6 +240,7 @@ export function createToolbarRenderer({ S, P, maOf, gfOf, groupOf, top30DefaultS
         const custom = isTop30Custom(), open = S.panel === 'top30strats', tHtml = `精选策略 · <b>${esc(top30Summary())}</b><span class="sel-caret">▾</span>`;
         S.el.btnTop30Strats.classList.toggle('on', custom); S.el.btnTop30Strats.classList.toggle('open', open);
         S.el.btnTop30Strats.setAttribute('aria-expanded', open ? 'true' : 'false');
+        if (open && !S.fbarOpen) S.el.btnTop30Strats.setAttribute('data-sel-anchor', 'filter'); else S.el.btnTop30Strats.removeAttribute('data-sel-anchor');
         if (S.html.btnTop30Strats !== tHtml) { S.html.btnTop30Strats = tHtml; S.el.btnTop30Strats.innerHTML = tHtml; }
       }
     }
