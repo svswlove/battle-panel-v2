@@ -9,7 +9,7 @@ import re
 from pathlib import Path
 from typing import Any
 
-from app.shared.arena_call_grader import format_graded_calls_for_prompt, grade_due_calls, validate_tomorrow_calls
+from app.shared.arena_call_grader import TomorrowCallValidationError, format_graded_calls_for_prompt, grade_due_calls, validate_tomorrow_calls
 from app.shared.arena_evolution_math import (
     build_position_episodes,
     compute_playbook_regime_stats,
@@ -142,9 +142,11 @@ def save_debrief_atomic_op(
         except (TypeError, ValueError):
             raise ArenaValidationError(f"非法 session_epoch={session_epoch!r}（须为正整数）", error_code="invalid_session_epoch") from None
         if cur_ep > 0 and req_ep != cur_ep:
+            err_code = "epoch_invalid" if req_ep > cur_ep else "stale_session_epoch"
             raise ArenaError(
-                f"session_epoch={req_ep} 已过期（当前有效 session_epoch={cur_ep}，请先调用 arena_resume 获取最新代次或省略该可选参数）",
-                status_code=409, error_code="stale_session_epoch", details={"expected_epoch": cur_ep, "received_epoch": req_ep},
+                f"session_epoch={req_ep} 与当前有效代次不符（当前 session_epoch={cur_ep}，请直接改用 session_epoch={cur_ep} 重试，无需重新调用 arena_resume）",
+                status_code=409, error_code=err_code,
+                details={"expected_epoch": cur_ep, "current_epoch": cur_ep, "received_epoch": req_ep, "fix_hint": f"请改用 session_epoch={cur_ep} 重试（无需重新 resume）。"},
             )
     bs = seat.get("bound_session") if isinstance(seat.get("bound_session"), dict) else {}
     ok_bind, bind_reason = is_binding_eligible(seat, bs)
@@ -152,7 +154,12 @@ def save_debrief_atomic_op(
         raise ArenaError(f"绑定会话未通过专属会话授权（{bind_reason}），拒绝写入复盘简报", status_code=403, error_code=bind_reason)
 
     # 1. 兼容嵌套 card 与旧扁平入参，前置全量校验（任一失败零落盘）
+    field_errors: list[dict[str, str]] = []
+    err_code_first = ""
     c_obj = card if isinstance(card, dict) else {}
+    if card is not None and not isinstance(card, dict):
+        field_errors.append({"field": "card", "issue": "card 必须为 JSON 对象 {headline, summary, details, focus_stocks}"})
+        err_code_first = err_code_first or "invalid_card"
     raw_headline = str(c_obj.get("headline") if c_obj.get("headline") is not None else headline or "").strip()
     raw_summary = str(c_obj.get("summary") if c_obj.get("summary") is not None else summary or "").strip()
     raw_details = str(c_obj.get("details") if c_obj.get("details") is not None else details or "").strip()[:1200]
@@ -160,7 +167,8 @@ def save_debrief_atomic_op(
     if not raw_summary and raw_headline:
         raw_summary = raw_headline
     if not raw_summary:
-        raise ArenaValidationError("card.summary 或 summary 不能为空（请填写 2–3 短行复盘结论）", error_code="empty_debrief_summary")
+        field_errors.append({"field": "card.summary", "issue": "card.summary 或 summary 不能为空（请填写 ≤220 字 / ≤3 短行复盘结论）"})
+        err_code_first = err_code_first or "empty_debrief_summary"
     full_focus = normalize_focus_stocks_full(raw_focus)
 
     dt = (now_dt.astimezone(TZ_SH) if (now_dt and now_dt.tzinfo) else (now_dt.replace(tzinfo=TZ_SH) if now_dt else now_sh()))
@@ -170,22 +178,31 @@ def save_debrief_atomic_op(
     clean_journal: dict[str, Any] | None = None
     if journal is not None:
         if not isinstance(journal, dict):
-            raise ArenaValidationError("journal 必须为 JSON 对象 {note, hypothesis_tag, tomorrow_calls}", error_code="invalid_journal")
-        j_note = str(journal.get("note") or "").strip()
-        try:
-            validated_calls = validate_tomorrow_calls(journal.get("tomorrow_calls"), default_target_date=def_next_iso)
-        except ValueError as exc:
-            raise ArenaValidationError(f"journal.tomorrow_calls 校验失败: {exc}", error_code="invalid_tomorrow_calls") from None
-        if not j_note and not validated_calls:
-            raise ArenaValidationError("journal 至少需填写 note 或 tomorrow_calls 之一", error_code="empty_journal")
-        clean_journal = redact_tokens({
-            "ts": dt.strftime("%Y-%m-%d %H:%M:%S"),
-            "trade_date": eff_td,
-            "kind": "weekly_review" if str(kind or "").strip().lower() == "weekly_review" else "nightly_review",
-            "hypothesis_tag": str(journal.get("hypothesis_tag") or "").strip()[:40],
-            "note": j_note[:4000],
-            "tomorrow_calls": validated_calls,
-        })
+            field_errors.append({"field": "journal", "issue": "journal 必须为 JSON 对象 {note, hypothesis_tag, tomorrow_calls}"})
+            err_code_first = err_code_first or "invalid_journal"
+        else:
+            j_note = str(journal.get("note") or "").strip()
+            validated_calls: list[dict[str, Any]] = []
+            try:
+                validated_calls = validate_tomorrow_calls(journal.get("tomorrow_calls"), default_target_date=def_next_iso)
+            except TomorrowCallValidationError as exc:
+                field_errors.extend(exc.field_errors)
+                err_code_first = err_code_first or "invalid_tomorrow_calls"
+            except ValueError as exc:
+                field_errors.append({"field": "journal.tomorrow_calls", "issue": str(exc)})
+                err_code_first = err_code_first or "invalid_tomorrow_calls"
+            if not j_note and not validated_calls and not any(e["field"].startswith("journal.tomorrow_calls") for e in field_errors):
+                field_errors.append({"field": "journal", "issue": "journal 至少需填写 note 或 tomorrow_calls 之一"})
+                err_code_first = err_code_first or "empty_journal"
+            if not field_errors:
+                clean_journal = redact_tokens({
+                    "ts": dt.strftime("%Y-%m-%d %H:%M:%S"),
+                    "trade_date": eff_td,
+                    "kind": "weekly_review" if str(kind or "").strip().lower() == "weekly_review" else "nightly_review",
+                    "hypothesis_tag": str(journal.get("hypothesis_tag") or "").strip()[:40],
+                    "note": j_note[:4000],
+                    "tomorrow_calls": validated_calls,
+                })
 
     # 防踩坑：next_wake_rules 省略或传 []（未显式 clear_wake_rules=True）时保留原哨兵，避免误清空
     wake_action = "unchanged"
@@ -193,15 +210,24 @@ def save_debrief_atomic_op(
     wake_notes: list[str] = []
     if next_wake_rules is not None:
         if not isinstance(next_wake_rules, list):
-            raise ArenaValidationError("next_wake_rules 必须为规则数组", error_code="invalid_wake_rules")
-        if len(next_wake_rules) > 0:
-            cleaned_rules, wake_notes = validate_style_wake_rules(seat.get("style_profile"), validate_wake_rules(next_wake_rules))
-            wake_action = "replaced"
+            field_errors.append({"field": "next_wake_rules", "issue": "next_wake_rules 必须为规则数组"})
+            err_code_first = err_code_first or "invalid_wake_rules"
+        elif len(next_wake_rules) > 0:
+            try:
+                cleaned_rules, wake_notes = validate_style_wake_rules(seat.get("style_profile"), validate_wake_rules(next_wake_rules))
+                wake_action = "replaced"
+            except ArenaValidationError as exc:
+                field_errors.append({"field": "next_wake_rules", "issue": str(exc)})
+                err_code_first = err_code_first or "invalid_wake_rules"
         elif clear_wake_rules:
             cleaned_rules = []
             wake_action = "cleared"
         else:
             wake_action = "unchanged_empty_list"
+
+    if field_errors:
+        msg = "；".join(f"{e['field']}: {e['issue']}" for e in field_errors)
+        raise ArenaValidationError(msg, error_code=err_code_first or "validation_error", details={"field_errors": field_errors})
 
     # 2. 校验全部通过，开始落盘
     aid = str(seat.get("agent_id") or "")
@@ -303,8 +329,12 @@ def get_my_evolution_report_op(
     decs = read_jsonl_safe(sim_dir / "decisions.jsonl")
     pb_doc = read_json_safe(playbooks_path(storage, aid), {})
     pbs = pb_doc.get("playbooks") if isinstance(pb_doc, dict) and isinstance(pb_doc.get("playbooks"), list) else []
+    ov_doc = read_json_safe(storage.agent_dir(aid) / "playbook_tag_overrides.json", None)
+    tag_ovs = [x for x in (ov_doc.get("overrides") or []) if isinstance(x, dict)] if isinstance(ov_doc, dict) else []
+    stop_doc = read_json_safe(storage.agent_dir(aid) / "position_plan_overrides.json", None)
+    stop_ovs = dict(stop_doc.get("positions") or {}) if isinstance(stop_doc, dict) and isinstance(stop_doc.get("positions"), dict) else {}
     j_rows = read_jsonl_safe(journal_path(storage, aid))
-    eps = build_position_episodes(execs, decs)
+    eps = build_position_episodes(execs, decs, registered_playbooks=pbs, tag_overrides=tag_ovs, stop_overrides=stop_ovs)
     pb_stats = compute_playbook_regime_stats(eps, pbs)
     td8 = str(today_date or now_sh().strftime("%Y%m%d")).replace("-", "")[:8]
     day_orders = [d for d in decs if isinstance(d, dict) and str(d.get("trade_date") or "").replace("-", "")[:8] == td8]

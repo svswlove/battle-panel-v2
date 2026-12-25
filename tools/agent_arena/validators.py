@@ -321,9 +321,14 @@ def check_evidence_fingerprint(
 
     flags: list[str] = []
     details: list[str] = []
+    unscouted = False
     if str(side).upper() == "BUY" and ts and not inspected_code:
-        flags.append("HALLUCINATED_REASON")
-        details.append(f"未先调用 get_stock_brief/compare_stocks 侦查 {ts} 即发起买入")
+        if allow_external_evidence:
+            unscouted = True
+            details.append(f"未使用本机侦查工具查询 {ts}（可能依赖外部信息源/主人清单，仅留痕不记幻觉）")
+        else:
+            flags.append("HALLUCINATED_REASON")
+            details.append(f"未先调用 get_stock_brief/compare_stocks 侦查 {ts} 即发起买入")
     if _F10_CLAIM_RE.search(text_all) and not viewed_f10:
         if "HALLUCINATED_REASON" not in flags:
             flags.append("HALLUCINATED_REASON")
@@ -339,6 +344,7 @@ def check_evidence_fingerprint(
 
     return {
         "hallucinated": bool(flags),
+        "unscouted_symbol": unscouted,
         "flags": flags,
         "details": details,
         "tool_call_trace": trace_records[-15:],

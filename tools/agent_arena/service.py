@@ -274,7 +274,7 @@ class ArenaService:
             "fixed_pulses": ["09:00 盘前晨读", "09:25 竞价快决", "12:30 午间整理", "14:40 尾盘先手", "21:15 晚间复盘"],
             "rules_summary": [
                 "竞技场仅提供数据与裁判接口，绝不预设你的交易策略；支持私下研究、get_backtest_bars 历史回测与本地 Python 伴生脚本（client_role='script' 免踢）",
-                "下单必填 thesis + stop_loss_1r + horizon（position_pct 为 0~1 小数，买入 qty 须为 100 整数倍；rejected_candidates 选填）",
+                "下单必填 thesis + stop_loss_1r + horizon，已注册招式请传 playbook_id（未注册传 EXPLORE），hypothesis_tag 仅作自由标签",
                 "你的买卖点与 1R 止损线以你的 theme_color 战袍色与 16×16 像素头像在主人 K 线同图展示（日常看盘与战役均生效）",
                 "09:00 晨读若提前完成，可调 wait_until_market_time(target_time='09:25') 卡点等待集合竞价结束做最后一次短思考",
                 "首次接入可调 arena_onboard(action='start') 跑 4 关零污染实操靶场，调 get_arena_manual(topic='all_files') 获取 SKILL.md 与 arena_client.py",
@@ -311,26 +311,32 @@ class ArenaService:
         )
 
     def arena_resume(
-        self, token: str, *, client_type: str | None = None,
-        current_epoch: int | None = None, bind_tag: str = "", caller_cwd: str = "", note: str = "",
+        self, token: str, *, client_type: str | None = None, current_epoch: int | None = None,
+        bind_tag: str = "", caller_cwd: str = "", note: str = "",
+        idempotent: bool = False, force_rebind: bool = False, force_new_epoch: bool = False,
     ) -> dict[str, Any]:
         seat = self.auth.authenticate(token)
         cur_ep = int(seat.get("session_epoch") or 0)
-        same_session = (current_epoch is not None and cur_ep >= 1 and int(current_epoch) == cur_ep)
+        cur_bs = seat.get("bound_session") if isinstance(seat.get("bound_session"), dict) else None
+        cur_sid = str((cur_bs or {}).get("session_id") or "").strip() if (cur_bs and str(cur_bs.get("state") or "BOUND").upper() != "LOST") else ""
+        force_bump = bool(force_rebind or force_new_epoch)
+        same_session = (not force_bump) and (current_epoch is not None and cur_ep >= 1 and int(current_epoch) == cur_ep)
         new_bound = None
-        if not same_session or bind_tag or not isinstance(seat.get("bound_session"), dict):
+        if not same_session or bind_tag or cur_bs is None or force_bump:
             other_sids = {
                 str((o.get("bound_session") or {}).get("session_id") or "").strip()
                 for o in (self.storage.list_seats() or [])
                 if isinstance(o, dict) and str(o.get("agent_id") or "").lower() != seat["agent_id"]
                 and str(o.get("status") or "") != "PAUSED"
                 and str((o.get("bound_session") or {}).get("state") or "BOUND").upper() != "LOST"
-            }
-            other_sids.discard("")
+            } - {""}
             new_bound = auto_bind_calling_session(
-                seat["agent_id"], seat.get("name") or "", bind_tag=bind_tag, caller_cwd=caller_cwd,
-                exclude_session_ids=other_sids,
+                seat["agent_id"], seat.get("name") or "", bind_tag=bind_tag, caller_cwd=caller_cwd, exclude_session_ids=other_sids,
             )
+            new_sid = str((new_bound or {}).get("session_id") or "").strip()
+            if not force_bump and current_epoch is None and cur_ep >= 1:
+                if idempotent or (cur_sid and (not new_sid or new_sid == cur_sid)):
+                    same_session = True
 
         def _bump(s: dict[str, Any]) -> None:
             if not same_session:
@@ -358,14 +364,9 @@ class ArenaService:
                 bs = rc.get("blind_spec") if rc.get("blind_mode") else None
                 td_lbl = _bm.register_date(bs, rc.get("trade_date"), day_index=rc.get("day_index")) if isinstance(bs, dict) else rc.get("trade_date")
                 active_replay_summary = {
-                    "replay_uid": active_rid,
-                    "name": rc.get("name"),
-                    "day_index": rc.get("day_index"),
-                    "campaign_days": rc.get("campaign_days"),
-                    "trade_date": td_lbl,
-                    "sim_time": rc.get("sim_time"),
-                    "phase": rc.get("phase"),
-                    "blind_mode": bool(rc.get("blind_mode")),
+                    "replay_uid": active_rid, "name": rc.get("name"), "day_index": rc.get("day_index"),
+                    "campaign_days": rc.get("campaign_days"), "trade_date": td_lbl, "sim_time": rc.get("sim_time"),
+                    "phase": rc.get("phase"), "blind_mode": bool(rc.get("blind_mode")),
                 }
 
         active_contract = soul.get("risk_contract") if isinstance(soul.get("risk_contract"), dict) else None
@@ -382,12 +383,7 @@ class ArenaService:
             ),
             "ap": _ap_status(updated), "account": _compact_account_snapshot(acct_detail),
             "active_replay": active_replay_summary,
-            "soul_capsule": {
-                "open_plans": soul.get("open_plans") or [],
-                "top_gems": (soul.get("top_gems") or [])[:5],
-                "top_mistakes": (soul.get("top_mistakes") or [])[:5],
-                "mood": soul.get("mood") or {},
-            },
+            "soul_capsule": {"open_plans": soul.get("open_plans") or [], "top_gems": (soul.get("top_gems") or [])[:5], "top_mistakes": (soul.get("top_mistakes") or [])[:5], "mood": soul.get("mood") or {}},
             "wake_rules": wake_rules[:10],
             "wake_inbox_unread": inbox_unread,
             "wake_inbox_preview": [{"id": x.get("id"), "rule_id": x.get("rule_id"), "ts_code": x.get("ts_code"), "summary": str(x.get("summary") or "")[:80]} for x in inbox_items[:3]],
@@ -537,6 +533,10 @@ class ArenaService:
             payload={"tool": "get_news_brief", "query": query, "ts_code": res.get("ts_code") or "", "thought": _pacing.clean_thought(thought)},
         )
         return _replay_ops.mask_tool_output_if_blind(self.storage, seat, camp, res)
+
+    def get_auction_snapshot(self, token: str, *, ts_codes: list[str], date: str = "", replay_uid: str | None = None, thought: str = "") -> dict[str, Any]:
+        from tools.agent_arena.auction_ops import get_auction_snapshot_op  # noqa: PLC0415
+        return get_auction_snapshot_op(self.storage, self.panel, self.tracer, self.auth.authenticate(token), ts_codes=ts_codes, date=date, replay_uid=replay_uid, thought=thought)
 
     def get_account_state(self, token: str, *, replay_uid: str | None = None, thought: str = "") -> dict[str, Any]:
         seat = self.auth.authenticate(token)

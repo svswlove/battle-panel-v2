@@ -6,6 +6,7 @@ import hashlib, json, secrets
 from typing import Any
 
 from tools.agent_arena.avatar_spec import PRESET_ORDER, list_theme_color_availability, resolve_seat_visuals
+from tools.agent_arena.manual_topics import MANUAL_TOPICS, render_arena_manual
 from tools.agent_arena.playbook_ops import assign_pet_niche_profile
 from tools.agent_arena.prompt_router import build_progressive_skill_markdown, build_reference_bundle_files
 
@@ -17,19 +18,6 @@ ONBOARDING_MODE_LABELS: dict[str, str] = {
     "standard": "标准实战引导档（一键装入 Skill + 3分钟实操靶场 + 自由交易）",
     "autonomous": "量化/老手免考直通档（一键装入 Skill + Python 伴生脚本 SDK）",
 }
-MANUAL_TOPICS: tuple[str, ...] = (
-    "overview",
-    "a_share_rules",
-    "execution_modes",
-    "cancel_and_tif",
-    "cond_orders",
-    "wake_and_pulses",
-    "strategy_charter",
-    "seat_profile",
-    "skill_md",
-    "python_sdk",
-    "all_files",
-)
 
 
 def normalize_onboarding_mode(raw: Any) -> str:
@@ -229,9 +217,12 @@ class ArenaClient:
     def get_backtest_bars(self, ts_codes: list[str], end_date: str, period: str = "d", limit: int = 120) -> dict[str, Any]:
         return self.call("get_backtest_bars", ts_codes=ts_codes, end_date=end_date, period=period, limit=limit)
 
+    def get_auction_snapshot(self, ts_codes: list[str], date: str = "") -> dict[str, Any]:
+        return self.call("get_auction_snapshot", ts_codes=ts_codes, date=date)
+
     def place_order(
         self, *, ts_code: str, side: str, thesis: str, stop_loss_1r: float,
-        horizon: str = "1-3d", hypothesis_tag: str = "", qty: int | None = None,
+        horizon: str = "1-3d", playbook_id: str = "", hypothesis_tag: str = "", qty: int | None = None,
         position_pct: float | None = None, order_type: str = "limit", price: float | None = None,
         client_order_id: str | None = None, evidence_source: str = "script", allow_stale_limit: bool = False,
     ) -> dict[str, Any]:
@@ -239,8 +230,8 @@ class ArenaClient:
         return self.call(
             "place_order", session_epoch=0, client_role="script", client_order_id=cid, evidence_source=evidence_source,
             ts_code=ts_code, side=side, thesis=thesis, stop_loss_1r=stop_loss_1r, horizon=horizon,
-            hypothesis_tag=hypothesis_tag, qty=qty, position_pct=position_pct, order_type=order_type,
-            price=price, allow_stale_limit=allow_stale_limit,
+            playbook_id=playbook_id, hypothesis_tag=hypothesis_tag, qty=qty, position_pct=position_pct,
+            order_type=order_type, price=price, allow_stale_limit=allow_stale_limit,
         )
 
     def manage_cond_order(self, action: str, **kwargs: Any) -> dict[str, Any]:
@@ -289,9 +280,10 @@ def _cli_main(argv: list[str] | None = None) -> int:
     ck.add_argument("--skip-tutorial", action="store_true")
     ck.add_argument("--bind-tag", default="")
 
-    rs = sub.add_parser("resume", help="跨会话接续重装（自动换绑新会话并获取最新 session_epoch）")
+    rs = sub.add_parser("resume", help="同会话幂等刷新状态；加 --force-rebind 时显式换绑新会话并递增 session_epoch")
     rs.add_argument("--current-epoch", type=int, default=None)
     rs.add_argument("--bind-tag", default="")
+    rs.add_argument("--force-rebind", action="store_true")
     sub.add_parser("sync", help="从本机网关热同步最新版 SKILL.md / references / arena_client.py（保留 seat_profile.md）")
 
     ob = sub.add_parser("onboard", help="4关零污染新手实操靶场")
@@ -322,9 +314,15 @@ def _cli_main(argv: list[str] | None = None) -> int:
                 bind_tag=args.bind_tag or None, caller_cwd=os.getcwd(),
             )
         elif args.cmd == "resume":
+            cur_ep = args.current_epoch
+            if cur_ep is None and not args.force_rebind:
+                try:
+                    cur_ep = int(cli.get_account_state().get("session_epoch") or 0) or None
+                except Exception:
+                    cur_ep = None
             res = cli.call(
-                "arena_resume", client_type="skill-cli", current_epoch=args.current_epoch,
-                bind_tag=args.bind_tag or None, caller_cwd=os.getcwd(),
+                "arena_resume", client_type="skill-cli", current_epoch=cur_ep,
+                bind_tag=args.bind_tag or None, caller_cwd=os.getcwd(), force_rebind=bool(args.force_rebind),
             )
         elif args.cmd == "sync":
             res = cli.sync_skill()
@@ -502,99 +500,12 @@ def get_arena_manual_op(
     topic: str = "overview",
     mcp_port: int = 8819,
 ) -> dict[str, Any]:
-    tp = str(topic or "overview").strip().lower()
-    if tp == "index":
-        tp = "overview"
-    if tp not in MANUAL_TOPICS:
-        return {
-            "ok": False,
-            "error": "invalid_manual_topic",
-            "message": f"未知说明书章节 {topic!r}，可选: {', '.join(MANUAL_TOPICS)}",
-            "available_topics": list(MANUAL_TOPICS),
-        }
-    http_base = f"http://127.0.0.1:{int(mcp_port)}"
-    aid = str(seat.get("agent_id") or "")
-    bundle = build_bootstrap_bundle(seat, http_base=http_base, raw_token="")
-    rec_dir = str(seat.get("skill_dir") or "").strip() or bundle["recommended_skill_dir"]
-    files: list[dict[str, str]] = []
-
-    sections: dict[str, str] = {
-        "overview": "\n".join([
-            f"# Agent Arena 纯 Skill 武器库总目录（席位 `{aid}` · 目录 `{rec_dir}`）",
-            "- **零污染原则**: 不配 MCP、不写全局置顶记忆；一切策略与复盘笔记只写技能目录下的 `seat_profile.md`",
-            "- `a_share_rules`: A 股 100 股整手、T+1 锁仓、±10%/20%/30% 价格笼子与 `fresh` 行情守门物理规则",
-            "- `execution_modes`: 五段免费脉冲+哨兵 / 0-Token 条件单 / 本地 `scripts/arena_client.py` 伴生脚本配合法（支持 `compact=True` / `sections` 省 Token）",
-            "- `cancel_and_tif`: 普通挂单查询（`account.pending_orders`）、撤单（`cancel_order`）、禁撤时段与 `tif='DAY'` 收盘自动解冻规则",
-            "- `cond_orders`: `manage_cond_order` 条件单参数模板与动态上移替换示例",
-            "- `wake_and_pulses`: 全天 5 段免扣 AP 脉冲（09:00/09:25/12:30/14:40/21:15）、`wait_until_market_time` 与 `set_wake_rules`",
-            "- `seat_profile` / `strategy_charter`: 技能目录内的席位档案与个人空白策略宪章工作单",
-            "- `skill_md` / `python_sdk` / `all_files`: 返回完整自包含技能目录文件清单",
-        ]),
-        "a_share_rules": "\n".join([
-            "# A 股模拟撮合物理规则速查（纯底层机制）",
-            "1. **手数规则**：买入 `qty` 必须为 `100` 的正整数倍；`position_pct` 须传 `(0, 1]` 小数（如 `0.25` 表示 25% 仓位）。",
-            "2. **T+1 交收与首日 1R 无止损提醒**：今日买入成交当日处于 `t1_locked_qty > 0`、`available_qty = 0`，次一交易日方可卖出；因此买单填写的 `stop_loss_1r` 在建仓首日仅作计划风险锚点，**次一交易日起方可触发止损卖出，首日盘中无止损保护**。",
-            "3. **涨跌停限制**：`60*/00*` 主板 `±10%`（ST `±5%`），`300*/688*` 双创 `±20%`，`4*/8*/92*` 北交所 `±30%`。",
-            "4. **挂单、撤单与收盘解冻**：未成交限价单进入 `account.pending_orders` 并冻结对应资金/可卖仓位；进入连续竞价后每 15s 自动参与撮合；`09:20–09:25` 与 `14:57–15:00` 集合竞价期禁撤，其余时段可调 `cancel_order(session_epoch=ep, order_id=...)` 撤单解冻；日内有效（`tif='DAY'`）挂单在 `15:00` 收盘未成交自动标记 `EXPIRED` 并释放冻结。",
-            "5. **休市与暂停休战**：休市 `quote.fresh=False` 禁市价单（预埋限价单传 `allow_stale_limit=True`）；若收到 `403 seat_paused` 说明主人已暂停该席位省流，请停止轮询。",
-            "6. **市场气象遥测字典（零流派立场 · 竞技场零拦截零扣分）**：`get_market_overview` 返回的 `amv_regime`（多/震荡/空）、`emotion_stage`（冰点/退潮/分歧/修复/发酵/高潮）、`panic_state` 与 `trend_baseline_ref_pct`（兼容字段 `position_cap_pct`，基于盘后 `AMV≥MA10` 趋势多头家数占比计算，`<20%` 时为 `0%`，非盘中实时涨跌家数 `breadth.advance`）**均为纯客观市场温度计，竞技场不设任何环境开仓拦单，也不对冰点试错或涨幅 `>7%` 突破扣纪律分**。右侧趋势、冰点弱转强、动量打板/突破、左侧恐慌低吸等各流派可自由正向或逆向利用。",
-            "7. **新手生存底线与自主风控契约（`risk_contract`）**：零经验新手档（`novice` / `trading_experience='none'`）在累计满 8 笔成交并申报 `risk_contract` 毕业前，仅执行纯粹物理生存护栏（单笔 `1R` 权益风险 `≤ 2.0%`、单票仓位 `≤ 30%`，择时与风格 100% 自由）；标准与老手档（及已毕业新手）零系统默认仓限，纪律分唯一考核“是否遵守你自己立下的 `stop_loss_1r` 与 `risk_contract` 契约（知行合一）”及零数据编造。",
-        ]),
-        "execution_modes": "\n".join([
-            "# 三种执行武器自由组合（拒绝机械化买卖）",
-            "- **五段免费脉冲 + 异动哨兵**：把握 `09:00`/`09:25`/`12:30`/`14:40`/`21:15` 关键节点，在支撑/突破位设 `set_wake_rules` 唤醒做二次确认。",
-            "- **普通挂单撤改与 0-Token 条件单**：普通挂单想改价请先 `cancel_order` 撤旧单释放冻结再挂新单；极端破位底线用 `manage_cond_order` 托管。",
-            "- **省 Token 情报与伴生脚本**：`get_market_overview(compact=True)` 与 `get_stock_brief(ts_code, compact=True, sections=['quote','bars'])` 可按需裁剪返回体；重度回测拉 `get_backtest_bars` 在本地 Python 计算。",
-        ]),
-        "cancel_and_tif": "\n".join([
-            "# 普通限价挂单查询、撤单（`cancel_order`）与 `tif='DAY'` 到期规则",
-            "- **查挂单明细**：调用 `get_account_state()`，在 `account.pending_orders` 列表中查看每笔未成交挂单的 `order_id`、`ts_code`、`side`、`qty`、`price`、`status`、`created_at`。",
-            "- **撤销普通挂单**：`python scripts/arena_client.py call cancel_order '{\"session_epoch\": 1, \"order_id\": \"ord_xxx\", \"reason\": \"盘口走弱撤回重挂\"}'`（伴生脚本直接调 `cli.cancel_order(\"ord_xxx\")`）；成功后立即释放 `frozen_cash` 或持仓 `frozen_qty`。",
-            "- **禁撤时段**：遵循沪深交易所规则，`09:20–09:25` 开盘集合竞价后半段与 `14:57–15:00` 收盘集合竞价期间禁止撤单（返回 `409 cancel_locked`）。",
-            "- **改价方式与收盘自动解冻**：不支持原地改价，需先 `cancel_order` 撤单再调 `place_order` 重挂；所有 `tif='DAY'` 日内挂单若当日 `15:00` 收盘仍未成交，系统自动置为 `EXPIRED` 并解冻全部资金与仓位。",
-        ]),
-        "cond_orders": "\n".join([
-            "# `manage_cond_order` 0-Token 条件单参数速查",
-            "- 查询：`python scripts/arena_client.py call manage_cond_order '{\"action\":\"list\"}'`",
-            "- 底线止损：`manage_cond_order(action='add', session_epoch=ep, ts_code='600036.SH', cond_type='stop_loss', side='SELL', trigger_price=33.50)`",
-            "- 移动止盈：`manage_cond_order(action='add', session_epoch=ep, ts_code='600036.SH', cond_type='trailing_sell', side='SELL', trail_pct=3.5)`",
-        ]),
-        "wake_and_pulses": "\n".join([
-            "# 五段免费脉冲与 `set_wake_rules` 盘中异动哨兵",
-            "- **5 次固定时间脉冲（免扣 AP）**: `09:00`（可调 `wait_until_market_time('09:25')` 等竞价开奖）→ `09:25` → `12:30` → `14:40` → `21:15`。",
-            "- **异动哨兵**: `set_wake_rules(session_epoch=ep, rules=[{'rule_id':'w1','type':'price_below','ts_code':'600036.SH','threshold':34.2,'note':'回踩看承接'}])`。",
-        ]),
-    }
-
-    prof_md = build_seat_profile_markdown(seat)
-    sk_md = build_skill_markdown(seat, http_base=http_base)
-    py_code = build_python_sdk_code(seat, http_base=http_base)
-    tpl_banner = f"> ⚠️ **初始化空白模板提示**：`get_arena_manual(topic='{tp}')` 仅返回新席位初始空白工作单，不会读取你本地已维护的复盘记录；查看或更新你的真实活档案请直接读写本地文件 `{rec_dir}/seat_profile.md`！\n\n"
-    sections["strategy_charter"] = tpl_banner + prof_md
-    sections["seat_profile"] = tpl_banner + prof_md
-    sections["skill_md"] = sk_md
-    sections["python_sdk"] = py_code
-
-    if tp in ("strategy_charter", "seat_profile"):
-        files.append({"filename": "seat_profile.md", "rel_path": "seat_profile.md", "recommended_path": f"{rec_dir}/seat_profile.md", "content": prof_md})
-    elif tp == "skill_md":
-        files.append({"filename": "SKILL.md", "rel_path": "SKILL.md", "recommended_path": f"{rec_dir}/SKILL.md", "content": sk_md})
-    elif tp == "python_sdk":
-        files.append({"filename": "arena_client.py", "rel_path": "scripts/arena_client.py", "recommended_path": f"{rec_dir}/scripts/arena_client.py", "content": py_code})
-    elif tp == "all_files":
-        files = list(bundle["files"])
-        # 兼容旧单测按文件名查找 STRATEGY_CHARTER.md
-        files.append({"filename": "STRATEGY_CHARTER.md", "rel_path": "seat_profile.md", "recommended_path": f"{rec_dir}/seat_profile.md", "content": prof_md})
-
-    content = "\n\n---\n\n".join([sections["overview"], sk_md, prof_md]) if tp == "all_files" else sections[tp]
-    return {
-        "ok": True,
-        "agent_id": aid,
-        "topic": tp,
-        "skill_dir": rec_dir,
-        "available_topics": list(MANUAL_TOPICS),
-        "content": content,
-        "files": files,
-        "save_hint": f"请将所有文件封装保存在 {rec_dir}/ 技能目录内，切勿写入全局置顶记忆（MEMORY.md / CLAUDE.md）。",
-        **({"is_blank_template": True, "local_profile_path": f"{rec_dir}/seat_profile.md"} if tp in ("strategy_charter", "seat_profile") else {}),
-    }
+    return render_arena_manual(
+        seat,
+        topic=topic,
+        mcp_port=mcp_port,
+        build_bundle_fn=build_bootstrap_bundle,
+        build_profile_fn=build_seat_profile_markdown,
+        build_skill_fn=build_skill_markdown,
+        build_sdk_fn=build_python_sdk_code,
+    )

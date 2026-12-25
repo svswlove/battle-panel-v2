@@ -12,7 +12,7 @@ from tools.agent_arena.auth import ArenaError, ArenaValidationError, AuthManager
 from tools.agent_arena.blind_mask import create_blind_spec, mask_payload
 from tools.agent_arena.evolution_ops import changelog_path
 from tools.agent_arena.playbook_ops import assign_pet_niche_profile, build_resume_evolution_brief, manage_playbooks_op
-from tools.agent_arena.storage import ArenaStorage, estimate_tokens, read_jsonl_safe
+from tools.agent_arena.storage import ArenaStorage, estimate_tokens, now_sh, read_jsonl_safe
 from tools.agent_arena.style_profiles import evaluate_min_lot_rounding, is_novice_survival_active, validate_stop_loss_1r_floor
 from tools.agent_arena.trade_ops import place_order_op
 from tools.agent_arena.validators import ToolTraceRecorder
@@ -85,7 +85,7 @@ def test_playbook_slots_dual_track_promotion_hard_lock_and_emergency_reset(tmp_p
     assert any(x.get("emergency_reset") for x in read_jsonl_safe(changelog_path(storage, "xq")))
 
     # 4) 实盘对口气象满 5 完整回合正期望 -> 晋级 ACTIVE 并解锁第 3 槽
-    _seed_sim_episodes(sim_dir, seat["sim_uid"], "P1_ice", 5, regime="空", stage="冰点", win=True, start_day=24)
+    _seed_sim_episodes(sim_dir, seat["sim_uid"], "P1_ice", 5, regime="空", stage="冰点", win=True, start_day=now_sh().day)
     # version_reset_date 是今天（20261224），start_day=24 计入新版本
     r_act = manage_playbooks_op(storage, auth, seat, action="promote", session_epoch=1, playbook_id="P1_ice", target_status="ACTIVE")
     assert r_act["playbook"]["status"] == "ACTIVE"

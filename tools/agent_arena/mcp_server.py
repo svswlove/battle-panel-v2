@@ -173,7 +173,7 @@ def build_mcp_server(service: ArenaService, *, default_token: str | None = None)
         mcp_port: int = DEFAULT_MCP_PORT,
         token: str | None = None,
     ) -> dict[str, Any]:
-        """按需获取纯协议武器说明书与可落盘文件（topic: overview / a_share_rules / execution_modes / cond_orders / wake_and_pulses / strategy_charter / skill_md / python_sdk / all_files）。"""
+        """按需获取纯协议武器说明书与可落盘文件（topic: overview / a_share_rules / execution_modes / cancel_and_tif / cond_orders / wake_and_pulses / playbooks_and_evolution / strategy_charter / seat_profile / skill_md / python_sdk / all_files）。"""
         return _run("get_arena_manual", token, topic=topic, mcp_port=mcp_port)
 
     @mcp.tool()
@@ -234,12 +234,14 @@ def build_mcp_server(service: ArenaService, *, default_token: str | None = None)
     @mcp.tool()
     def arena_resume(
         client_type: str | None = None, current_epoch: int | None = None,
-        bind_tag: str = "", caller_cwd: str = "", note: str = "", token: str | None = None,
+        bind_tag: str = "", caller_cwd: str = "", note: str = "",
+        idempotent: bool = False, force_rebind: bool = False, force_new_epoch: bool = False, token: str | None = None,
     ) -> dict[str, Any]:
-        """跨会话灵魂接续（递增 session_epoch 并自动将后台唤醒换绑至当前新会话；同会话仅重读状态请传 current_epoch）。"""
+        """会话状态接续（同绑定会话或 idempotent=True 默认幂等刷新不递增 session_epoch；切换新会话或传 force_rebind=True/force_new_epoch=True 时换绑并递增代次）。"""
         return _run(
-            "arena_resume", token, client_type=client_type,
-            current_epoch=current_epoch, bind_tag=bind_tag, caller_cwd=caller_cwd, note=note,
+            "arena_resume", token, client_type=client_type, current_epoch=current_epoch,
+            bind_tag=bind_tag, caller_cwd=caller_cwd, note=note,
+            idempotent=idempotent, force_rebind=force_rebind, force_new_epoch=force_new_epoch,
         )
 
     @mcp.tool()
@@ -260,7 +262,7 @@ def build_mcp_server(service: ArenaService, *, default_token: str | None = None)
         headline: str = "", details: str = "", trade_date: str = "", session_epoch: int | None = None,
         session_id: str = "", archive_scans: bool | None = None, keep_recent_scans: int = 20, token: str | None = None,
     ) -> dict[str, Any]:
-        """晚间/周度唯一必选原子写接口：一次提交对外 card（headline/summary/details/focus_stocks）、对内小本本 journal（note/tomorrow_calls）与可选 next_wake_rules。"""
+        """晚间/周度唯一必选原子写接口：提交 card={headline(≤60字), summary(必填,≤220字/≤3行), details, focus_stocks(≤2)}、journal={note(str), tomorrow_calls(≤2项: target_trade_date, symbol, playbook_id, invalidation_price>0, planned_action∈['BUY','ADD','TRIM_OR_EXIT','WATCH_ONLY'], trigger_cond对象仅含数值键 price_gte/price_lte/min_vol_ratio 且至少含 price_gte 或 price_lte 之一, 可选 allow_next_day_hold)} 与可选 next_wake_rules。注意：次日硬判卷仅按数值 trigger_cond 与 OHLCV 判定，不校验 AMV/情绪环境或 playbook 文本规则；环境未满足时请提交 WATCH_ONLY。"""
         return _run("arena_save_debrief", token, summary=summary, headline=headline, details=details, kind=kind, focus_stocks=focus_stocks, card=card, journal=journal, next_wake_rules=next_wake_rules, clear_wake_rules=clear_wake_rules, trade_date=trade_date, session_epoch=session_epoch, session_id=session_id, archive_scans=archive_scans, keep_recent_scans=keep_recent_scans)
 
     # ---------------- B. 只读情报侦查 ----------------
@@ -317,15 +319,15 @@ def build_mcp_server(service: ArenaService, *, default_token: str | None = None)
     def place_order(
         session_epoch: int,
         ts_code: str, side: str, thesis: str, stop_loss_1r: float, horizon: str,
-        hypothesis_tag: str = "", qty: int | None = None, position_pct: float | None = None,
+        playbook_id: str = "", hypothesis_tag: str = "", qty: int | None = None, position_pct: float | None = None,
         order_type: str = "limit", price: float | None = None,
         rejected_candidates: list[dict[str, Any]] | None = None, max_slippage_pct: float | None = None,
         allow_stale_limit: bool = False, force_override: bool = False, override_reason: str = "",
         replay_uid: str | None = None, thought: str = "", client_role: str = "main",
         client_order_id: str = "", evidence_source: str = "", token: str | None = None,
     ) -> dict[str, Any]:
-        """白盒下单到专属模拟宇宙（必填 thesis/stop_loss_1r/horizon，建议传 hypothesis_tag 招式ID；伴生脚本传 client_role='script' 与 client_order_id）。"""
-        return _run("place_order", token, session_epoch=session_epoch, ts_code=ts_code, side=side, thesis=thesis, stop_loss_1r=stop_loss_1r, horizon=horizon, hypothesis_tag=hypothesis_tag, qty=qty, position_pct=position_pct, order_type=order_type, price=price, rejected_candidates=rejected_candidates, max_slippage_pct=max_slippage_pct, allow_stale_limit=allow_stale_limit, force_override=force_override, override_reason=override_reason, replay_uid=replay_uid, thought=thought, client_role=client_role, client_order_id=client_order_id, evidence_source=evidence_source)
+        """白盒下单到专属模拟宇宙（必填 thesis/stop_loss_1r/horizon；已注册招式传 playbook_id，未注册传 EXPLORE，hypothesis_tag 仅作自由说明标签；伴生脚本传 client_role='script'）。"""
+        return _run("place_order", token, session_epoch=session_epoch, ts_code=ts_code, side=side, thesis=thesis, stop_loss_1r=stop_loss_1r, horizon=horizon, playbook_id=playbook_id, hypothesis_tag=hypothesis_tag, qty=qty, position_pct=position_pct, order_type=order_type, price=price, rejected_candidates=rejected_candidates, max_slippage_pct=max_slippage_pct, allow_stale_limit=allow_stale_limit, force_override=force_override, override_reason=override_reason, replay_uid=replay_uid, thought=thought, client_role=client_role, client_order_id=client_order_id, evidence_source=evidence_source)
 
     @mcp.tool()
     def cancel_order(
@@ -359,17 +361,19 @@ def build_mcp_server(service: ArenaService, *, default_token: str | None = None)
         valid_until: str | None = None,
         cond_id: str = "",
         note: str = "",
+        sync_position_stop_loss_1r: bool = False,
         replay_uid: str | None = None,
         thought: str = "",
         client_role: str = "main",
         token: str | None = None,
     ) -> dict[str, Any]:
-        """查询/新增/撤销 sim 本地条件单（0-Token 快反射止损/止盈层；伴生脚本可传 client_role='script'）。"""
+        """查询/新增/撤销条件单及同步持仓 1R（action: list/add/cancel/update_stop_1r；首日 T+1 锁仓可预挂 QUEUED_T1，次日解锁自动转 ACTIVE）。"""
         return _run(
             "manage_cond_order", token, action=action, session_epoch=session_epoch,
             ts_code=ts_code, cond_type=cond_type, side=side, qty=qty,
             trigger_price=trigger_price, trail_pct=trail_pct, order_type=order_type,
             limit_price=limit_price, valid_until=valid_until, cond_id=cond_id, note=note,
+            sync_position_stop_loss_1r=sync_position_stop_loss_1r,
             replay_uid=replay_uid, thought=thought, client_role=client_role,
         )
 

@@ -129,7 +129,10 @@ def _load_scope_episodes(storage: ArenaStorage, seat: dict[str, Any], scope: str
         udir = sim_root / uid
         execs.extend(read_jsonl_safe(udir / "executions.jsonl"))
         decs.extend(read_jsonl_safe(udir / "decisions.jsonl"))
-    return build_position_episodes(execs, decs)
+    pbs = load_playbooks_doc(storage, aid).get("playbooks") or []
+    ov_doc = read_json_safe(storage.agent_dir(aid) / "playbook_tag_overrides.json", None)
+    tag_ovs = [x for x in (ov_doc.get("overrides") or []) if isinstance(x, dict)] if isinstance(ov_doc, dict) else []
+    return build_position_episodes(execs, decs, registered_playbooks=pbs, tag_overrides=tag_ovs)
 
 
 def _current_version_in_regime_episodes(pb: dict[str, Any], live_episodes: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -137,10 +140,11 @@ def _current_version_in_regime_episodes(pb: dict[str, Any], live_episodes: list[
     targets = {str(r).upper() for r in (pb.get("target_regimes") or []) if str(r).upper() in MACRO_REGIMES}
     reset_d8 = norm_d8(pb.get("version_reset_date") or "")
     out: list[dict[str, Any]] = []
+    ver_num = int(pb.get("version") or 1)
     for ep in live_episodes:
         if str(ep.get("playbook_id") or "") != pid:
             continue
-        if reset_d8 and norm_d8(ep.get("entry_date")) < reset_d8:
+        if ver_num > 1 and reset_d8 and norm_d8(ep.get("entry_date")) < reset_d8:
             continue
         if targets and str(ep.get("entry_regime") or "") not in targets:
             continue
@@ -167,6 +171,13 @@ def manage_playbooks_op(
     reason: str = "",
     source_scope: str = "live",
     today_macro_regime: str = "",
+    order_id: str = "",
+    exec_id: str = "",
+    ts_code: str = "",
+    match_logic_tag: str = "",
+    trade_date: str = "",
+    date_from: str = "",
+    date_to: str = "",
     client_role: str = "main",
 ) -> dict[str, Any]:
     """维护席位唯一真理源 playbooks.json（槽位上限 2->3、双轨晋级、满 5 笔硬锁 + 紧急重置阀、自动变更台账）。"""
@@ -177,15 +188,37 @@ def manage_playbooks_op(
     if act == "list":
         doc = load_playbooks_doc(storage, aid)
         live_eps = _load_scope_episodes(storage, seat, "live")
+        live_uid = str(seat.get("sim_uid") or f"arena_{aid}")
+        live_execs = read_jsonl_safe(storage.base_dir.parent / "sim" / "universes" / live_uid / "executions.jsonl")
+        ov_doc = read_json_safe(storage.agent_dir(aid) / "playbook_tag_overrides.json", None)
+        tag_ovs = [x for x in (ov_doc.get("overrides") or []) if isinstance(x, dict)] if isinstance(ov_doc, dict) else []
         stats = {r["playbook_id"]: r for r in compute_playbook_regime_stats(live_eps, doc["playbooks"], today_macro_regime=today_macro_regime or None)}
         enriched = []
         for pb in doc["playbooks"]:
             st = stats.get(pb["playbook_id"]) or {}
             ver_eps = _current_version_in_regime_episodes(pb, live_eps)
+            tagged_buys = sum(
+                1 for e in live_execs
+                if isinstance(e, dict) and str(e.get("side") or "").upper() == "BUY"
+                and (
+                    str(e.get("playbook_id") or "") == pb["playbook_id"]
+                    or any(
+                        str(ov.get("playbook_id") or "") == pb["playbook_id"]
+                        and (
+                            (ov.get("order_id") and ov.get("order_id") == e.get("order_id"))
+                            or (ov.get("exec_id") and ov.get("exec_id") == e.get("exec_id"))
+                            or (ov.get("ts_code") and str(ov.get("ts_code")).upper() == str(e.get("ts_code") or "").upper() and (not ov.get("trade_date") or norm_d8(ov.get("trade_date")) == norm_d8(e.get("trade_date"))))
+                            or (ov.get("match_logic_tag") and str(ov.get("match_logic_tag")) == str(e.get("logic_tag") or e.get("hypothesis_tag") or ""))
+                        )
+                        for ov in tag_ovs
+                    )
+                )
+            )
             enriched.append({
                 **pb,
                 "dormant_today": bool(st.get("dormant_today")),
                 "current_version_samples": len(ver_eps),
+                "tagged_buy_fills": tagged_buys,
                 "sample_lock_remaining": max(0, LIVE_ACTIVE_MIN_EPISODES - len(ver_eps)),
                 "in_regime": st.get("in_regime"),
                 "off_regime": st.get("off_regime"),
@@ -195,15 +228,47 @@ def manage_playbooks_op(
             "slot_used": len(_formal_in_use(doc["playbooks"])),
             "slot_limit": _slot_limit_for(doc["playbooks"]),
             "active_live_count": count_active_live_playbooks(storage, aid),
+            "tag_overrides_count": len(tag_ovs),
             "playbooks": enriched,
         }
 
     auth.require_write_epoch(seat, session_epoch, client_role=client_role)
     pid = str(playbook_id or "").strip()
-    if not pid or pid.upper() == "EXPLORE" or not _PB_ID_RE.fullmatch(pid):
+    if act == "create":
+        f_errs: list[dict[str, str]] = []
+        if not pid or pid.upper() == "EXPLORE" or not _PB_ID_RE.fullmatch(pid):
+            f_errs.append({"field": "playbook_id", "issue": f"playbook_id={playbook_id!r} 非法（须以字母开头、2~32 位字母/数字/_/-，且不能为内置 EXPLORE）"})
+        init_st = str(initial_status or "DRAFT").strip().upper()
+        if init_st not in ("DRAFT", "INCUBATING"):
+            f_errs.append({"field": "initial_status", "issue": "新建招式初始状态仅允许 DRAFT 或 INCUBATING（ACTIVE 须经实盘 5 完整回合晋级）"})
+        regs: list[str] = []
+        try:
+            regs = _normalize_target_regimes(target_regimes)
+        except ArenaValidationError as exc:
+            f_errs.append({"field": "target_regimes", "issue": str(exc)})
+        er, xr = str(entry_rule or "").strip(), str(exit_rule or "").strip()
+        if len(er) < 6:
+            f_errs.append({"field": "entry_rule", "issue": "entry_rule 须至少 6 字"})
+        if len(xr) < 6:
+            f_errs.append({"field": "exit_rule", "issue": "exit_rule 须至少 6 字"})
+        dr = 0.5
+        try:
+            dr = float(default_risk_r if default_risk_r is not None else 0.5)
+            if not (0.1 <= dr <= 2.0):
+                f_errs.append({"field": "default_risk_r", "issue": "default_risk_r 须在 [0.1, 2.0] 范围内"})
+        except (TypeError, ValueError):
+            f_errs.append({"field": "default_risk_r", "issue": "default_risk_r 须为 [0.1, 2.0] 数值"})
+        if f_errs:
+            first_code = "invalid_playbook_id" if any(e["field"] == "playbook_id" for e in f_errs) else "invalid_playbook_fields"
+            raise ArenaValidationError("；".join(f"{e['field']}: {e['issue']}" for e in f_errs), error_code=first_code, details={"field_errors": f_errs})
+    elif act == "tag_history":
+        if not pid or (pid.upper() != "EXPLORE" and not _PB_ID_RE.fullmatch(pid)):
+            raise ArenaValidationError(f"playbook_id={playbook_id!r} 非法", error_code="invalid_playbook_id", details={"field_errors": [{"field": "playbook_id", "issue": "须为合法招式 ID 或 EXPLORE"}]})
+    elif not pid or pid.upper() == "EXPLORE" or not _PB_ID_RE.fullmatch(pid):
         raise ArenaValidationError(
             f"playbook_id={playbook_id!r} 非法（须以字母开头、2~32 位字母/数字/_/-，且不能为内置 EXPLORE）",
             error_code="invalid_playbook_id",
+            details={"field_errors": [{"field": "playbook_id", "issue": "须以字母开头、2~32 位字母/数字/_/-，且不能为 EXPLORE"}]},
         )
 
     with exclusive_lock(path):
@@ -246,6 +311,33 @@ def manage_playbooks_op(
                 reason=reason or "新建招式", source="manage_playbooks:create", version=1,
             )
             return {"ok": True, "action": "create", "playbook": rec, "slot_used": len(_formal_in_use(pbs)), "slot_limit": _slot_limit_for(pbs)}
+
+        if act == "tag_history":
+            if pid.upper() != "EXPLORE" and idx is None:
+                raise ArenaValidationError(f"招式不存在: {pid}（请先 create 注册后再补标历史流水）", error_code="playbook_not_found")
+            if not any(str(x or "").strip() for x in (order_id, exec_id, ts_code, match_logic_tag, trade_date, date_from, date_to)):
+                raise ArenaValidationError("tag_history 至少需提供一个匹配条件（order_id / exec_id / ts_code / match_logic_tag / trade_date）", error_code="missing_tag_filter")
+            ov_path = storage.agent_dir(aid) / "playbook_tag_overrides.json"
+            ov_doc = read_json_safe(ov_path, None)
+            ovs = [x for x in (ov_doc.get("overrides") or []) if isinstance(x, dict)] if isinstance(ov_doc, dict) else []
+            rule_ov = {
+                "playbook_id": "EXPLORE" if pid.upper() == "EXPLORE" else pid,
+                "order_id": str(order_id or "").strip(),
+                "exec_id": str(exec_id or "").strip(),
+                "ts_code": str(ts_code or "").strip().upper(),
+                "match_logic_tag": str(match_logic_tag or "").strip(),
+                "trade_date": norm_d8(trade_date) if trade_date else "",
+                "date_from": norm_d8(date_from) if date_from else "",
+                "date_to": norm_d8(date_to) if date_to else "",
+                "reason": str(reason or "历史成交招式补标")[:200],
+                "updated_at": now_str(),
+            }
+            sig_keys = ("order_id", "exec_id", "ts_code", "match_logic_tag", "trade_date", "date_from", "date_to")
+            ovs = [x for x in ovs if tuple(x.get(k) or "" for k in sig_keys) != tuple(rule_ov[k] for k in sig_keys)]
+            ovs.append(rule_ov)
+            atomic_write_json(ov_path, redact_tokens({"schema_version": 1, "agent_id": aid, "updated_at": now_str(), "overrides": ovs}))
+            _evo_ops.append_strategy_changelog(storage, aid, target=f"tag_history:{pid}", before=None, after=rule_ov, reason=rule_ov["reason"], source="manage_playbooks:tag_history")
+            return {"ok": True, "action": "tag_history", "override": rule_ov, "total_overrides": len(ovs)}
 
         if idx is None:
             raise ArenaValidationError(f"招式不存在: {pid}", error_code="playbook_not_found")

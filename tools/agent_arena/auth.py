@@ -61,15 +61,21 @@ class ArenaForbiddenError(ArenaError):
 
 class ArenaEpochConflictError(ArenaError):
     def __init__(self, *, provided: int | None, current: int) -> None:
+        is_higher = provided is not None and provided > current
+        err_code = "epoch_invalid" if is_higher else "session_superseded"
+        msg = (
+            f"写操作被拒：传入 session_epoch 大于当前有效代次（provided_epoch={provided}, current_epoch={current}），请直接改用 session_epoch={current} 重试（无需重新 resume）。"
+            if is_higher
+            else f"写操作被拒：传入 session_epoch 已落后于当前有效代次（provided_epoch={provided}, current_epoch={current}），请改用 session_epoch={current} 重试。"
+        )
         super().__init__(
-            f"写操作被拒：当前席位已由新会话接管（provided_epoch={provided}, current_epoch={current}），"
-            "请调用 arena_resume() 接管或仅执行只读查询。",
+            msg,
             status_code=409,
-            error_code="session_superseded",
+            error_code=err_code,
             details={
                 "provided_epoch": provided,
                 "current_epoch": current,
-                "fix_hint": "若你是主对话窗口请调用 arena_resume() 获取最新 session_epoch；若你是后台伴生 Python 脚本，请在写操作中传 client_role='script' 免受聊天窗口切换代次影响。",
+                "fix_hint": f"请改用 session_epoch={current} 重试（无需重新调用 arena_resume()，避免误自增代次）；若你是后台伴生脚本请传 client_role='script'。",
             },
         )
 

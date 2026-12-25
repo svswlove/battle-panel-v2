@@ -6,7 +6,7 @@ import copy
 import time
 from typing import Any
 
-from tools.agent_arena import blind_mask as _bm, evolution_ops as _evo_ops, playbook_ops as _pb_ops, replay_ops as _replay_ops, spectate_pacing as _pacing
+from tools.agent_arena import blind_mask as _bm, evolution_ops as _evo_ops, playbook_ops as _pb_ops, position_plan_ops as _pp_ops, replay_ops as _replay_ops, spectate_pacing as _pacing
 from tools.agent_arena.auth import ArenaError, ArenaValidationError, AuthManager
 from tools.agent_arena.panel_client import PanelClient, normalize_ts_code
 from tools.agent_arena.storage import ArenaStorage, atomic_write_json, exclusive_lock, now_str, read_json_safe, today8
@@ -18,39 +18,6 @@ from tools.agent_arena.validators import (
     ToolTraceRecorder, check_evidence_fingerprint, validate_pass_args, validate_place_order, validate_wake_rules,
 )
 from tools.agent_arena.wake_context_pack import load_inline_pushed_today
-
-
-IDEMPOTENCY_TTL_S = 300.0
-
-
-def _idempotency_lookup(storage: ArenaStorage, agent_id: str, target_uid: str, client_order_id: str) -> dict[str, Any] | None:
-    path = storage.agent_dir(agent_id) / "order_idempotency.json"
-    now_ts = time.time()
-    key = f"{target_uid}::{client_order_id}"
-    with exclusive_lock(path):
-        doc = read_json_safe(path, {})
-        entries = doc.get("entries") if isinstance(doc, dict) and isinstance(doc.get("entries"), dict) else {}
-        hit = entries.get(key)
-        if isinstance(hit, dict) and (now_ts - float(hit.get("saved_at") or 0.0)) <= IDEMPOTENCY_TTL_S:
-            resp = hit.get("response")
-            if isinstance(resp, dict):
-                return copy.deepcopy(resp)
-    return None
-
-
-def _idempotency_store(storage: ArenaStorage, agent_id: str, target_uid: str, client_order_id: str, response: dict[str, Any]) -> None:
-    path = storage.agent_dir(agent_id) / "order_idempotency.json"
-    now_ts = time.time()
-    key = f"{target_uid}::{client_order_id}"
-    with exclusive_lock(path):
-        doc = read_json_safe(path, {})
-        raw_entries = doc.get("entries") if isinstance(doc, dict) and isinstance(doc.get("entries"), dict) else {}
-        kept = {
-            k: v for k, v in raw_entries.items()
-            if isinstance(v, dict) and (now_ts - float(v.get("saved_at") or 0.0)) <= IDEMPOTENCY_TTL_S
-        }
-        kept[key] = {"saved_at": now_ts, "response": copy.deepcopy(response)}
-        atomic_write_json(path, {"schema_version": 1, "entries": kept})
 
 
 def _rejection_fix_hint(match_code: str, side: str) -> str:
@@ -90,7 +57,7 @@ def _sync_open_plan(storage: ArenaStorage, agent_id: str, validated: dict[str, A
 def place_order_op(
     storage: ArenaStorage, auth: AuthManager, panel: PanelClient, tracer: ToolTraceRecorder, seat: dict[str, Any], *,
     session_epoch: int | None = None, ts_code: str, side: str, thesis: str, stop_loss_1r: float, horizon: str,
-    hypothesis_tag: str = "", qty: int | None = None, position_pct: float | None = None, order_type: str = "limit",
+    playbook_id: str = "", hypothesis_tag: str = "", qty: int | None = None, position_pct: float | None = None, order_type: str = "limit",
     price: float | None = None, rejected_candidates: list[dict[str, Any]] | None = None, max_slippage_pct: float | None = None,
     allow_stale_limit: bool = False, force_override: bool = False, override_reason: str = "",
     replay_uid: str | None = None, thought: str = "", client_role: str = "main", client_order_id: str = "", evidence_source: str = "",
@@ -99,7 +66,7 @@ def place_order_op(
     target_uid, mode, sim_session, camp = _replay_ops.resolve_replay_context(storage, seat, replay_uid)
     cid = str(client_order_id or "").strip()[:80]
     if cid:
-        if cached := _idempotency_lookup(storage, seat["agent_id"], target_uid, cid):
+        if cached := _pp_ops.idempotency_lookup(storage, seat["agent_id"], target_uid, cid):
             return {**cached, "deduplicated": True, "client_order_id": cid}
     blind_spec = (camp.get("blind_spec") if isinstance(camp, dict) and camp.get("blind_mode") else None)
     ev_td = str(camp.get("trade_date") or "") if isinstance(camp, dict) else ""
@@ -184,14 +151,18 @@ def place_order_op(
             payload={"chosen_ts_code": validated["ts_code"], **rej},
         )
 
-    req_tag = str(hypothesis_tag or "").strip()[:40]
-    eff_tag = req_tag or "未标注"
+    resolved_pb, hyp_note = _pp_ops.resolve_order_playbook_id(
+        storage, seat["agent_id"], playbook_id=playbook_id, hypothesis_tag=hypothesis_tag,
+    )
+    req_tag = hyp_note
+    eff_tag = resolved_pb or req_tag or "未标注"
     if validated["side"] == "BUY":
         open_pos = (((acct_detail or {}).get("universe") or {}).get("positions") or {}).get(validated["ts_code"]) if isinstance(acct_detail, dict) else None
         if isinstance(open_pos, dict) and int(open_pos.get("qty") or 0) > 0:
             open_plan = next((p for p in (soul_cap.get("open_plans") or []) if isinstance(p, dict) and p.get("ts_code") == validated["ts_code"] and p.get("playbook_id")), None)
             if open_plan and str(open_plan["playbook_id"]) not in ("", "未标注") and eff_tag != str(open_plan["playbook_id"]):
                 eff_tag = str(open_plan["playbook_id"])[:40]
+                resolved_pb = eff_tag
                 validated["warnings"] = list(validated["warnings"]) + [f"EPISODE_TAG_INHERITED:加仓沿用未清仓回合招式 {eff_tag}"]
 
     sim_res = panel.place_order(
@@ -199,6 +170,7 @@ def place_order_op(
         {
             "ts_code": validated["ts_code"], "side": validated["side"], "qty": validated["qty"], "position_pct": validated["position_pct"],
             "order_type": validated["order_type"], "price": validated["price"], "stop_loss_1r": validated["stop_loss_1r"],
+            "playbook_id": resolved_pb, "hypothesis_note": hyp_note,
             "logic_tag": eff_tag[:32], "note": validated["thesis"], "in_plan": True,
             "force_override": bool(force_override), "override_reason": str(override_reason or ""),
         },
@@ -290,6 +262,8 @@ def place_order_op(
         "discipline": sim_res.get("discipline"),
         "order": sim_res.get("order"),
         "execution": sim_res.get("execution"),
+        "playbook_id": resolved_pb or None,
+        "hypothesis_note": hyp_note or None,
         "min_lot_rounded": bool(evo_guard.get("min_lot_rounded")),
         "message": msg,
     }
@@ -301,14 +275,15 @@ def place_order_op(
         if needs_confirm or "RED_GATE" in (disc_res.get("flag_codes") or []):
             out["gate_details"] = disc_res["gate_details"]
     if validated["side"] == "BUY" and status in ("FILLED", "PARTIAL"):
-        out["t1_stop_notice"] = "A股实行 T+1 交收：今日新成交买仓首日锁仓（available_qty=0），stop_loss_1r 次一交易日起方可触发卖出，首日盘中无自动止损保护；次日解锁后建议优先挂 manage_cond_order 0-Token 毫秒级托管。"
+        out["t1_overnight_unprotected"] = True
+        out["t1_stop_notice"] = "A股实行 T+1 交收：今日新成交买仓首日锁仓（available_qty=0），当日盘中无法触发止损卖出（t1_overnight_unprotected=true）；但你现在即可调 manage_cond_order(action='add', side='SELL', ...) 预挂 QUEUED_T1 止损单，次日解锁将自动转 ACTIVE 毫秒级护航。"
     elif validated["side"] == "BUY" and status == "PENDING":
         out["t1_stop_notice"] = "A股实行 T+1 交收：该买单成交后当日将进入首日锁仓（available_qty=0），stop_loss_1r 需待成交后的次一交易日起方可触发卖出；解锁后建议优先挂 manage_cond_order 0-Token 托管。"
     if needs_confirm:
         out["override_hint"] = {"force_override": True, "override_reason": "请说明经复核后仍需强制执行的具体理由"}
     masked_out = _replay_ops.mask_tool_output_if_blind(storage, seat, camp, out)
     if cid and not needs_confirm:
-        _idempotency_store(storage, seat["agent_id"], target_uid, cid, masked_out)
+        _pp_ops.idempotency_store(storage, seat["agent_id"], target_uid, cid, masked_out)
     return masked_out
 
 
@@ -444,6 +419,7 @@ def manage_cond_order_op(
     valid_until: str | None = None,
     cond_id: str = "",
     note: str = "",
+    sync_position_stop_loss_1r: bool = False,
     replay_uid: str | None = None,
     thought: str = "",
     client_role: str = "main",
@@ -459,6 +435,13 @@ def manage_cond_order_op(
         conds = ((detail.get("universe") or {}).get("cond_orders") or []) if isinstance(detail, dict) else []
         return _replay_ops.mask_tool_output_if_blind(storage, seat, camp, {"ok": True, "mode": mode, "cond_orders": conds})
     epoch = auth.require_write_epoch(seat, session_epoch, client_role=client_role)
+    if act == "update_stop_1r":
+        ts = normalize_ts_code(_bm.resolve_input_code(blind_spec, ts_code) if blind_spec else ts_code)
+        if not ts:
+            raise ArenaValidationError("update_stop_1r 必须提供合法 ts_code", error_code="invalid_ts_code")
+        eff_trig = _bm.unscale_price(blind_spec, trigger_price) if (blind_spec and trigger_price is not None) else trigger_price
+        upd_res = _pp_ops.update_open_position_stop_1r(storage, panel, seat, target_uid=target_uid, sim_session=sim_session, ts_code=ts, new_stop_1r=eff_trig, reason=note or thought)
+        return _replay_ops.mask_tool_output_if_blind(storage, seat, camp, {"ok": True, "mode": mode, "action": "update_stop_1r", **upd_res})
     if act == "add":
         raw_ts = _bm.resolve_input_code(blind_spec, ts_code) if blind_spec else ts_code
         ts = normalize_ts_code(raw_ts)
@@ -472,15 +455,7 @@ def manage_cond_order_op(
             raise ArenaValidationError(f"条件单股数 qty={req_qty} 不能为负数。", error_code="invalid_qty")
         if eff_side == "SELL":
             det = panel.get_universe_detail(target_uid, sim_session=sim_session)
-            pos_map = ((det.get("universe") or {}).get("positions") if isinstance(det, dict) else None)
-            if not isinstance(pos_map, dict):
-                raise ArenaValidationError("无法读取当前持仓快照，暂拒绝新增卖出条件单。", error_code="position_snapshot_unavailable", details={"ts_code": ts, "fix_hint": "请先调用 get_account_state() 确认持仓后再重试。"})
-            pos = pos_map.get(ts) if isinstance(pos_map.get(ts), dict) else {}
-            avail = int(pos["available_qty"]) if pos.get("available_qty") is not None else max(0, int(pos.get("qty") or 0) - int(pos.get("t1_locked_qty") or 0))
-            if avail <= 0:
-                raise ArenaValidationError(f"当前 {ts} 无可卖持仓（available_qty=0），无法新增卖出条件单。", error_code="no_sellable_position", details={"ts_code": ts, "available_qty": avail, "fix_hint": "请先买入并待 T+1 解锁后再挂卖出止损/止盈条件单。"})
-            if req_qty > 0 and req_qty > avail:
-                raise ArenaValidationError(f"卖出条件单股数 {req_qty} 大于当前可卖持仓 {avail}。", error_code="insufficient_sellable_qty", details={"ts_code": ts, "requested_qty": req_qty, "available_qty": avail, "fix_hint": f"请将 qty 调整为不超过 {avail} 或传 qty=0（触发时全额卖出可用仓位）。"})
+            _pp_ops.check_sell_cond_quota(det, ts, req_qty)
         eff_trig = _bm.unscale_price(blind_spec, trigger_price) if (blind_spec and trigger_price is not None) else trigger_price
         eff_lim = _bm.unscale_price(blind_spec, limit_price) if (blind_spec and limit_price is not None) else limit_price
         res = panel.add_cond_order(
@@ -489,16 +464,23 @@ def manage_cond_order_op(
                 "ts_code": ts, "type": str(cond_type or "stop_loss"), "side": side, "qty": int(qty or 0),
                 "trigger_price": eff_trig, "trail_pct": trail_pct, "order_type": str(order_type or "market"),
                 "limit_price": eff_lim, "valid_until": valid_until, "note": str(note or ""),
+                "sync_position_stop_loss_1r": bool(sync_position_stop_loss_1r),
             },
             sim_session=sim_session,
         )
+        sync_info = None
+        if sync_position_stop_loss_1r and eff_side == "SELL" and eff_trig is not None:
+            sync_info = _pp_ops.update_open_position_stop_1r(storage, panel, seat, target_uid=target_uid, sim_session=sim_session, ts_code=ts, new_stop_1r=eff_trig, reason=note or "条件单同步持仓1R")
         storage.append_event(
             agent_id=seat["agent_id"], sim_uid=target_uid, mode=mode,
             session_epoch=epoch, event_type="ORDER_SUBMIT",
             trade_date=ev_td, sim_time=ev_tm,
-            payload={"kind": "cond_order_add", "cond_order": res.get("cond_order"), "thought": _pacing.clean_thought(thought or note)},
+            payload={"kind": "cond_order_add", "cond_order": res.get("cond_order"), "stop_1r_synced": sync_info, "thought": _pacing.clean_thought(thought or note)},
         )
-        return _replay_ops.mask_tool_output_if_blind(storage, seat, camp, {"ok": True, "mode": mode, "cond_order": res.get("cond_order")})
+        out_add: dict[str, Any] = {"ok": True, "mode": mode, "cond_order": res.get("cond_order")}
+        if sync_info:
+            out_add["stop_loss_1r_synced"] = sync_info
+        return _replay_ops.mask_tool_output_if_blind(storage, seat, camp, out_add)
     if act == "cancel":
         cid = str(cond_id or "").strip()
         if not cid:
@@ -546,7 +528,7 @@ def manage_cond_order_op(
                 },
             )
         return _replay_ops.mask_tool_output_if_blind(storage, seat, camp, {"ok": True, "mode": mode, "cond_id": cid, "ts_code": c_ts, "cond_type": c_type, "status": res.get("status", "CANCELLED")})
-    raise ArenaValidationError(f"不支持的 manage_cond_order action: {action!r}（可选 list/add/cancel）")
+    raise ArenaValidationError(f"不支持的 manage_cond_order action: {action!r}（可选 list/add/cancel/update_stop_1r）")
 
 
 def set_wake_rules_op(

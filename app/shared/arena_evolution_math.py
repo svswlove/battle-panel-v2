@@ -190,6 +190,45 @@ def _classify_excursion_cause(
     return "clean_win"
 
 
+def _resolve_matched_playbook(
+    ex: dict[str, Any], dec: dict[str, Any] | None, raw_tag: str, d8: str, code: str,
+    pb_lookup: dict[str, str], tag_overrides: list[dict[str, Any]] | None,
+) -> str:
+    oid = str(ex.get("order_id") or "").strip()
+    eid = str(ex.get("exec_id") or "").strip()
+    for ov in reversed(tag_overrides or []):
+        if not isinstance(ov, dict) or not (ov_pb := str(ov.get("playbook_id") or "").strip()):
+            continue
+        if ov.get("exec_id") and str(ov["exec_id"]).strip() == eid:
+            return ov_pb
+        if ov.get("order_id") and str(ov["order_id"]).strip() == oid:
+            return ov_pb
+        ov_ts = _norm_code(ov.get("ts_code")) if ov.get("ts_code") else ""
+        ov_td = norm_d8(ov.get("trade_date")) if ov.get("trade_date") else ""
+        ov_ltag = str(ov.get("match_logic_tag") or "").strip()
+        ov_from = norm_d8(ov.get("date_from")) if ov.get("date_from") else ""
+        ov_to = norm_d8(ov.get("date_to")) if ov.get("date_to") else ""
+        if not (ov_ts or ov_td or ov_ltag or ov_from or ov_to):
+            continue
+        if ov_ts and ov_ts != code:
+            continue
+        if ov_td and ov_td != d8:
+            continue
+        if ov_from and d8 < ov_from:
+            continue
+        if ov_to and d8 > ov_to:
+            continue
+        if ov_ltag and ov_ltag != raw_tag:
+            continue
+        return ov_pb
+    explicit_pb = str(ex.get("playbook_id") or (dec.get("playbook_id") if dec else "") or "").strip()
+    if explicit_pb:
+        return pb_lookup.get(explicit_pb.lower(), explicit_pb)
+    if raw_tag and raw_tag.lower() in pb_lookup:
+        return pb_lookup[raw_tag.lower()]
+    return raw_tag or "未标注"
+
+
 def build_position_episodes(
     executions: list[dict[str, Any]],
     decisions: list[dict[str, Any]] | None = None,
@@ -197,9 +236,18 @@ def build_position_episodes(
     price_series_fn: Callable[[str, str, str], list[dict[str, Any]]] | None = None,
     daily_regime_map: dict[str, dict[str, Any]] | None = None,
     max_date: str | None = None,
+    registered_playbooks: list[dict[str, Any]] | None = None,
+    tag_overrides: list[dict[str, Any]] | None = None,
+    stop_overrides: dict[str, Any] | None = None,
 ) -> list[dict[str, Any]]:
-    """按 0 -> >0 -> 0 完整持仓回合聚合 PositionEpisode（同票未清仓前加仓强制继承首笔 playbook_id）。"""
+    """按 0 -> >0 -> 0 完整持仓回合聚合 PositionEpisode（优先读 playbook_id 与旁路补标表，同票加仓继承首笔招式）。"""
     by_oid, by_key = _index_decisions(decisions)
+    pb_lookup: dict[str, str] = {"explore": "EXPLORE"}
+    for pb in (registered_playbooks or []):
+        if isinstance(pb, dict) and (pid := str(pb.get("playbook_id") or "").strip()):
+            pb_lookup[pid.lower()] = pid
+            if pnm := str(pb.get("name") or "").strip():
+                pb_lookup.setdefault(pnm.lower(), pid)
     ordered = sorted(
         [e for e in (executions or []) if isinstance(e, dict)],
         key=lambda e: (norm_d8(e.get("trade_date")), str(e.get("ts") or ""), str(e.get("exec_id") or "")),
@@ -227,12 +275,16 @@ def build_position_episodes(
                 entry_reg = map_macro_regime(amv, stage, score)
                 if daily_regime_map and d8 in daily_regime_map and not amv:
                     entry_reg = daily_regime_map[d8]["macro_regime"]
+                raw_pb_resolved = _resolve_matched_playbook(ex, dec, raw_tag, d8, code, pb_lookup, tag_overrides)
+                ov_sl = _sf(((stop_overrides or {}).get(code) or {}).get("effective_stop_loss_1r")) if isinstance(stop_overrides, dict) else None
                 open_ep[code] = {
-                    "ts_code": code, "name": str(ex.get("name") or ""), "playbook_id": raw_tag or "未标注",
+                    "ts_code": code, "name": str(ex.get("name") or ""), "playbook_id": raw_pb_resolved,
+                    "hypothesis_note": raw_tag,
                     "entry_date": d8, "exit_date": d8, "entry_regime": entry_reg,
                     "open_qty": 0, "bought_qty": 0, "sold_qty": 0,
                     "buy_notional": 0.0, "sell_notional": 0.0, "fees": 0.0, "buy_fees": 0.0,
-                    "risk_1r_total": 0.0, "first_stop_loss": sl, "entry_order_ids": [], "legs": 0,
+                    "risk_1r_total": 0.0, "first_stop_loss": sl, "effective_stop_loss": ov_sl or sl,
+                    "entry_order_ids": [], "legs": 0,
                 }
             ep = open_ep[code]
             ep["open_qty"] += qty
@@ -273,7 +325,8 @@ def _finalize_episode(
     pnl_pct = round(pnl / cost_base * 100.0, 2) if cost_base > 0 else 0.0
     r_mult = round(pnl / ep["risk_1r_total"], 2) if ep["risk_1r_total"] > 1e-6 else None
     sl = ep["first_stop_loss"]
-    sw_pct = round((entry_px - sl) / entry_px * 100.0, 2) if (sl and 0 < sl < entry_px) else None
+    eff_diag_sl = ep.get("effective_stop_loss") or sl
+    sw_pct = round((entry_px - eff_diag_sl) / entry_px * 100.0, 2) if (eff_diag_sl and 0 < eff_diag_sl < entry_px) else None
 
     mae = mfe = post_mfe = None
     hold_tdays = 0
@@ -303,7 +356,7 @@ def _finalize_episode(
     cause = _classify_excursion_cause(
         pnl=pnl, pnl_pct=pnl_pct, mae_pct=mae, mfe_pct=mfe, post_mfe_pct=post_mfe,
         capture_ratio=cap_ratio, stop_width_pct=sw_pct, day0_bar=day0_bar, day1_bar=day1_bar,
-        entry_price=entry_px, stop_loss_1r=sl,
+        entry_price=entry_px, stop_loss_1r=eff_diag_sl,
     )
     rank = {"TAILWIND": 2, "CHOPPY": 1, "HEADWIND": 0}
     deteriorated = bool(daily_regime_map and any(

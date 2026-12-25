@@ -331,6 +331,30 @@ def evaluate_stock_wake_rule(
     return False, "", {}
 
 
+def get_auction_snapshot_op(
+    storage: Any, panel: Any, tracer: Any, seat: dict[str, Any], *,
+    ts_codes: list[str], date: str = "", replay_uid: str | None = None, thought: str = "",
+) -> dict[str, Any]:
+    from tools.agent_arena import blind_mask as _bm, replay_ops as _replay_ops, spectate_pacing as _pacing  # noqa: PLC0415
+    target_uid, mode, sim_session, camp = _replay_ops.resolve_replay_context(storage, seat, replay_uid)
+    blind_spec = (camp.get("blind_spec") if isinstance(camp, dict) and camp.get("blind_mode") else None)
+    ev_td = str(camp.get("trade_date") or "") if isinstance(camp, dict) else ""
+    ev_tm = str(camp.get("sim_time") or "") if isinstance(camp, dict) else ""
+    real_codes = [_bm.resolve_input_code(blind_spec, c) if blind_spec else c for c in (ts_codes or [])]
+    real_date = (_bm.resolve_input_date(blind_spec, date) if (blind_spec and date and hasattr(_bm, "resolve_input_date")) else date)
+    res = panel.get_auction_snapshot(real_codes, date=real_date, sim_session=sim_session, sim_date=ev_td, sim_time=ev_tm)
+    res["mode"] = mode
+    norm_codes = [str(x.get("ts_code") or "") for x in (res.get("items") or []) if isinstance(x, dict) and x.get("ts_code")]
+    tracer.record(seat["agent_id"], seat["session_epoch"], tool="get_auction_snapshot", ts_codes=norm_codes, sections=["auction"])
+    storage.append_event(
+        agent_id=seat["agent_id"], sim_uid=target_uid, mode=mode,
+        session_epoch=seat["session_epoch"], event_type="TOOL_SCAN",
+        trade_date=ev_td, sim_time=ev_tm,
+        payload={"tool": "get_auction_snapshot", "ts_codes": norm_codes, "stage": res.get("stage"), "thought": _pacing.clean_thought(thought)},
+    )
+    return _replay_ops.mask_tool_output_if_blind(storage, seat, camp, res)
+
+
 def evaluate_sector_move_rule(rule: dict[str, Any], thr: float, sector_doc: dict[str, Any] | None) -> tuple[bool, str, dict[str, Any]]:
     sec_key = str(rule.get("sector_code") or "").strip().lower()
     rows = [r for b in ("mainline_top", "intraday_pct_top", "rank_top") for r in ((sector_doc or {}).get(b) or []) if isinstance(r, dict)]
