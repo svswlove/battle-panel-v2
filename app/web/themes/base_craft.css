@@ -1,4 +1,7 @@
 /* panel-v2/app/web/themes/base_craft.css · 全站公共质感底座（零裸色） */
+:root{--fx-fast:140ms;--fx-base:200ms;--fx-slow:240ms;--ease-out:cubic-bezier(0.22,1,0.36,1);--ease-standard:cubic-bezier(0.4,0,0.2,1);--ease-press:cubic-bezier(0.32,0.72,0.24,1)}
+html[data-userfx="light"]{--fx-fast:90ms;--fx-base:120ms;--fx-slow:150ms}
+html[data-userfx="off"]{--fx-fast:0ms;--fx-base:0ms;--fx-slow:0ms}
 *{scrollbar-width:thin;scrollbar-color:var(--sb-thumb,var(--line)) var(--sb-track,transparent)}
 ::-webkit-scrollbar{width:var(--sb-size,7px);height:var(--sb-size,7px)}
 ::-webkit-scrollbar-track{background:var(--sb-track,transparent)}
@@ -17,6 +20,8 @@ button:focus-visible,a:focus-visible,input:focus-visible,select:focus-visible,te
 .pv-card:hover,.card:not(.is-error):hover,.dash-card:hover,.kpi:hover,.gate-lamp:hover,.dash-card.is-hover-fx,.kpi.is-hover-fx,.gate-lamp.is-hover-fx{border-color:var(--border-active,color-mix(in srgb,var(--accent) 44%,var(--line)))}
 .pv-tbl tbody tr td,table tbody tr td{transition:background var(--fx-fast) var(--ease-standard)}
 .pv-tbl tbody tr:hover td,table tbody tr:hover td{background:var(--row-hover)}
+.scrim{background:color-mix(in srgb,var(--bg) 64%,transparent)}
+.pv-pill,.pv-badge{border-color:var(--line-soft)}
 .drawer,.s-panel,.ctx-menu,.hc-card,.toast{backdrop-filter:var(--pop-blur);-webkit-backdrop-filter:var(--pop-blur);box-shadow:var(--shadow-pop),var(--card-hairline)}
 .ts-bar{display:flex;align-items:center;gap:6px;margin-bottom:8px}
 .ts-act{display:inline-flex;align-items:center;justify-content:center;gap:4px;height:28px;padding:0 10px;border-radius:var(--radius-sm);border:1px solid var(--line);background:var(--card2);color:var(--fg);font-size:0.74rem;font-family:inherit;cursor:pointer;transition:border-color var(--fx-fast) var(--ease-standard),background var(--fx-fast) var(--ease-standard),color var(--fx-fast) var(--ease-standard),transform var(--fx-fast) var(--ease-press)}
@@ -44,6 +49,7 @@ button:focus-visible,a:focus-visible,input:focus-visible,select:focus-visible,te
 .ts-trophy{display:inline-flex;align-items:center;gap:4px;margin-top:2px;padding:2px 8px;border-radius:var(--radius-pill);background:color-mix(in srgb,var(--warn,var(--accent)) 16%,var(--card));border:1px solid color-mix(in srgb,var(--warn,var(--accent)) 42%,transparent);color:var(--fg-strong);font-size:0.65rem;font-weight:600;font-family:var(--font-mono)}
 .ts-trophy.is-clickable{cursor:pointer;transition:border-color var(--fx-fast) var(--ease-standard),background var(--fx-fast) var(--ease-standard),transform var(--fx-fast) var(--ease-press)}
 .ts-trophy.is-clickable:hover{border-color:var(--warn,var(--accent));background:color-mix(in srgb,var(--warn,var(--accent)) 26%,var(--card))}
+.card-host.is-enter,#stage .card-host[data-shell-subtab-docked="1"].is-enter > :first-child > :not(:first-child):not([hidden]){animation-timing-function:var(--ease-out)}
 html[data-page-transition="starfield-warp"] .card-host.is-enter{animation:pvWarpCardIn var(--fx-base) var(--ease-out) both}
 @keyframes pvWarpCardIn{from{opacity:0.45;transform:scale(0.985) translateY(6px)}to{opacity:1;transform:none}}
 html.is-comet-cursor,html.is-comet-cursor *{cursor:none !important}
@@ -54,6 +60,9 @@ html[data-userfx="off"] .main{background-image:none}
 html[data-userfx="off"] .card-host.is-enter{animation:none !important}
 html[data-userfx="off"] :is(.card,.pv-card,.dash-card,.kpi,.gate-lamp).is-hover-fx::before,html[data-userfx="light"] :is(.card,.pv-card).is-hover-fx::before{display:none}
 html[data-userfx="off"] :is(.pv-card,.pv-tbl tbody tr td,#theme-seg.is-theme-studio > button,.cr-btn,.cr-close,.ts-trophy.is-clickable){transition:none !important}
+html[data-userfx="off"] :is(.db-wrap,.db-prog-bar,.db-act,.db-icon-btn){animation:none;transition:none}
+html[data-userfx="off"] :is(.db-act:active,.db-icon-btn:active){transform:none}
+html[data-userfx="off"] .db-prog{display:none}
 .sp-i.sp-battle{border-left:3px solid var(--up);background:color-mix(in srgb,var(--up) 16%,var(--card2))}
 .sp-i.sp-battle .sp-n{color:var(--up);font-weight:700}
 .sp-i.sp-battle .sp-c{color:var(--warn);font-family:var(--font-mono);font-weight:700}
@@ -147,4 +156,4 @@ html[data-userfx="off"] :is(.eva-vignette,.eva-tape-track,.eva-corner,.eva-badge
 .cr-btn{flex:1 1 0;height:32px;padding:0 12px;border-radius:var(--radius-sm);border:1px solid var(--line);background:var(--card2);color:var(--fg);font-size:0.76rem;font-weight:700;font-family:inherit;cursor:pointer;transition:border-color var(--fx-fast) var(--ease-standard),background var(--fx-fast) var(--ease-standard),color var(--fx-fast) var(--ease-standard),transform var(--fx-fast) var(--ease-press)}
 .cr-btn.is-primary{border-color:color-mix(in srgb,var(--up) 65%,var(--warn));background:linear-gradient(135deg,color-mix(in srgb,var(--up) 82%,var(--bg)),color-mix(in srgb,var(--warn) 68%,var(--up)));color:var(--fg-strong)}
 .cr-btn.is-primary:hover{border-color:var(--warn);box-shadow:0 0 16px color-mix(in srgb,var(--up) 36%,transparent)}
-@media (prefers-reduced-motion:reduce){html.is-comet-cursor,html.is-comet-cursor *{cursor:auto !important}.card-host.is-enter,.eva-overlay,.eva-core,.eva-vignette,.eva-tape-track,.eva-corner,.eva-badge,.cr-overlay,.cr-card{animation:none !important}.pv-card,.pv-tbl tbody tr td,#theme-seg.is-theme-studio > button,.eva-launch-btn,.eva-cancel-btn,.cr-btn,.cr-close,.ts-trophy.is-clickable{transition:none !important}.card.is-hover-fx::before,.pv-card.is-hover-fx::before{display:none}}
+@media (prefers-reduced-motion:reduce){html.is-comet-cursor,html.is-comet-cursor *{cursor:auto !important}.card-host.is-enter,.eva-overlay,.eva-core,.eva-vignette,.eva-tape-track,.eva-corner,.eva-badge,.cr-overlay,.cr-card{animation:none !important}.pv-card,.pv-tbl tbody tr td,#theme-seg.is-theme-studio > button,.eva-launch-btn,.eva-cancel-btn,.cr-btn,.cr-close,.ts-trophy.is-clickable{transition:none !important}.db-wrap,.db-prog-bar,.db-act,.db-icon-btn{animation:none;transition:none}.db-act:active,.db-icon-btn:active{transform:none}.db-prog{display:none}.card.is-hover-fx::before,.pv-card.is-hover-fx::before{display:none}}

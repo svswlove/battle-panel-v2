@@ -11,7 +11,7 @@
   "badge": "通透浅色",
   "fxLabel": "柔光呼吸 · 水波涟漪",
   "description": "高定浅色交易台：清透瓷白表面、极细银灰边界、双层水波涟漪与清朗红绿对比。",
-  "swatches": ["#f4f7fb", "#ffffff", "#2563eb", "#dc2626", "#16a34a"],
+  "swatches": ["#f2f6fc", "#ffffff", "#2563eb", "#d92d20", "#15803d"],
   "kline": {
     "preset": "glass",
     "canvas": { "bg": "dots" }

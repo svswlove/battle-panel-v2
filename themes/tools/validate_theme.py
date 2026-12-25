@@ -6,6 +6,7 @@ from __future__ import annotations
 import argparse
 import io
 import json
+import math
 import re
 import shutil
 import subprocess
@@ -42,8 +43,9 @@ SVG_DANGER_RE = re.compile(r"<\s*(?:script|foreignObject)\b|\bon[a-z]+\s*=|javas
 CSS_FORBIDDEN_RE = re.compile(r"@import\b|url\(\s*['\"]?\s*(?:https?:|//|javascript:)|expression\s*\(|!important\b", re.I)
 
 _load_json = lambda path: json.loads(path.read_text(encoding="utf-8"))
-_clamp_rgb = lambda rgb: tuple(max(0, min(255, int(round(c)))) for c in rgb)
-_mix_rgb = lambda a, b, t: tuple(int(round(a[i] + (b[i] - a[i]) * t)) for i in range(3))
+_round_half_up = lambda x: int(math.floor(x + 0.5))
+_clamp_rgb = lambda rgb: tuple(max(0, min(255, _round_half_up(c))) for c in rgb)
+_mix_rgb = lambda a, b, t: tuple(max(0, min(255, _round_half_up(a[i] + (b[i] - a[i]) * t))) for i in range(3))
 
 
 def _parse_hex(val: str) -> tuple[int, int, int] | None:
@@ -61,7 +63,8 @@ def _fmt_hex(rgb: tuple[int, int, int]) -> str:
 
 def _fmt_rgba(rgb: tuple[int, int, int], alpha: float) -> str:
     r, g, b = _clamp_rgb(rgb)
-    return f"rgba({r},{g},{b},{f'{max(0.0, min(1.0, alpha)):.3f}'.rstrip('0').rstrip('.')})"
+    a_val = _round_half_up(max(0.0, min(1.0, float(alpha))) * 1000.0) / 1000.0
+    return f"rgba({r},{g},{b},{f'{a_val:.3f}'.rstrip('0').rstrip('.') or '0'})"
 
 def _rel_lum(rgb: tuple[int, int, int]) -> float:
     lin = [v / 255.0 / 12.92 if v / 255.0 <= 0.03928 else ((v / 255.0 + 0.055) / 1.055) ** 2.4 for v in rgb]
@@ -88,8 +91,9 @@ def derive_tokens_from_colors(base: str, colors: dict[str, str] | None) -> dict[
     assert bg and card and fg and acc and up and dn and warn and danger
 
     target, suffix = ((255, 255, 255), "White") if b == "dark" else ((15, 23, 42), "Black")
-    card2 = _mix_rgb(card, fg, w["card2ToFg"]) if b == "dark" else _mix_rgb(card, bg, w["card2ToBg"])
-    card3 = _mix_rgb(card if b == "dark" else card2, fg, w["card3ToFg"])
+    card2_base = _mix_rgb(card, fg, w["card2ToFg"]) if b == "dark" else _mix_rgb(card, bg, w["card2ToBg"])
+    card2 = _mix_rgb(card2_base, acc, w["card2Accent"])
+    card3 = _mix_rgb(_mix_rgb(card if b == "dark" else card2, fg, w["card3ToFg"]), acc, w["card3Accent"])
     fg_strong, dim = _mix_rgb(fg, target, w[f"fgStrongTo{suffix}"]), _mix_rgb(fg, card, w["dimToCard"])
 
     tokens: dict[str, str] = {
@@ -101,8 +105,8 @@ def derive_tokens_from_colors(base: str, colors: dict[str, str] | None) -> dict[
         ("accent", acc, w["accentBgAlpha"], _fmt_hex(_mix_rgb(acc, target, w[f"accentInkTo{suffix}"]))),
         ("up", up, w["upBgAlpha"], _fmt_hex(_mix_rgb(up, target, w[f"upInkTo{suffix}"]))),
         ("down", dn, w["downBgAlpha"], _fmt_hex(_mix_rgb(dn, target, w[f"downInkTo{suffix}"]))),
-        ("warn", warn, w["accentBgAlpha"], _fmt_hex(warn)),
-        ("danger", danger, w["upBgAlpha"], _fmt_hex(danger)),
+        ("warn", warn, w["accentBgAlpha"], _fmt_hex(_mix_rgb(warn, target, w[f"warnInkTo{suffix}"]))),
+        ("danger", danger, w["upBgAlpha"], _fmt_hex(_mix_rgb(danger, target, w[f"dangerInkTo{suffix}"]))),
     ):
         c_hex = _fmt_hex(c_rgb)
         tokens.update({f"--{name}": c_hex, f"--{name}-solid": c_hex, f"--{name}-on": _pick_on_color(c_hex), f"--{name}-bg": _fmt_rgba(c_rgb, bg_alpha), f"--{name}-ink": ink_hex})
