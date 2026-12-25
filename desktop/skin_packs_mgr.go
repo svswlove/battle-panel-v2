@@ -39,9 +39,16 @@ var (
 		"think": true, "read": true, "search": true, "happy": true, "proud": true, "pat": true,
 		"sleep": true, "edge_l": true, "peek_l": true, "edge_r": true, "peek_r": true, "avatar": true,
 	}
+	retiredSkinMirrorHosts = map[string]bool{
+		"ghfast.top": true,
+	}
+	githubSkinMirrorPrefixes = []string{
+		"https://gh-proxy.com/",
+		"https://ghproxy.net/",
+	}
 	defaultSkinCatalogURLs = []string{
-		"https://svswlove.github.io/battle-panel-v2/skin-packs/catalog.json",
-		"https://ghfast.top/https://github.com/svswlove/battle-panel-v2/releases/download/skin-packs/catalog.json",
+		"https://gh-proxy.com/https://github.com/svswlove/battle-panel-v2/releases/download/skin-packs/catalog.json",
+		"https://ghproxy.net/https://github.com/svswlove/battle-panel-v2/releases/download/skin-packs/catalog.json",
 		"https://github.com/svswlove/battle-panel-v2/releases/download/skin-packs/catalog.json",
 	}
 )
@@ -79,8 +86,11 @@ func isAllowedSkinDownloadURL(raw string) bool {
 		return false
 	}
 	host := strings.ToLower(u.Hostname())
+	if host == "" || retiredSkinMirrorHosts[host] || strings.HasPrefix(host, "169.254.") {
+		return false
+	}
 	if u.Scheme == "https" {
-		return host != "" && !strings.HasPrefix(host, "169.254.")
+		return true
 	}
 	if u.Scheme == "http" && (host == "127.0.0.1" || host == "localhost") {
 		return true
@@ -105,7 +115,7 @@ func skinCatalogURLs() []string {
 
 func buildDownloadCandidates(primary string, mirrors []string) []string {
 	seen := map[string]bool{}
-	out := make([]string, 0, len(mirrors)+2)
+	out := make([]string, 0, len(mirrors)+len(githubSkinMirrorPrefixes)+1)
 	add := func(u string) {
 		u = strings.TrimSpace(u)
 		if u == "" || seen[u] || !isAllowedSkinDownloadURL(u) {
@@ -117,10 +127,54 @@ func buildDownloadCandidates(primary string, mirrors []string) []string {
 	for _, m := range mirrors {
 		add(m)
 	}
-	if strings.HasPrefix(strings.ToLower(strings.TrimSpace(primary)), "https://github.com/") {
-		add("https://ghfast.top/" + strings.TrimSpace(primary))
+	trimmedPrimary := strings.TrimSpace(primary)
+	if strings.HasPrefix(strings.ToLower(trimmedPrimary), "https://github.com/") && isAllowedSkinDownloadURL(trimmedPrimary) {
+		for _, pfx := range githubSkinMirrorPrefixes {
+			add(pfx + trimmedPrimary)
+		}
 	}
-	add(primary)
+	add(trimmedPrimary)
+	return out
+}
+
+func sanitizeSkinCatalogPacks(packs []any) []any {
+	if len(packs) == 0 {
+		return []any{}
+	}
+	out := make([]any, 0, len(packs))
+	for _, item := range packs {
+		m, ok := item.(map[string]any)
+		if !ok || m == nil {
+			continue
+		}
+		rawDL, _ := m["download_url"].(string)
+		rawDL = strings.TrimSpace(rawDL)
+		dl := ""
+		if isAllowedSkinDownloadURL(rawDL) {
+			dl = rawDL
+		}
+		var rawMirrors []string
+		if arr, ok := m["mirrors"].([]any); ok {
+			for _, x := range arr {
+				if s, ok := x.(string); ok {
+					rawMirrors = append(rawMirrors, s)
+				}
+			}
+		}
+		cleanMirrors := []string{}
+		for _, cand := range buildDownloadCandidates(dl, rawMirrors) {
+			if cand != dl {
+				cleanMirrors = append(cleanMirrors, cand)
+			}
+		}
+		cp := make(map[string]any, len(m)+2)
+		for k, v := range m {
+			cp[k] = v
+		}
+		cp["download_url"] = dl
+		cp["mirrors"] = cleanMirrors
+		out = append(out, cp)
+	}
 	return out
 }
 
@@ -155,13 +209,23 @@ func ValidateSkinPackZipBytes(data []byte) (*validatedSkinPack, error) {
 		if f.FileInfo().IsDir() {
 			continue
 		}
-		totalUncompressed += f.UncompressedSize64
-		if totalUncompressed > 128*1024*1024 {
-			return nil, errors.New("皮肤包解压体积超过 128MB 安全上限")
-		}
 		ext := strings.ToLower(filepath.Ext(norm))
 		if !skinExtsOK[ext] {
 			return nil, fmt.Errorf("皮肤包包含不支持的文件类型: %s", norm)
+		}
+		const maxUnzipBytes = 128 * 1024 * 1024
+		frc, oErr := f.Open()
+		if oErr != nil {
+			return nil, fmt.Errorf("读取压缩包成员失败: %w", oErr)
+		}
+		copied, cErr := io.Copy(io.Discard, io.LimitReader(frc, int64(maxUnzipBytes-totalUncompressed)+1))
+		_ = frc.Close()
+		if cErr != nil {
+			return nil, fmt.Errorf("解压校验失败: %w", cErr)
+		}
+		totalUncompressed += uint64(copied)
+		if totalUncompressed > maxUnzipBytes {
+			return nil, errors.New("皮肤包解压体积超过 128MB 安全上限")
 		}
 		if strings.EqualFold(filepath.Base(norm), "skin_pack.json") && len(parts) <= 2 {
 			mfFile = f
@@ -273,13 +337,19 @@ func saveValidatedSkinPackZip(packsDir string, data []byte, expectedID string, e
 	return meta, nil
 }
 
-func fetchFirstBytes(parent context.Context, urls []string, maxBytes int64, timeout time.Duration) ([]byte, string, error) {
-	if len(urls) == 0 {
-		return nil, "", errors.New("未配置可用下载地址")
-	}
+func fetchFirstBytesOnce(parent context.Context, urls []string, maxBytes int64, timeout time.Duration, allowProxy bool) ([]byte, string, error) {
 	ctx, cancel := context.WithTimeout(parent, timeout)
 	defer cancel()
-	client := &http.Client{Timeout: timeout}
+	hdrTimeout := 15 * time.Second
+	if timeout > 0 && timeout < hdrTimeout {
+		hdrTimeout = timeout
+	}
+	tr := newHotfixTransport(5*time.Second, 5*time.Second, hdrTimeout)
+	if !allowProxy {
+		tr.Proxy = nil
+	}
+	defer tr.CloseIdleConnections()
+	client := &http.Client{Timeout: timeout, Transport: tr}
 	type res struct {
 		body []byte
 		src  string
@@ -324,18 +394,36 @@ func fetchFirstBytes(parent context.Context, urls []string, maxBytes int64, time
 		wg.Wait()
 		close(ch)
 	}()
-	var lastErr error
+	var errs []string
 	for r := range ch {
 		if r.err == nil && len(r.body) > 0 {
 			cancel()
 			return r.body, r.src, nil
 		}
-		lastErr = r.err
+		if r.err != nil {
+			errs = append(errs, fmt.Sprintf("%s → %v", r.src, r.err))
+		}
 	}
-	if lastErr == nil {
-		lastErr = errors.New("所有线路均超时")
+	if len(errs) == 0 {
+		return nil, "", errors.New("所有线路均超时")
 	}
-	return nil, "", lastErr
+	return nil, "", errors.New(strings.Join(errs, "；"))
+}
+
+func fetchFirstBytes(parent context.Context, urls []string, maxBytes int64, timeout time.Duration) ([]byte, string, error) {
+	if len(urls) == 0 {
+		return nil, "", errors.New("未配置可用下载地址")
+	}
+	body, src, err := fetchFirstBytesOnce(parent, urls, maxBytes, timeout, true)
+	if err == nil || parent.Err() != nil {
+		return body, src, err
+	}
+	if _, sysOn := readWindowsSystemProxy(); sysOn {
+		if body2, src2, err2 := fetchFirstBytesOnce(parent, urls, maxBytes, timeout, false); err2 == nil {
+			return body2, src2, nil
+		}
+	}
+	return nil, "", err
 }
 
 func isLoopbackOrigin(origin string) bool {
@@ -397,9 +485,7 @@ func (g *GatewayServer) handleSkinPacksCatalog(w http.ResponseWriter, r *http.Re
 		return
 	}
 	packs, _ := doc["packs"].([]any)
-	if packs == nil {
-		packs = []any{}
-	}
+	packs = sanitizeSkinCatalogPacks(packs)
 	writeJSONResp(w, http.StatusOK, map[string]any{
 		"ok":         true,
 		"mode":       "desktop",
@@ -451,6 +537,7 @@ func (g *GatewayServer) handleSkinPacksUpload(w http.ResponseWriter, r *http.Req
 	if !g.requirePanelMutationGuard(w, r) {
 		return
 	}
+	r.Body = http.MaxBytesReader(w, r.Body, maxSkinPackBytes+1024*1024)
 	var raw []byte
 	var err error
 	ct := strings.ToLower(r.Header.Get("Content-Type"))
@@ -473,8 +560,14 @@ func (g *GatewayServer) handleSkinPacksUpload(w http.ResponseWriter, r *http.Req
 		writeJSONResp(w, http.StatusBadRequest, map[string]any{"ok": false, "error": fmt.Sprintf("读取上传内容失败: %v", err)})
 		return
 	}
+	expectedID := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("pack_id")))
+	if expectedID != "" && !skinSlugRe.MatchString(expectedID) {
+		writeJSONResp(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "非法 pack_id"})
+		return
+	}
+	expectedSHA := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("sha256")))
 	_, paths := g.rt.GetConfig()
-	meta, err := saveValidatedSkinPackZip(resolveSkinPacksDir(paths), raw, "", "")
+	meta, err := saveValidatedSkinPackZip(resolveSkinPacksDir(paths), raw, expectedID, expectedSHA)
 	if err != nil {
 		writeJSONResp(w, http.StatusBadRequest, map[string]any{"ok": false, "error": err.Error()})
 		return

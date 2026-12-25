@@ -1,20 +1,29 @@
 # -*- coding: utf-8 -*-
-"""app/plugins/agent_arena/skin_packs.py · 可插拔桌宠皮肤扩展包加载器（纯只读，支持目录与单文件 .zip）。"""
+"""app/plugins/agent_arena/skin_packs.py · 可插拔桌宠皮肤扩展包加载与本地安全导入/卸载（支持目录与单文件 .zip）。"""
 from __future__ import annotations
 
 import contextlib
 import hashlib
+import io
 import json
+import os
 import re
+import shutil
 import threading
 import time
 import zipfile
 from pathlib import Path
 from typing import Any
 
-from fastapi import APIRouter, HTTPException, Response
+from fastapi import APIRouter, HTTPException, Query, Request, Response
+from fastapi.responses import JSONResponse
 
 _SLUG_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,47}$")
+_LOOPBACK_ORIGIN_RE = re.compile(r"^https?://(?:127\.0\.0\.1|localhost)(?::\d{1,5})?$", re.IGNORECASE)
+_MAX_ZIP_BYTES = 32 * 1024 * 1024
+_MAX_UNZIP_BYTES = 128 * 1024 * 1024
+_MAX_SINGLE_ASSET_BYTES = 8 * 1024 * 1024
+_ALLOWED_ZIP_EXTS: frozenset[str] = frozenset({".json", ".webp", ".png", ".svg", ".md", ".txt"})
 _VALID_POSES: frozenset[str] = frozenset({
     "idle", "blink", "sit", "run", "grab", "dizzy", "think", "read",
     "search", "happy", "proud", "pat", "sleep", "edge_l", "peek_l", "edge_r", "peek_r", "avatar",
@@ -125,13 +134,151 @@ def _scan_dir_pack(pdir: Path) -> dict[str, Any] | None:
     }
 
 
+def _norm_zip_member(raw_name: str) -> str:
+    norm = str(raw_name or "").replace("\\", "/")
+    while norm.startswith("./"):
+        norm = norm[2:]
+    return norm
+
+
+def _locate_zip_manifest(zf: zipfile.ZipFile) -> tuple[zipfile.ZipInfo | None, str]:
+    root_hit: zipfile.ZipInfo | None = None
+    sub_hit: tuple[zipfile.ZipInfo, str] | None = None
+    for info in zf.infolist():
+        if info.is_dir():
+            continue
+        norm = _norm_zip_member(info.filename)
+        parts = [p for p in norm.split("/") if p]
+        if len(parts) == 1 and parts[0].lower() == "skin_pack.json":
+            root_hit = info
+            break
+        if len(parts) == 2 and parts[1].lower() == "skin_pack.json" and sub_hit is None:
+            sub_hit = (info, parts[0] + "/")
+    if root_hit is not None:
+        return root_hit, ""
+    if sub_hit is not None:
+        return sub_hit
+    return None, ""
+
+
+def validate_skin_pack_zip_bytes(data: bytes) -> dict[str, Any]:
+    if not data:
+        raise ValueError("压缩包为空")
+    if len(data) > _MAX_ZIP_BYTES:
+        raise ValueError(f"皮肤包超过体积上限 ({_MAX_ZIP_BYTES // (1024 * 1024)} MB)")
+    try:
+        zf = zipfile.ZipFile(io.BytesIO(data), "r")
+    except zipfile.BadZipFile as exc:
+        raise ValueError(f"无效的 zip 文件: {exc}") from exc
+
+    img_exts = {ext for ext, _ in _EXT_MIME}
+    with zf:
+        total_uncompressed = 0
+        for info in zf.infolist():
+            norm = _norm_zip_member(info.filename)
+            if not norm or norm.startswith("/"):
+                raise ValueError(f"检测到非法绝对路径: {info.filename}")
+            parts = norm.split("/")
+            if any(seg == ".." for seg in parts):
+                raise ValueError(f"检测到压缩包路径穿越: {info.filename}")
+            if info.is_dir():
+                continue
+            if Path(norm).suffix.lower() not in _ALLOWED_ZIP_EXTS:
+                raise ValueError(f"皮肤包包含不支持的文件类型: {norm}")
+            with zf.open(info, "r") as zf_member:
+                while chunk := zf_member.read(65536):
+                    total_uncompressed += len(chunk)
+                    if total_uncompressed > _MAX_UNZIP_BYTES:
+                        raise ValueError("皮肤包解压体积超过 128MB 安全上限")
+
+        mf_info, mf_prefix = _locate_zip_manifest(zf)
+        if mf_info is None:
+            raise ValueError("皮肤包缺少 skin_pack.json 清单文件")
+        try:
+            mf = json.loads(zf.read(mf_info).decode("utf-8"))
+        except Exception as exc:  # noqa: BLE001
+            raise ValueError(f"skin_pack.json 解析失败: {exc}") from exc
+        if not isinstance(mf, dict):
+            raise ValueError("skin_pack.json 根对象必须为 JSON 字典")
+        pack_id = str(mf.get("id") or "").strip().lower()
+        if not _SLUG_RE.fullmatch(pack_id):
+            raise ValueError(f"skin_pack.json 中的 id 非法: {mf.get('id')!r}")
+
+        poses_by_skin: dict[str, set[str]] = {}
+        for info in zf.infolist():
+            if info.is_dir():
+                continue
+            norm = _norm_zip_member(info.filename)
+            if mf_prefix:
+                if not norm.startswith(mf_prefix):
+                    continue
+                norm = norm[len(mf_prefix):]
+            parts = norm.split("/")
+            if len(parts) != 2:
+                continue
+            sid = parts[0].lower()
+            p_path = Path(parts[1])
+            pose = p_path.stem.lower()
+            if _SLUG_RE.fullmatch(sid) and p_path.suffix.lower() in img_exts and pose in _VALID_POSES:
+                poses_by_skin.setdefault(sid, set()).add(pose)
+
+        valid_skins = 0
+        for raw in (mf.get("skins") or []):
+            if isinstance(raw, dict):
+                sid = str(raw.get("id") or "").strip().lower()
+                if _SLUG_RE.fullmatch(sid) and poses_by_skin.get(sid):
+                    valid_skins += 1
+        if valid_skins == 0:
+            raise ValueError("皮肤包内未找到有效的皮肤目录与姿势素材（至少需要 1 个角色及 idle 等素材）")
+
+    return {
+        "id": pack_id,
+        "name": str(mf.get("name") or pack_id).strip()[:48],
+        "version": str(mf.get("version") or "1.0.0").strip()[:24],
+        "author": str(mf.get("author") or "").strip()[:64],
+        "license": str(mf.get("license") or "").strip()[:80],
+        "skin_count": valid_skins,
+        "size_bytes": len(data),
+        "sha256": hashlib.sha256(data).hexdigest(),
+    }
+
+
+def save_validated_skin_pack_zip(
+    packs_dir: Path,
+    data: bytes,
+    *,
+    expected_id: str = "",
+    expected_sha: str = "",
+) -> dict[str, Any]:
+    meta = validate_skin_pack_zip_bytes(data)
+    if expected_id and meta["id"].lower() != expected_id.strip().lower():
+        raise ValueError(f"皮肤包 ID 不匹配（期望 {expected_id}，包内为 {meta['id']}）")
+    if expected_sha and meta["sha256"].lower() != expected_sha.strip().lower():
+        raise ValueError(f"皮肤包 SHA256 校验失败（期望 {expected_sha}，实际 {meta['sha256']}）")
+    packs_dir.mkdir(parents=True, exist_ok=True)
+    dst = packs_dir / f"{meta['id']}.zip"
+    tmp = packs_dir / f"{meta['id']}.zip.tmp"
+    tmp.write_bytes(data)
+    os.replace(tmp, dst)
+    return meta
+
+
+def invalidate_skin_pack_cache(store: Any) -> None:
+    cache_key = str(skin_packs_dir(store))
+    with _CACHE_LOCK:
+        _MANIFEST_CACHE.pop(cache_key, None)
+        for ak in [k for k in _ASSET_CACHE if k[0] == cache_key]:
+            _ASSET_CACHE.pop(ak, None)
+
+
 def _scan_zip_pack(zpath: Path) -> dict[str, Any] | None:
     try:
         with zipfile.ZipFile(zpath, "r") as zf:
-            names = set(zf.namelist())
-            if "skin_pack.json" not in names:
+            mf_info, mf_prefix = _locate_zip_manifest(zf)
+            if mf_info is None:
                 return None
-            doc = json.loads(zf.read("skin_pack.json").decode("utf-8"))
+            doc = json.loads(zf.read(mf_info).decode("utf-8"))
+            raw_names = [_norm_zip_member(i.filename) for i in zf.infolist() if not i.is_dir()]
     except (OSError, ValueError, zipfile.BadZipFile, KeyError):
         return None
     if not isinstance(doc, dict):
@@ -142,7 +289,11 @@ def _scan_zip_pack(zpath: Path) -> dict[str, Any] | None:
         return None
     pack_ver = str(doc.get("version") or "1.0.0")[:24]
     poses_by_skin: dict[str, set[str]] = {}
-    for nm in names:
+    for nm in raw_names:
+        if mf_prefix:
+            if not nm.startswith(mf_prefix):
+                continue
+            nm = nm[len(mf_prefix):]
         parts = nm.split("/")
         if len(parts) != 2:
             continue
@@ -210,6 +361,7 @@ def list_skin_packs(store: Any) -> dict[str, Any]:
     public_packs = [{k: v for k, v in pk.items() if k != "source_path"} for pk in packs]
     result = {
         "ok": True,
+        "writable": True,
         "has_external_packs": bool(skins_flat),
         "pack_count": len(public_packs),
         "skin_count": len(skins_flat),
@@ -257,20 +409,25 @@ def read_skin_asset(store: Any, pack_id: str, skin_id: str, pose: str) -> tuple[
         for cp in cand_poses:
             for ext, mt in _EXT_MIME:
                 fp = (base / sid / f"{cp}{ext}").resolve()
-                if base in fp.parents and fp.is_file():
+                if base in fp.parents and fp.is_file() and fp.stat().st_size <= _MAX_SINGLE_ASSET_BYTES:
                     raw_bytes, mime = fp.read_bytes(), mt
                     break
             if raw_bytes is not None:
                 break
     else:
         with zipfile.ZipFile(Path(src_path_s), "r") as zf:
-            names = set(zf.namelist())
+            _, mf_prefix = _locate_zip_manifest(zf)
+            by_norm = {_norm_zip_member(i.filename).lower(): i for i in zf.infolist() if not i.is_dir()}
+            pfx = mf_prefix.lower()
             for cp in cand_poses:
                 for ext, mt in _EXT_MIME:
-                    member = f"{sid}/{cp}{ext}"
-                    if member in names:
-                        raw_bytes, mime = zf.read(member), mt
-                        break
+                    member = f"{pfx}{sid}/{cp}{ext}"
+                    if zinfo := by_norm.get(member):
+                        with zf.open(zinfo, "r") as zf_member:
+                            buf = zf_member.read(_MAX_SINGLE_ASSET_BYTES + 1)
+                        if len(buf) <= _MAX_SINGLE_ASSET_BYTES:
+                            raw_bytes, mime = buf, mt
+                            break
                 if raw_bytes is not None:
                     break
 
@@ -285,10 +442,78 @@ def read_skin_asset(store: Any, pack_id: str, skin_id: str, pose: str) -> tuple[
     return val
 
 
+def _check_panel_mutation_guard(request: Request) -> JSONResponse | None:
+    origin = str(request.headers.get("origin") or "").strip()
+    if origin and not _LOOPBACK_ORIGIN_RE.fullmatch(origin):
+        return JSONResponse({"ok": False, "error": "forbidden origin"}, status_code=403)
+    if str(request.headers.get("x-requested-with") or "").strip() != "BattlePanel-V2":
+        return JSONResponse({"ok": False, "error": "missing panel request guard header"}, status_code=403)
+    return None
+
+
+async def _read_bounded_body(request: Request, limit: int) -> bytes:
+    cl_raw = str(request.headers.get("content-length") or "").strip()
+    if cl_raw.isdigit() and int(cl_raw) > limit:
+        raise ValueError(f"皮肤包超过体积上限 ({limit // (1024 * 1024)} MB)")
+    chunks: list[bytes] = []
+    total = 0
+    async for chunk in request.stream():
+        total += len(chunk)
+        if total > limit:
+            raise ValueError(f"皮肤包超过体积上限 ({limit // (1024 * 1024)} MB)")
+        chunks.append(chunk)
+    return b"".join(chunks)
+
+
 def register_skin_pack_routes(router: APIRouter, store: Any) -> None:
     @router.get("/skin_packs")
     def get_skin_packs() -> dict[str, Any]:
         return public_skin_packs_summary(store)
+
+    @router.post("/skin_packs/upload")
+    async def post_skin_pack_upload(
+        request: Request,
+        pack_id: str = Query(default=""),
+        sha256: str = Query(default=""),
+    ) -> Response:
+        if err := _check_panel_mutation_guard(request):
+            return err
+        pid_clean = str(pack_id or "").strip().lower()
+        if pid_clean and not _SLUG_RE.fullmatch(pid_clean):
+            return JSONResponse({"ok": False, "error": "非法 pack_id"}, status_code=400)
+        try:
+            raw = await _read_bounded_body(request, _MAX_ZIP_BYTES)
+            meta = save_validated_skin_pack_zip(
+                skin_packs_dir(store), raw, expected_id=pid_clean, expected_sha=str(sha256 or "").strip(),
+            )
+        except ValueError as exc:
+            return JSONResponse({"ok": False, "error": str(exc)}, status_code=400)
+        invalidate_skin_pack_cache(store)
+        return JSONResponse({"ok": True, "mode": "panel", "pack": meta})
+
+    @router.post("/skin_packs/uninstall")
+    async def post_skin_pack_uninstall(request: Request) -> Response:
+        if err := _check_panel_mutation_guard(request):
+            return err
+        try:
+            body = await request.json()
+        except Exception:  # noqa: BLE001
+            return JSONResponse({"ok": False, "error": "无效的请求参数"}, status_code=400)
+        pid = str((body or {}).get("pack_id") or "").strip().lower() if isinstance(body, dict) else ""
+        if not _SLUG_RE.fullmatch(pid):
+            return JSONResponse({"ok": False, "error": "非法 pack_id"}, status_code=400)
+        root = skin_packs_dir(store)
+        removed = False
+        zp = root / f"{pid}.zip"
+        if zp.is_file():
+            zp.unlink()
+            removed = True
+        fp = root / pid
+        if fp.is_dir() and (fp / "skin_pack.json").is_file():
+            shutil.rmtree(fp)
+            removed = True
+        invalidate_skin_pack_cache(store)
+        return JSONResponse({"ok": True, "mode": "panel", "pack_id": pid, "removed": removed})
 
     @router.get("/skin_packs/{pack_id}/{skin_id}/{pose}")
     def get_skin_pack_asset(pack_id: str, skin_id: str, pose: str) -> Response:
@@ -301,5 +526,10 @@ def register_skin_pack_routes(router: APIRouter, store: Any) -> None:
         return Response(
             content=raw,
             media_type=mime,
-            headers={"Cache-Control": "public, max-age=86400", "ETag": etag},
+            headers={
+                "Cache-Control": "public, max-age=86400",
+                "ETag": etag,
+                "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; sandbox",
+                "X-Content-Type-Options": "nosniff",
+            },
         )

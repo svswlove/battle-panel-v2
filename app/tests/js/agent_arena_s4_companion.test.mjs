@@ -1031,11 +1031,23 @@ test('Drag-to-Feed Pet (Pointer Ghost-Chip + HTML5 native drop), dynamic stock/s
 });
 
 test('Skin Pack Manager modal probes desktop -> 8819 fallback and renders online catalog + local dropzone', async () => {
-  const { probeSkinPackBackend, renderSkinPacksModal } = await import('../../plugins/agent_arena/frontend/skin_pack_modal.js');
+  const {
+    buildPackMirrors,
+    installPackViaBrowserUpload,
+    probeSkinPackBackend,
+    renderSkinPacksModal,
+  } = await import('../../plugins/agent_arena/frontend/skin_pack_modal.js');
   const { setInstalledSkinPacks } = await import('../../plugins/agent_arena/frontend/companion_sprites.js');
   setInstalledSkinPacks({ ok: true, packs: [], skins: [] });
 
-  // 1. 桌面端 404 时自动回落到 :8819 网关
+  // 0. 远端 catalog 即使仍返回失效的 ghfast.top 镜像，前端也会自动剔除并补齐有效国内镜像
+  const rawDl = 'https://github.com/svswlove/battle-panel-v2/releases/download/skin-packs/crosspet-chibi.zip';
+  const cleanMirrors = buildPackMirrors(rawDl, [`https://ghfast.top/${rawDl}`]);
+  assert.ok(cleanMirrors.every((u) => !u.includes('ghfast.top')));
+  assert.ok(cleanMirrors.includes(`https://gh-proxy.com/${rawDl}`));
+  assert.ok(cleanMirrors.includes(`https://ghproxy.net/${rawDl}`));
+
+  // 1. 桌面端 404 时自动回落到 :8819 网关，并清洗远端死链镜像
   const probed = await probeSkinPackBackend(async (url) => {
     if (String(url).startsWith('/api/launcher/')) return { ok: false, status: 404 };
     if (String(url).includes(':8819/arena/skin_packs/catalog')) {
@@ -1053,7 +1065,8 @@ test('Skin Pack Manager modal probes desktop -> 8819 fallback and renders online
               license: 'CC BY-NC-SA 4.0（仅限个人非商业）',
               skin_count: 8,
               size_bytes: 1658368,
-              download_url: 'https://github.com/svswlove/battle-panel-v2/releases/download/skin-packs/crosspet-chibi.zip',
+              download_url: rawDl,
+              mirrors: [`https://ghfast.top/${rawDl}`],
             }],
           };
         },
@@ -1063,6 +1076,7 @@ test('Skin Pack Manager modal probes desktop -> 8819 fallback and renders online
   });
   assert.equal(probed.mode, 'gateway');
   assert.equal(probed.catalog.packs.length, 1);
+  assert.ok(probed.catalog.packs[0].mirrors.every((u) => !u.includes('ghfast.top')));
 
   const html = renderSkinPacksModal({
     loading: false,
@@ -1075,4 +1089,43 @@ test('Skin Pack Manager modal probes desktop -> 8819 fallback and renders online
   assert.match(html, /data-aa-sp-install="crosspet-chibi"/);
   assert.match(html, /data-aa-sp-dropzone/);
   assert.match(html, /CC BY-NC-SA 4\.0/);
+  assert.doesNotMatch(html, /ghfast\.top/);
+
+  // 2. 桌面端与 :8819 均未启动时，自动回落到 :8810 面板原生可写通道（mode='panel'）并支持浏览器直拉上传校验
+  const panelProbed = await probeSkinPackBackend(async (url) => {
+    if (String(url).startsWith('/api/p/agent_arena/skin_packs')) {
+      return { ok: true, status: 200, async json() { return { ok: true, writable: true, packs: [], skins: [] }; } };
+    }
+    return { ok: false, status: 404 };
+  });
+  assert.equal(panelProbed.mode, 'panel');
+  assert.equal(panelProbed.base, '/api/p/agent_arena/skin_packs');
+
+  let uploadedUrl = '';
+  let uploadedLen = 0;
+  const upRes = await installPackViaBrowserUpload(
+    panelProbed.base,
+    panelProbed.catalog.packs[0],
+    async (url, init) => {
+      if (String(url).startsWith('https://gh-proxy.com/')) {
+        return { ok: true, status: 200, async arrayBuffer() { return new Uint8Array([80, 75, 3, 4]).buffer; } };
+      }
+      if (String(url).startsWith('/api/p/agent_arena/skin_packs/upload')) {
+        uploadedUrl = String(url);
+        uploadedLen = init?.body?.byteLength || 0;
+        return { ok: true, status: 200, async json() { return { ok: true, mode: 'panel', pack: { id: 'crosspet-chibi', skin_count: 8 } }; } };
+      }
+      return { ok: false, status: 500 };
+    },
+  );
+  assert.equal(upRes.ok, true);
+  assert.match(uploadedUrl, /pack_id=crosspet-chibi/);
+  assert.match(uploadedUrl, /sha256=9b97331dbf5d796dcebaa29c75b6e63ade8b1bb72306c425a8ae75c16e925d0f/);
+  assert.equal(uploadedLen, 4);
+
+  // 3. 纯只读兜底态也绝不含 ghfast.top，且同时提供镜像下载与 GitHub 直连
+  const roHtml = renderSkinPacksModal({ loading: false, backendBase: '', backendMode: 'none', remotePacks: [] });
+  assert.doesNotMatch(roHtml, /ghfast\.top/);
+  assert.match(roHtml, /gh-proxy\.com/);
+  assert.match(roHtml, /GitHub 直连/);
 });

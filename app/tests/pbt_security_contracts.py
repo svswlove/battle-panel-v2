@@ -208,6 +208,15 @@ def prop_ops_portable_ci_and_optional_dep_hygiene() -> None:
     assert "ForceAttemptHTTP2:     false" in proxy_go and "TLSNextProto" in proxy_go
     assert "ghfast.top" not in cfg_go
     assert "strings.Join(errs" in updater_go
+    for sp_rel in (
+        "app/plugins/agent_arena/frontend/skin_pack_modal.js",
+        "tools/agent_arena/skin_packs_api.py",
+        "desktop/skin_packs_mgr.go",
+        "desktop/ui/setup.html",
+    ):
+        assert "https://ghfast.top" not in (ROOT / sp_rel).read_text(encoding="utf-8"), (
+            f"retired ghfast.top mirror URL regressed in {sp_rel}"
+        )
 
     # 1a0f185: sync_local_dev.ps1 uses robocopy mirror
     sync_ps1 = ROOT / "tools" / "sync_local_dev.ps1"

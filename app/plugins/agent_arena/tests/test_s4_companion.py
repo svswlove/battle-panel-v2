@@ -525,5 +525,76 @@ def test_skin_packs_zip_discovery_asset_serving_and_custom_skin_seat(tmp_path: P
     assert r_seat.status_code == 200 and r_seat.json()["seat"]["chibi_skin"] == "diy_tiger"
 
 
+def test_panel_skin_pack_upload_sha256_nested_zip_and_uninstall(tmp_path: Path) -> None:
+    """面板原生 :8810 皮肤包上传/卸载：支持防 CSRF 门禁、SHA256 校验、Windows 顶层目录包裹 .zip 扫描吐图与即时缓存失效。"""
+    import hashlib
+    import io
+    import zipfile
+
+    client, ctx, st, arena_dir, sim_dir = _setup_env(tmp_path)
+    r0 = client.get("/api/p/agent_arena/skin_packs")
+    assert r0.status_code == 200 and r0.json()["writable"] is True
+
+    svg_bytes = b'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><circle cx="8" cy="8" r="6"/></svg>'
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+        zf.writestr("wrapped-pack/skin_pack.json", json.dumps({
+            "schema_version": 1,
+            "id": "wrapped-pack",
+            "name": "单层目录包裹皮肤包",
+            "version": "1.0.0",
+            "license": "MIT",
+            "skins": [{"id": "nest_fox", "label": "包裹小狐", "model": "原创", "badge": "自研"}],
+        }, ensure_ascii=False))
+        zf.writestr("wrapped-pack/nest_fox/idle.svg", svg_bytes)
+    zip_bytes = buf.getvalue()
+    sha = hashlib.sha256(zip_bytes).hexdigest()
+
+    # 1. 缺少 X-Requested-With 或非回环 Origin -> 403
+    assert client.post("/api/p/agent_arena/skin_packs/upload", content=zip_bytes).status_code == 403
+    assert client.post(
+        "/api/p/agent_arena/skin_packs/upload",
+        content=zip_bytes,
+        headers={"Origin": "https://evil.example.com", "X-Requested-With": "BattlePanel-V2"},
+    ).status_code == 403
+
+    hdr = {"Origin": "http://127.0.0.1:8810", "X-Requested-With": "BattlePanel-V2", "Content-Type": "application/zip"}
+
+    # 2. SHA256 不匹配 -> 400 拒绝落盘
+    r_bad_sha = client.post(
+        "/api/p/agent_arena/skin_packs/upload?pack_id=wrapped-pack&sha256=" + ("0" * 64),
+        content=zip_bytes,
+        headers=hdr,
+    )
+    assert r_bad_sha.status_code == 400
+    assert not (arena_dir / "skin_packs" / "wrapped-pack.zip").exists()
+
+    # 3. 合法上传 -> 落盘 + 单层目录包裹的 .zip 立即被扫描识别并可吐出素材
+    r_up = client.post(
+        f"/api/p/agent_arena/skin_packs/upload?pack_id=wrapped-pack&sha256={sha}",
+        content=zip_bytes,
+        headers=hdr,
+    )
+    assert r_up.status_code == 200 and r_up.json()["ok"] is True
+    assert r_up.json()["pack"]["id"] == "wrapped-pack"
+
+    r_list = client.get("/api/p/agent_arena/skin_packs").json()
+    assert r_list["has_external_packs"] is True and r_list["skins"][0]["id"] == "nest_fox"
+    r_asset = client.get("/api/p/agent_arena/skin_packs/wrapped-pack/nest_fox/idle")
+    assert r_asset.status_code == 200 and r_asset.content == svg_bytes
+    assert "sandbox" in r_asset.headers.get("content-security-policy", "")
+    assert r_asset.headers.get("x-content-type-options") == "nosniff"
+
+    # 4. 卸载 -> 立即失效回退空态
+    r_un = client.post(
+        "/api/p/agent_arena/skin_packs/uninstall",
+        json={"pack_id": "wrapped-pack"},
+        headers={"Origin": "http://127.0.0.1:8810", "X-Requested-With": "BattlePanel-V2"},
+    )
+    assert r_un.status_code == 200 and r_un.json()["removed"] is True
+    assert client.get("/api/p/agent_arena/skin_packs").json()["has_external_packs"] is False
+
+
+
 
 

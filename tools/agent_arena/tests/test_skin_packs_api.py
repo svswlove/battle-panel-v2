@@ -11,7 +11,12 @@ import zipfile
 from starlette.testclient import TestClient
 
 from tools.agent_arena.mcp_server import build_http_gateway_app, create_default_service
-from tools.agent_arena.skin_packs_api import validate_skin_pack_zip_bytes
+from tools.agent_arena.skin_packs_api import (
+    build_download_candidates,
+    is_allowed_download_url,
+    sanitize_catalog_packs,
+    validate_skin_pack_zip_bytes,
+)
 
 
 def _make_zip(pack_id: str = "demo-fox", extra: dict[str, bytes] | None = None) -> bytes:
@@ -88,3 +93,33 @@ def test_gateway_skin_packs_upload_install_uninstall_and_cors(tmp_path: Path, mo
     )
     assert ins.status_code == 200
     assert (tmp_path / "skin_packs" / "studio-fox.zip").is_file()
+
+    # 6. upload 支持 query pack_id + sha256 严格校验
+    bad_up = client.post(
+        "/arena/skin_packs/upload?pack_id=studio-fox&sha256=" + ("f" * 64),
+        content=zbytes,
+        headers=hdr,
+    )
+    assert bad_up.status_code == 400
+    ok_up = client.post(
+        f"/arena/skin_packs/upload?pack_id=studio-fox&sha256={sha}",
+        content=zbytes,
+        headers=hdr,
+    )
+    assert ok_up.status_code == 200 and ok_up.json()["ok"] is True
+
+
+def test_retired_ghfast_mirror_blocked_and_live_mirrors_injected():
+    dl = "https://github.com/svswlove/battle-panel-v2/releases/download/skin-packs/crosspet-chibi.zip"
+    dead = f"https://ghfast.top/{dl}"
+    assert is_allowed_download_url(dead) is False
+    cands = build_download_candidates(dl, [dead])
+    assert all("ghfast.top" not in u for u in cands)
+    assert f"https://gh-proxy.com/{dl}" in cands
+    assert f"https://ghproxy.net/{dl}" in cands
+    assert cands[-1] == dl
+
+    cleaned = sanitize_catalog_packs([{"id": "crosspet-chibi", "download_url": dl, "mirrors": [dead]}])
+    assert len(cleaned) == 1
+    assert all("ghfast.top" not in u for u in cleaned[0]["mirrors"])
+    assert f"https://gh-proxy.com/{dl}" in cleaned[0]["mirrors"]

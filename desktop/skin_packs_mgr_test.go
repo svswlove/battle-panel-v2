@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -157,5 +158,48 @@ func TestSkinPacksGatewayInstallUploadUninstall(t *testing.T) {
 	}
 	if _, err := os.Stat(installedZip); err != nil {
 		t.Fatalf("expected uploaded zip at %s: %v", installedZip, err)
+	}
+
+	// 6. upload query sha256 mismatch must fail with 400
+	reqBadSha := httptest.NewRequest(
+		http.MethodPost,
+		"http://127.0.0.1:8810/api/launcher/skin-packs/upload?pack_id=studio-fox&sha256="+strings.Repeat("0", 64),
+		bytes.NewReader(zipBytes),
+	)
+	reqBadSha.Header.Set("Content-Type", "application/zip")
+	reqBadSha.Header.Set("X-Requested-With", "BattlePanel-V2")
+	recBadSha := httptest.NewRecorder()
+	gw.handleSkinPacksUpload(recBadSha, reqBadSha)
+	if recBadSha.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 on sha256 mismatch, got %d", recBadSha.Code)
+	}
+}
+
+func TestSkinPackCandidatesDropRetiredGhfastAndInjectLiveMirrors(t *testing.T) {
+	dl := "https://github.com/svswlove/battle-panel-v2/releases/download/skin-packs/crosspet-chibi.zip"
+	dead := "https://ghfast.top/" + dl
+	if isAllowedSkinDownloadURL(dead) {
+		t.Fatalf("retired ghfast.top mirror must be rejected")
+	}
+	cands := buildDownloadCandidates(dl, []string{dead})
+	for _, u := range cands {
+		if strings.Contains(u, "ghfast.top") {
+			t.Fatalf("unexpected ghfast.top candidate: %s", u)
+		}
+	}
+	if len(cands) < 3 || cands[0] != "https://gh-proxy.com/"+dl || cands[len(cands)-1] != dl {
+		t.Fatalf("expected live mirrors first and direct github last, got %v", cands)
+	}
+	cleaned := sanitizeSkinCatalogPacks([]any{
+		map[string]any{"id": "crosspet-chibi", "download_url": dl, "mirrors": []any{dead}},
+	})
+	if len(cleaned) != 1 {
+		t.Fatalf("expected 1 sanitized pack, got %d", len(cleaned))
+	}
+	mirrors, _ := cleaned[0].(map[string]any)["mirrors"].([]string)
+	for _, m := range mirrors {
+		if strings.Contains(m, "ghfast.top") {
+			t.Fatalf("sanitized catalog mirrors still contained ghfast.top: %v", mirrors)
+		}
 	}
 }

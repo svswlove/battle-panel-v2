@@ -313,7 +313,10 @@ const copyAgentSkillPrompt = () => copyPromptTask({
 const DEFAULT_SKIN_PACK = {
   pack_id: "crosspet-chibi",
   download_url: "https://github.com/svswlove/battle-panel-v2/releases/download/skin-packs/crosspet-chibi.zip",
-  mirrors: ["https://ghfast.top/https://github.com/svswlove/battle-panel-v2/releases/download/skin-packs/crosspet-chibi.zip"],
+  mirrors: [
+    "https://gh-proxy.com/https://github.com/svswlove/battle-panel-v2/releases/download/skin-packs/crosspet-chibi.zip",
+    "https://ghproxy.net/https://github.com/svswlove/battle-panel-v2/releases/download/skin-packs/crosspet-chibi.zip",
+  ],
   sha256: "9b97331dbf5d796dcebaa29c75b6e63ade8b1bb72306c425a8ae75c16e925d0f",
 };
 const installDefaultSkinPack = () => withBusy("btnInstallSkinPack", "⏳ 正在下载并校验…", "⬇ 一键下载萌宠皮肤包", "skinPackStatus", "下载皮肤包失败：", async () => {

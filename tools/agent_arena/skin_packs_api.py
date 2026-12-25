@@ -2,15 +2,18 @@
 """tools/agent_arena/skin_packs_api.py · :8819 伴侣网关皮肤扩展包管理端点（在线下载/本地导入/卸载，源码开发模式兜底）。"""
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import io
 import json
 import os
+import inspect
 from pathlib import Path
 import re
 import shutil
 from typing import Any
 from urllib.parse import urlparse
+from urllib.request import getproxies
 import zipfile
 
 import httpx
@@ -29,9 +32,14 @@ _VALID_POSES = frozenset({
     "idle", "blink", "sit", "run", "grab", "dizzy", "think", "read",
     "search", "happy", "proud", "pat", "sleep", "edge_l", "peek_l", "edge_r", "peek_r", "avatar",
 })
+_RETIRED_MIRROR_HOSTS = frozenset({"ghfast.top"})
+_GITHUB_MIRROR_PREFIXES: tuple[str, ...] = (
+    "https://gh-proxy.com/",
+    "https://ghproxy.net/",
+)
 DEFAULT_SKIN_CATALOG_URLS: tuple[str, ...] = (
-    "https://svswlove.github.io/battle-panel-v2/skin-packs/catalog.json",
-    "https://ghfast.top/https://github.com/svswlove/battle-panel-v2/releases/download/skin-packs/catalog.json",
+    "https://gh-proxy.com/https://github.com/svswlove/battle-panel-v2/releases/download/skin-packs/catalog.json",
+    "https://ghproxy.net/https://github.com/svswlove/battle-panel-v2/releases/download/skin-packs/catalog.json",
     "https://github.com/svswlove/battle-panel-v2/releases/download/skin-packs/catalog.json",
 )
 
@@ -39,7 +47,9 @@ DEFAULT_SKIN_CATALOG_URLS: tuple[str, ...] = (
 def is_allowed_download_url(raw: str) -> bool:
     u = urlparse(str(raw or "").strip())
     host = (u.hostname or "").lower()
-    if u.scheme == "https" and host and not host.startswith("169.254."):
+    if not host or host in _RETIRED_MIRROR_HOSTS or host.startswith("169.254."):
+        return False
+    if u.scheme == "https":
         return True
     if u.scheme == "http" and host in {"127.0.0.1", "localhost"}:
         return True
@@ -68,10 +78,24 @@ def build_download_candidates(primary: str, mirrors: list[str] | None = None) ->
     for m in (mirrors or []):
         _add(m)
     p = str(primary or "").strip()
-    if p.lower().startswith("https://github.com/"):
-        _add("https://ghfast.top/" + p)
+    if p.lower().startswith("https://github.com/") and is_allowed_download_url(p):
+        for pfx in _GITHUB_MIRROR_PREFIXES:
+            _add(pfx + p)
     _add(p)
     return out
+
+
+def sanitize_catalog_packs(packs: list[Any]) -> list[dict[str, Any]]:
+    cleaned: list[dict[str, Any]] = []
+    for item in (packs or []):
+        if not isinstance(item, dict):
+            continue
+        raw_dl = str(item.get("download_url") or "").strip()
+        dl = raw_dl if is_allowed_download_url(raw_dl) else ""
+        raw_m = item.get("mirrors") if isinstance(item.get("mirrors"), list) else []
+        mirrors = [u for u in build_download_candidates(dl, [str(x) for x in raw_m]) if u != dl]
+        cleaned.append({**item, "download_url": dl, "mirrors": mirrors})
+    return cleaned
 
 
 def validate_skin_pack_zip_bytes(data: bytes) -> dict[str, Any]:
@@ -99,12 +123,14 @@ def validate_skin_pack_zip_bytes(data: bytes) -> dict[str, Any]:
                 raise ValueError(f"检测到压缩包路径穿越: {info.filename}")
             if info.is_dir():
                 continue
-            total_uncompressed += int(info.file_size or 0)
-            if total_uncompressed > _MAX_UNZIP_BYTES:
-                raise ValueError("皮肤包解压体积超过 128MB 安全上限")
             ext = Path(norm).suffix.lower()
             if ext not in _ALLOWED_EXTS:
                 raise ValueError(f"皮肤包包含不支持的文件类型: {norm}")
+            with zf.open(info, "r") as zf_member:
+                while chunk := zf_member.read(65536):
+                    total_uncompressed += len(chunk)
+                    if total_uncompressed > _MAX_UNZIP_BYTES:
+                        raise ValueError("皮肤包解压体积超过 128MB 安全上限")
             if Path(norm).name.lower() == "skin_pack.json" and len(parts) <= 2:
                 mf_info = info
                 mf_prefix = (parts[0] + "/") if len(parts) == 2 else ""
@@ -182,24 +208,61 @@ def save_validated_skin_pack_zip(
     return meta
 
 
+_HTTPX_HAS_PROXY_KW = "proxy" in inspect.signature(httpx.Client.__init__).parameters
+
+
+def _detect_system_proxy_url() -> str:
+    for key in ("HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy", "ALL_PROXY", "all_proxy"):
+        if val := str(os.environ.get(key) or "").strip():
+            return val if "://" in val else f"http://{val}"
+    try:
+        sys_p = getproxies() or {}
+    except Exception:  # noqa: BLE001
+        sys_p = {}
+    raw = str(sys_p.get("https") or sys_p.get("http") or "").strip()
+    if not raw:
+        return ""
+    return raw if "://" in raw else f"http://{raw}"
+
+
+def _is_loopback_target(raw_url: str) -> bool:
+    host = (urlparse(str(raw_url or "")).hostname or "").lower()
+    return host in {"127.0.0.1", "localhost", "::1"} or host.startswith("127.")
+
+
 def _download_first_bytes(urls: list[str], *, max_bytes: int, timeout: float) -> tuple[bytes, str]:
-    last_err = "未配置可用下载地址"
-    with httpx.Client(timeout=timeout, follow_redirects=True, trust_env=False) as client:
-        for u in urls:
-            try:
-                resp = client.get(u, headers={"User-Agent": "BattlePanel-Gateway/2.0", "Cache-Control": "no-cache"})
-                if resp.status_code != 200:
-                    last_err = f"HTTP {resp.status_code}"
+    if not urls:
+        raise RuntimeError("未配置可用下载地址")
+    sys_proxy = "" if all(_is_loopback_target(u) for u in urls) else _detect_system_proxy_url()
+    proxy_modes: list[str] = [sys_proxy, ""] if sys_proxy else [""]
+    connect_t = min(5.0, max(1.0, float(timeout)))
+    t_cfg = httpx.Timeout(timeout, connect=connect_t)
+    errs: list[str] = []
+    for p_url in proxy_modes:
+        kw: dict[str, Any] = {"timeout": t_cfg, "follow_redirects": True, "trust_env": False}
+        if p_url:
+            kw["proxy" if _HTTPX_HAS_PROXY_KW else "proxies"] = p_url
+        with httpx.Client(**kw) as client:
+            for u in urls:
+                if p_url and _is_loopback_target(u):
                     continue
-                raw = resp.content
-                if len(raw) > max_bytes:
-                    last_err = "文件超过大小上限"
-                    continue
-                if raw:
-                    return raw, u
-            except Exception as exc:  # noqa: BLE001
-                last_err = str(exc)
-    raise RuntimeError(last_err)
+                try:
+                    resp = client.get(
+                        u,
+                        headers={"User-Agent": "BattlePanel-Gateway/2.0", "Cache-Control": "no-cache"},
+                    )
+                    if resp.status_code != 200:
+                        errs.append(f"{u} → HTTP {resp.status_code}")
+                        continue
+                    raw = resp.content
+                    if len(raw) > max_bytes:
+                        errs.append(f"{u} → 文件超过大小上限")
+                        continue
+                    if raw:
+                        return raw, u
+                except Exception as exc:  # noqa: BLE001
+                    errs.append(f"{u} → {exc}")
+    raise RuntimeError("；".join(errs[-4:]) if errs else "所有下载线路均不可达")
 
 
 def _cors_headers(request: Request) -> dict[str, str]:
@@ -237,9 +300,12 @@ def make_skin_pack_handlers(service: Any):
         if request.method == "OPTIONS":
             return await handle_options(request)
         try:
-            raw, src = _download_first_bytes(catalog_urls(), max_bytes=_MAX_CATALOG_BYTES, timeout=12.0)
+            raw, src = await asyncio.to_thread(
+                _download_first_bytes, catalog_urls(), max_bytes=_MAX_CATALOG_BYTES, timeout=12.0,
+            )
             doc = json.loads(raw.decode("utf-8"))
-            packs = doc.get("packs") if isinstance(doc, dict) and isinstance(doc.get("packs"), list) else []
+            raw_packs = doc.get("packs") if isinstance(doc, dict) and isinstance(doc.get("packs"), list) else []
+            packs = sanitize_catalog_packs(raw_packs)
             return _json_resp(request, {
                 "ok": True,
                 "mode": "gateway",
@@ -274,7 +340,9 @@ def make_skin_pack_handlers(service: Any):
         if not cands:
             return _json_resp(request, {"ok": False, "error": "缺少合法的 HTTPS 下载地址"}, 400)
         try:
-            raw, src = _download_first_bytes(cands, max_bytes=_MAX_ZIP_BYTES, timeout=90.0)
+            raw, src = await asyncio.to_thread(
+                _download_first_bytes, cands, max_bytes=_MAX_ZIP_BYTES, timeout=90.0,
+            )
         except Exception as exc:  # noqa: BLE001
             return _json_resp(request, {"ok": False, "error": f"下载皮肤包失败: {exc}"}, 502)
         try:
@@ -285,14 +353,33 @@ def make_skin_pack_handlers(service: Any):
         except ValueError as exc:
             return _json_resp(request, {"ok": False, "error": str(exc)}, 400)
 
+    async def _read_bounded(request: Request) -> bytes:
+        cl_raw = str(request.headers.get("content-length") or "").strip()
+        if cl_raw.isdigit() and int(cl_raw) > _MAX_ZIP_BYTES:
+            raise ValueError(f"皮肤包超过体积上限 ({_MAX_ZIP_BYTES // (1024 * 1024)} MB)")
+        chunks: list[bytes] = []
+        total = 0
+        async for chunk in request.stream():
+            total += len(chunk)
+            if total > _MAX_ZIP_BYTES:
+                raise ValueError(f"皮肤包超过体积上限 ({_MAX_ZIP_BYTES // (1024 * 1024)} MB)")
+            chunks.append(chunk)
+        return b"".join(chunks)
+
     async def handle_upload(request: Request) -> Response:
         if request.method == "OPTIONS":
             return await handle_options(request)
         if err := _check_mutation_guard(request):
             return err
-        raw = await request.body()
+        expected_id = str(request.query_params.get("pack_id") or "").strip().lower()
+        if expected_id and not _SLUG_RE.fullmatch(expected_id):
+            return _json_resp(request, {"ok": False, "error": "非法 pack_id"}, 400)
+        expected_sha = str(request.query_params.get("sha256") or "").strip().lower()
         try:
-            meta = save_validated_skin_pack_zip(packs_dir, raw)
+            raw = await _read_bounded(request)
+            meta = save_validated_skin_pack_zip(
+                packs_dir, raw, expected_id=expected_id, expected_sha=expected_sha,
+            )
             return _json_resp(request, {"ok": True, "mode": "gateway", "pack": meta})
         except ValueError as exc:
             return _json_resp(request, {"ok": False, "error": str(exc)}, 400)

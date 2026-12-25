@@ -88,8 +88,8 @@
 面板内 **AI 伙伴管理台 → `⋯ 管理` → `📦 皮肤扩展包中心`**（或在招募/档案皮肤画廊下方点击 **「📦 在线获取 / 导入皮肤包」**）支持两种零门槛安装方式：
 
 1. **在线精选包一键安装 / 更新 / 卸载**：
-   - 桌面版通过本机 `/api/launcher/skin-packs/*`（复用多线路并发竞速，含 `github.io`、`ghfast.top` 与 GitHub Releases）自动拉取 `catalog.json` 并按 SHA256 校验后原子落盘；
-   - 源码开发模式自动回落到 `:8819` 伴侣网关的 `/arena/skin_packs/*`（仅限回环源 + `X-Requested-With` 防 CSRF 校验）。
+   - 桌面版通过本机 `/api/launcher/skin-packs/*`（支持系统代理自动识别 + 多线路并发竞速，含 `gh-proxy.com`、`ghproxy.net` 与 GitHub Releases）自动拉取 `catalog.json` 并按 SHA256 校验后原子落盘；
+   - 源码开发模式优先走 `:8819` 伴侣网关的 `/arena/skin_packs/*`，未启动 `:8819` 时自动走 `:8810` 面板自身的 `/api/p/agent_arena/skin_packs/upload` 与 `/uninstall`（浏览器直拉 CORS 镜像后经后端 SHA256 校验落盘，仅限回环源 + `X-Requested-With` 防 CSRF 校验）。
 2. **本地 `.zip` 拖拽 / 选择一键导入**：
    - 将自研或分享的 `.zip` 皮肤包直接拖入弹窗虚线框即可完成格式校验、安全后缀白名单校验（仅允许 `.json/.webp/.png/.svg/.md/.txt`，上限 32MB，禁路径穿越）与即时热生效，**无需重启面板**。
 
@@ -114,7 +114,8 @@
       "sha256": "<lowercase-sha256>",
       "download_url": "https://github.com/<owner>/<repo>/releases/download/skin-packs/my-studio-pack.zip",
       "mirrors": [
-        "https://ghfast.top/https://github.com/<owner>/<repo>/releases/download/skin-packs/my-studio-pack.zip"
+        "https://gh-proxy.com/https://github.com/<owner>/<repo>/releases/download/skin-packs/my-studio-pack.zip",
+        "https://ghproxy.net/https://github.com/<owner>/<repo>/releases/download/skin-packs/my-studio-pack.zip"
       ]
     }
   ]

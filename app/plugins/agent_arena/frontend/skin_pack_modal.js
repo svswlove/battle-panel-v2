@@ -4,10 +4,56 @@ import { getInstalledSkinPacks, setInstalledSkinPacks } from './companion_sprite
 
 const GUARD_HEADERS = { 'X-Requested-With': 'BattlePanel-V2' };
 const MAX_UPLOAD_BYTES = 32 * 1024 * 1024;
+const BROWSER_DL_TIMEOUT_MS = 25000;
 const GATEWAY_SKIN_BASE = 'http://127.0.0.1:8819/arena/skin_packs';
 const DESKTOP_SKIN_BASE = '/api/launcher/skin-packs';
+const PANEL_SKIN_BASE = '/api/p/agent_arena/skin_packs';
+const RETIRED_MIRROR_HOSTS = new Set(['ghfast.top']);
+const GITHUB_MIRROR_PREFIXES = ['https://gh-proxy.com/', 'https://ghproxy.net/'];
+
+export function isUsableSkinDownloadUrl(raw) {
+  const s = String(raw || '').trim();
+  if (!s) return false;
+  try {
+    const u = new URL(s);
+    const host = String(u.hostname || '').toLowerCase();
+    if (!host || RETIRED_MIRROR_HOSTS.has(host) || host.startsWith('169.254.')) return false;
+    if (u.protocol === 'https:') return true;
+    if (u.protocol === 'http:' && (host === '127.0.0.1' || host === 'localhost')) return true;
+  } catch { /* ignore */ }
+  return false;
+}
+
+export function buildPackMirrors(downloadUrl, rawMirrors) {
+  const seen = new Set();
+  const out = [];
+  const add = (u) => {
+    const s = String(u || '').trim();
+    if (s && !seen.has(s) && isUsableSkinDownloadUrl(s)) {
+      seen.add(s);
+      out.push(s);
+    }
+  };
+  if (Array.isArray(rawMirrors)) rawMirrors.forEach(add);
+  const primary = String(downloadUrl || '').trim();
+  if (primary.toLowerCase().startsWith('https://github.com/') && isUsableSkinDownloadUrl(primary)) {
+    GITHUB_MIRROR_PREFIXES.forEach((pfx) => add(`${pfx}${primary}`));
+  }
+  return out;
+}
+
+export function normalizeSkinPackEntry(pack) {
+  if (!pack || typeof pack !== 'object') return null;
+  const dl = isUsableSkinDownloadUrl(pack.download_url) ? String(pack.download_url).trim() : '';
+  return {
+    ...pack,
+    download_url: dl,
+    mirrors: buildPackMirrors(dl, pack.mirrors),
+  };
+}
+
 export const RECOMMENDED_SKIN_PACKS = [
-  {
+  normalizeSkinPackEntry({
     id: 'crosspet-chibi',
     name: 'CrossPet 萌宠皮肤包（8 套 × 18 姿势）',
     version: '1.0.0',
@@ -18,8 +64,11 @@ export const RECOMMENDED_SKIN_PACKS = [
     size_bytes: 1658394,
     sha256: '9b97331dbf5d796dcebaa29c75b6e63ade8b1bb72306c425a8ae75c16e925d0f',
     download_url: 'https://github.com/svswlove/battle-panel-v2/releases/download/skin-packs/crosspet-chibi.zip',
-    mirrors: ['https://ghfast.top/https://github.com/svswlove/battle-panel-v2/releases/download/skin-packs/crosspet-chibi.zip'],
-  },
+    mirrors: [
+      'https://gh-proxy.com/https://github.com/svswlove/battle-panel-v2/releases/download/skin-packs/crosspet-chibi.zip',
+      'https://ghproxy.net/https://github.com/svswlove/battle-panel-v2/releases/download/skin-packs/crosspet-chibi.zip',
+    ],
+  }),
 ];
 
 function fmtBytes(n) {
@@ -32,27 +81,100 @@ function fmtBytes(n) {
 
 export async function probeSkinPackBackend(fetchFn = globalThis.fetch) {
   if (typeof fetchFn !== 'function') return { base: '', mode: 'none', catalog: null, error: '当前环境不支持网络请求' };
-  const tryOne = async (base, expectedMode) => {
+  const tryCatalog = async (base, expectedMode) => {
     try {
       const res = await fetchFn(`${base}/catalog`, { cache: 'no-store' });
       if (!res?.ok) return null;
       const data = await res.json().catch(() => null);
       if (!data || data.ok !== true) return null;
-      return { base, mode: data.mode || expectedMode, catalog: data, error: '' };
+      const cleanPacks = Array.isArray(data.packs)
+        ? data.packs.map(normalizeSkinPackEntry).filter(Boolean)
+        : [];
+      return { base, mode: data.mode || expectedMode, catalog: { ...data, packs: cleanPacks }, error: '' };
     } catch {
       return null;
     }
   };
-  const desktopHit = await tryOne(DESKTOP_SKIN_BASE, 'desktop');
+  const desktopHit = await tryCatalog(DESKTOP_SKIN_BASE, 'desktop');
   if (desktopHit) return desktopHit;
-  const gwHit = await tryOne(GATEWAY_SKIN_BASE, 'gateway');
+  const gwHit = await tryCatalog(GATEWAY_SKIN_BASE, 'gateway');
   if (gwHit) return gwHit;
+  try {
+    const panelRes = await fetchFn(`${PANEL_SKIN_BASE}?_t=${Date.now()}`, { cache: 'no-store' });
+    if (panelRes?.ok) {
+      const panelData = await panelRes.json().catch(() => null);
+      if (panelData && panelData.ok !== false && panelData.writable === true) {
+        return {
+          base: PANEL_SKIN_BASE,
+          mode: 'panel',
+          catalog: { ok: true, mode: 'panel', packs: RECOMMENDED_SKIN_PACKS },
+          error: '',
+        };
+      }
+    }
+  } catch { /* ignore */ }
   return {
     base: '',
     mode: 'none',
     catalog: null,
-    error: '未检测到桌面端管家或 :8819 伴侣网关（请启动 BattlePanel.exe 或 python -m tools.agent_arena serve --port 8819，或手动将 .zip 放入 data/panel_v2/agent_arena/skin_packs/ 目录）',
+    error: '未检测到可写皮肤网关（可点击右侧镜像或 GitHub 直连下载 .zip 后放入 data/panel_v2/agent_arena/skin_packs/ 目录）',
   };
+}
+
+export async function installPackViaBrowserUpload(backendBase, pack, fetchFn = globalThis.fetch) {
+  if (typeof fetchFn !== 'function' || !backendBase || !pack) {
+    throw new Error('缺少可用的面板导入通道');
+  }
+  const norm = normalizeSkinPackEntry(pack) || pack;
+  const pid = String(norm.id || '').trim().toLowerCase();
+  const sha = String(norm.sha256 || '').trim().toLowerCase();
+  const cands = [];
+  const seen = new Set();
+  [...(Array.isArray(norm.mirrors) ? norm.mirrors : []), norm.download_url].forEach((u) => {
+    const s = String(u || '').trim();
+    if (s && !seen.has(s) && isUsableSkinDownloadUrl(s)) {
+      seen.add(s);
+      cands.push(s);
+    }
+  });
+  if (!cands.length) throw new Error('缺少合法的 HTTPS 下载地址');
+
+  let rawBuf = null;
+  for (const url of cands) {
+    const ctrl = typeof AbortController === 'function' ? new AbortController() : null;
+    const timer = ctrl ? setTimeout(() => ctrl.abort(), BROWSER_DL_TIMEOUT_MS) : null;
+    try {
+      const res = await fetchFn(url, {
+        cache: 'no-store',
+        ...(ctrl ? { signal: ctrl.signal } : {}),
+      });
+      if (!res?.ok) continue;
+      const buf = await res.arrayBuffer();
+      if (buf && buf.byteLength > 0 && buf.byteLength <= MAX_UPLOAD_BYTES) {
+        rawBuf = buf;
+        break;
+      }
+    } catch {
+      /* try next mirror */
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
+  }
+  if (!rawBuf) {
+    throw new Error('浏览器直拉受限，请点击右侧「镜像 .zip」或「GitHub 直连」下载后拖入下方虚线框导入');
+  }
+
+  const qs = `pack_id=${encodeURIComponent(pid)}&sha256=${encodeURIComponent(sha)}`;
+  const upRes = await fetchFn(`${backendBase}/upload?${qs}`, {
+    method: 'POST',
+    headers: { ...GUARD_HEADERS, 'Content-Type': 'application/zip' },
+    body: rawBuf,
+  });
+  const upData = await upRes.json().catch(() => null);
+  if (!upRes.ok || !upData?.ok) {
+    throw new Error(upData?.error || `HTTP ${upRes.status}`);
+  }
+  return upData;
 }
 
 export async function refreshInstalledPacks(host, fetchFn = globalThis.fetch) {
@@ -76,14 +198,17 @@ export function renderSkinPacksModal(modal) {
   const installed = getInstalledSkinPacks();
   const instPacks = Array.isArray(installed.packs) ? installed.packs : [];
   const instById = new Map(instPacks.map((p) => [String(p.id || '').toLowerCase(), p]));
-  const remotePacks = (Array.isArray(m.remotePacks) && m.remotePacks.length) ? m.remotePacks : RECOMMENDED_SKIN_PACKS;
+  const rawRemote = (Array.isArray(m.remotePacks) && m.remotePacks.length) ? m.remotePacks : RECOMMENDED_SKIN_PACKS;
+  const remotePacks = rawRemote.map(normalizeSkinPackEntry).filter(Boolean);
   const busyId = String(m.busyId || '');
   const canMutate = Boolean(m.backendBase);
   const modeBadge = m.backendMode === 'desktop'
     ? '<span class="aa-badge is-online">🖥️ 桌面端极速通道（多线路镜像）</span>'
     : (m.backendMode === 'gateway'
       ? '<span class="aa-badge is-online">🔌 :8819 伴侣网关通道</span>'
-      : '<span class="aa-badge is-paused">📁 纯本地只读模式</span>');
+      : (m.backendMode === 'panel'
+        ? '<span class="aa-badge is-online">🌐 面板直连通道（镜像加速 + 本地校验）</span>'
+        : '<span class="aa-badge is-paused">📁 纯本地只读模式</span>'));
 
   const onlineBanner = (!m.loading && (m.remoteError || m.backendError))
     ? `<div class="aa-sub">${esc(m.backendError || m.remoteError)}</div>`
@@ -98,12 +223,24 @@ export function renderSkinPacksModal(modal) {
           const sizeTxt = fmtBytes(p.size_bytes);
           const lic = String(p.license || '未知协议');
           const notice = String(p.notice || p.description || '');
-          const dlHref = String((Array.isArray(p.mirrors) && p.mirrors[0]) || p.download_url || '');
+          const mirrors = Array.isArray(p.mirrors) ? p.mirrors : [];
+          const mirrorHref = String(mirrors[0] || p.download_url || '');
+          const backupHref = String(mirrors[1] || '');
+          const directHref = String(p.download_url || '');
+          const extraDlBtns = [
+            mirrorHref ? `<a class="aa-btn mini" href="${esc(mirrorHref)}" target="_blank" rel="noopener noreferrer" title="国内镜像加速下载 .zip 后可拖入下方导入">镜像 .zip</a>` : '',
+            (directHref && directHref !== mirrorHref) ? `<a class="aa-btn mini" href="${esc(directHref)}" target="_blank" rel="noopener noreferrer" title="GitHub 官方源直连下载 .zip">GitHub 直连</a>` : '',
+          ].filter(Boolean).join('');
+          const readonlyDlBtns = [
+            mirrorHref ? `<a class="aa-btn mini primary" href="${esc(mirrorHref)}" target="_blank" rel="noopener noreferrer">🌐 镜像下载 .zip</a>` : '',
+            (backupHref && backupHref !== mirrorHref) ? `<a class="aa-btn mini" href="${esc(backupHref)}" target="_blank" rel="noopener noreferrer">备用线路</a>` : '',
+            (directHref && directHref !== mirrorHref) ? `<a class="aa-btn mini" href="${esc(directHref)}" target="_blank" rel="noopener noreferrer">GitHub 直连</a>` : '',
+          ].filter(Boolean).join('');
           const actBtns = !canMutate
-            ? (dlHref ? `<a class="aa-btn mini primary" href="${esc(dlHref)}" target="_blank" rel="noopener noreferrer">🌐 浏览器下载 .zip</a>` : '<span class="aa-sub">需启动桌面端或 :8819 网关</span>')
+            ? (readonlyDlBtns || '<span class="aa-sub">暂无可用下载源</span>')
             : (sameVer
               ? `<span class="aa-badge is-online">✓ 已安装</span><button type="button" class="aa-btn mini danger" data-aa-sp-uninstall="${esc(pid)}"${busyId ? ' disabled' : ''}>卸载</button>`
-              : `<button type="button" class="aa-btn mini primary" data-aa-sp-install="${esc(pid)}"${busyId ? ' disabled' : ''}>${isBusy ? '⏳ 下载校验中…' : (cur ? `↻ 更新 v${esc(p.version || '')}` : '⬇ 一键安装')}</button>`);
+              : `<button type="button" class="aa-btn mini primary" data-aa-sp-install="${esc(pid)}"${busyId ? ' disabled' : ''}>${isBusy ? '⏳ 下载校验中…' : (cur ? `↻ 更新 v${esc(p.version || '')}` : '⬇ 一键安装')}</button>${extraDlBtns}`);
           return `
             <div class="aa-sp-item">
               <div class="aa-sp-head">
@@ -245,11 +382,14 @@ function bindSkinPackDropHandlers(host, emitToast) {
 
 export async function openSkinPacksModal(host, emitToast) {
   bindSkinPackDropHandlers(host, emitToast);
+  const reqSeq = (Number(host._skinPackReqSeq || 0) + 1);
+  host._skinPackReqSeq = reqSeq;
   const prevReturn = host._modal?.kind === 'skin-packs'
     ? (host._modal.returnModal || null)
     : (host._modal ? { ...host._modal } : null);
   host._modal = {
     kind: 'skin-packs',
+    reqSeq,
     returnModal: prevReturn,
     loading: true,
     backendBase: '',
@@ -261,7 +401,7 @@ export async function openSkinPacksModal(host, emitToast) {
   };
   host._render();
   const [probe] = await Promise.all([probeSkinPackBackend(), refreshInstalledPacks(host)]);
-  if (host._modal?.kind !== 'skin-packs') return;
+  if (host._modal?.kind !== 'skin-packs' || host._modal.reqSeq !== reqSeq) return;
   host._modal.loading = false;
   host._modal.backendBase = probe.base;
   host._modal.backendMode = probe.mode;
@@ -301,24 +441,37 @@ export async function handleSkinPackModalClick(host, ev, emitToast) {
   const insBtn = ev.target?.closest?.('[data-aa-sp-install]');
   if (insBtn) {
     const pid = String(insBtn.getAttribute('data-aa-sp-install') || '').toLowerCase();
-    const pool = (Array.isArray(host._modal.remotePacks) && host._modal.remotePacks.length) ? host._modal.remotePacks : RECOMMENDED_SKIN_PACKS;
+    const rawPool = (Array.isArray(host._modal.remotePacks) && host._modal.remotePacks.length) ? host._modal.remotePacks : RECOMMENDED_SKIN_PACKS;
+    const pool = rawPool.map(normalizeSkinPackEntry).filter(Boolean);
     const pack = pool.find((p) => String(p.id || '').toLowerCase() === pid);
     if (!pack || !host._modal.backendBase || host._modal.busyId) return true;
     host._modal.busyId = pid;
     host._render();
     try {
-      const res = await fetch(`${host._modal.backendBase}/install`, {
-        method: 'POST',
-        headers: { ...GUARD_HEADERS, 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          pack_id: pid,
-          download_url: pack.download_url || '',
-          mirrors: Array.isArray(pack.mirrors) ? pack.mirrors : [],
-          sha256: pack.sha256 || '',
-        }),
-      });
-      const data = await res.json().catch(() => null);
-      if (!res.ok || !data?.ok) throw new Error(data?.error || `HTTP ${res.status}`);
+      let data = null;
+      if (host._modal.backendMode === 'panel') {
+        data = await installPackViaBrowserUpload(host._modal.backendBase, pack);
+      } else {
+        try {
+          const res = await fetch(`${host._modal.backendBase}/install`, {
+            method: 'POST',
+            headers: { ...GUARD_HEADERS, 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              pack_id: pid,
+              download_url: pack.download_url || '',
+              mirrors: Array.isArray(pack.mirrors) ? pack.mirrors : [],
+              sha256: pack.sha256 || '',
+            }),
+          });
+          const parsed = await res.json().catch(() => null);
+          if (!res.ok || !parsed?.ok) throw new Error(parsed?.error || `HTTP ${res.status}`);
+          data = parsed;
+        } catch (backendErr) {
+          data = await installPackViaBrowserUpload(host._modal.backendBase, pack).catch(() => {
+            throw backendErr;
+          });
+        }
+      }
       await refreshInstalledPacks(host);
       await host._loadAll(true);
       emitToast(`🎉 已安装皮肤包「${data.pack?.name || pid}」（${data.pack?.skin_count || 0} 套形象），已立即生效`);
