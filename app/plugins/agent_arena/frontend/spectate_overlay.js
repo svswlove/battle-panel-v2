@@ -5,6 +5,7 @@ import { SPECTATE_LAYER_ID, SPECTATE_STYLE_ID, SPECTATE_HUD_MID_ID, SPECTATE_SS_
 import { SPECTATE_FIGHTERS_ID, LS_SPECTATE_POS_KEY, FIGHTER_DRAG_THRESHOLD_PX, clampSpectatePetPos, computeSpectatePetPositions, createSpectateFightersController, renderSpectateFightersHtml } from './spectate_fighters.js?v=0.9.2';
 import { createSpectatePetCardController } from './spectate_pet_card.js?v=0.9.2';
 import { createMultiBubbleStore, filterBubblesByScope } from './spectate_multi_bubbles.js?v=0.9.2';
+import { buildSpectateSlotCards, createSpectateSlotCardsController } from './spectate_slot_cards.js?v=0.9.2';
 
 export { SPECTATE_LAYER_ID, SPECTATE_STYLE_ID, SPECTATE_HUD_MID_ID, SPECTATE_FIGHTERS_ID, LS_SPECTATE_POS_KEY, FIGHTER_DRAG_THRESHOLD_PX, SPECTATE_SS_KEY, MAX_BUBBLES, SPECTATE_CSS, ensureSpectateCss, isOrderMutationRequest, computeTradingProgressPct, buildSpectateBubbleHtml, buildSpectateHudMidHtml, buildSpectatePopoverHtml, buildSpectateDockHtml, renderSpectateFightersHtml, clampSpectatePetPos, computeSpectatePetPositions, buildEvolutionFrames };
 
@@ -25,6 +26,7 @@ export function createSpectateOverlayController(opts = {}) {
   let origFetch = null, guardedFetch = null, captureBound = false;
   let layerEl = null, bubblesEl = null, popEl = null, hudMidEl = null, origExitText = '', origBadgeText = '';
   const bubbleStore = createMultiBubbleStore({ setTimer, clearTimer, holdMs, onExpire: () => { renderBubbles(); renderDock(); } });
+  const slotCardsCtl = createSpectateSlotCardsController({ doc, setTimer, clearTimer });
 
   const model = {
     agentId: '', agentName: '', themeColor: '', chibiSkin: '', avatar: null, replayUid: '', cursorSeq: 0, blindMode: false,
@@ -156,8 +158,9 @@ export function createSpectateOverlayController(opts = {}) {
         if (!origBadgeText && !String(badge.textContent || '').includes('观战')) {
           origBadgeText = badge.textContent || 'REPLAY';
         }
-        const wantBadge = `🤖 ${model.agentName || 'AI'} 实况观战`;
+        const wantBadge = '🎥 实况观战';
         if (badge.textContent !== wantBadge) badge.textContent = wantBadge;
+        badge.setAttribute?.('title', `实况观战 · 当前跟随：${model.agentName || 'AI'}`);
       }
       if (!hudMidEl && doc?.createElement) {
         hudMidEl = doc.createElement('div');
@@ -180,7 +183,7 @@ export function createSpectateOverlayController(opts = {}) {
       }
     } else {
       if (exitBtn && origExitText) exitBtn.textContent = origExitText;
-      if (badge && origBadgeText) badge.textContent = origBadgeText;
+      if (badge && origBadgeText) { badge.textContent = origBadgeText; badge.removeAttribute?.('title'); }
       origExitText = '';
       origBadgeText = '';
       hudMidEl?.remove?.();
@@ -267,9 +270,15 @@ export function createSpectateOverlayController(opts = {}) {
     }
   }
 
-  function clearAllBubbles() { bubbleStore.clear(); renderBubbles(); }
+  function clearAllBubbles() { bubbleStore.clear(); slotCardsCtl.clear(); renderBubbles(); }
 
-  function dismissBubble(key) { bubbleStore.dismiss(key); renderBubbles(); renderDock(); }
+  function dismissBubble(key, slotKey = '') {
+    const slotKeys = slotKey ? slotCardsCtl.getSlotKeys(slotKey) : [];
+    if (slotKeys.length) slotKeys.forEach((k) => bubbleStore.dismiss(k));
+    else bubbleStore.dismiss(key);
+    renderBubbles();
+    renderDock();
+  }
 
   function pushBubbles(items) {
     if (!Array.isArray(items) || !items.length) return;
@@ -301,14 +310,14 @@ export function createSpectateOverlayController(opts = {}) {
     return layerEl;
   }
 
-  function visibleBubbles() {
-    return filterBubblesByScope(bubbleStore.list(), model.bubbleScope, model.agentId).slice(-MAX_BUBBLES);
+  function visibleSlots() {
+    return buildSpectateSlotCards(bubbleStore.list(), { scope: model.bubbleScope, currentAgentId: model.agentId });
   }
 
   function renderBubbles() {
     model.petBubbles = bubbleStore.petStacks();
     if (!bubblesEl) return;
-    bubblesEl.innerHTML = visibleBubbles().map(buildSpectateBubbleHtml).join('');
+    slotCardsCtl.render(bubblesEl, bubbleStore.list(), { scope: model.bubbleScope, currentAgentId: model.agentId });
   }
 
   function renderDock() {
@@ -360,8 +369,10 @@ export function createSpectateOverlayController(opts = {}) {
   function onLayerClick(ev) {
     const t = ev.target;
     if (!t?.closest) return;
+    const fold = t.closest('[data-sp-slot-toggle]');
+    if (fold) { slotCardsCtl.toggleExpand(fold.getAttribute('data-sp-slot-toggle')); renderBubbles(); return; }
     const dis = t.closest('[data-sp-dismiss]');
-    if (dis) { dismissBubble(dis.getAttribute('data-sp-dismiss')); return; }
+    if (dis) { dismissBubble(dis.getAttribute('data-sp-dismiss'), dis.getAttribute('data-sp-dismiss-slot') || ''); return; }
     const kb = t.closest('[data-sp-kline]');
     if (kb) { openArenaKline(kb.getAttribute('data-sp-kline'), kb.getAttribute('data-sp-kname') || '', doc); return; }
     const jb = t.closest('[data-sp-jump]');
@@ -382,6 +393,7 @@ export function createSpectateOverlayController(opts = {}) {
       void setControlPatch({ spectate_active: true, pace: p }, `🎬 观战节拍已切换：${{ slow: '🐢 慢速细品', normal: '▶ 标准观战', fast: '⚡ 全速推演' }[p] || p}`);
     } else if (act === 'toggle-feed') { model.feedOpen = !model.feedOpen; model.menuOpen = false; renderDock(); }
     else if (act === 'cycle-bubble-scope') { model.bubbleScope = model.bubbleScope === 'current' ? 'all' : 'current'; renderBubbles(); renderDock(); }
+    else if (act === 'dock-pets-bottom') { fightersCtl.dockAllToBottom(model); petCard.reposition(); model.menuOpen = false; renderDock(); emitArenaToast('🐾 已将参战桌宠贴底归位', doc); }
     else if (act === 'exit-spectate') { void exitSpectate({ stopCampaign: false }); }
     else if (act === 'stop-campaign') { void exitSpectate({ stopCampaign: true }); }
     else if (act === 'finish-to-report') {
@@ -507,15 +519,18 @@ export function createSpectateOverlayController(opts = {}) {
     if (active) void exitSpectate({ stopCampaign: false, silent: true });
     if (pollTimer) { clearTick(pollTimer); pollTimer = null; }
     animator.reset(null); snapCache.clear(); clearAllBubbles(); ledgerPop.destroy();
-    fightersCtl.destroy(); petCard.destroy(); syncHudChrome(false); removeGuards();
+    fightersCtl.destroy(); petCard.destroy(); slotCardsCtl.destroy(); syncHudChrome(false); removeGuards();
     layerEl?.remove?.(); layerEl = bubblesEl = popEl = hudMidEl = null;
   }
 
   function getState() {
+    const slotCnt = bubblesEl ? slotCardsCtl.count() : visibleSlots().length;
     return {
       active, agentId: model.agentId, agentName: model.agentName, replayUid: active ? model.replayUid : '',
       paused: Boolean(model.control?.paused), pace: model.control?.pace || 'normal',
-      cursorSeq: model.cursorSeq, bubblesCount: visibleBubbles().length, bubbleScope: model.bubbleScope,
+      cursorSeq: model.cursorSeq, bubblesCount: slotCnt,
+      rawBubblesCount: filterBubblesByScope(bubbleStore.list(), model.bubbleScope, model.agentId).length,
+      bubbleScope: model.bubbleScope, altPeek: fightersCtl.isAltPeek(),
       animating: animator.isAnimating(), displayTime: model.simSession?.as_of_time || '',
     };
   }

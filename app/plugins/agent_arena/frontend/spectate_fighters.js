@@ -2,6 +2,12 @@
 import { esc, pct, clsSign } from '../../../web/shared/format.js';
 import { CHIBI_SKINS, renderChibiSpriteStack, resolveChibiSkinId } from './companion_sprites.js?v=0.9.2';
 import { buildOverheadStackHtml } from './spectate_multi_bubbles.js?v=0.9.2';
+import {
+  buildFighterHoldingsPillHtml,
+  formatSpectateFighterClock,
+  isClockDesynced,
+  normalizeFighterHoldings,
+} from './spectate_holdings_pill.js?v=0.9.2';
 
 export const SPECTATE_FIGHTERS_ID = 'aa-spectate-fighters';
 export const LS_SPECTATE_POS_KEY = 'v2.aa.spectate.petPos';
@@ -37,12 +43,16 @@ export function clampSpectatePetPos(x, y, vw = 1280, vh = 800) {
 }
 
 export function computeSpectatePetPositions(agentIds, vw = 1280, vh = 800, savedMap = {}) {
+  const ids = Array.isArray(agentIds) ? agentIds : [];
   const placed = [];
   const out = {};
-  (agentIds || []).forEach((aid, idx) => {
+  const step = ids.length > 1
+    ? Math.min(178, Math.max(116, Math.floor(((Number(vw) || 1280) - 56 - UNIT_W) / Math.max(1, ids.length - 1))))
+    : 178;
+  ids.forEach((aid, idx) => {
     const saved = savedMap && typeof savedMap[aid] === 'object' ? savedMap[aid] : null;
-    const defX = (Number(vw) || 1280) - UNIT_W - 28 - idx * 178;
-    const defY = (Number(vh) || 800) - UNIT_H - 18;
+    const defX = (Number(vw) || 1280) - UNIT_W - 28 - idx * step;
+    const defY = (Number(vh) || 800) - UNIT_H - 26;
     let pt = clampSpectatePetPos(saved ? saved.x : defX, saved ? saved.y : defY, vw, vh);
     for (let guard = 0; guard < 4; guard += 1) {
       const hit = placed.find((p) => Math.hypot(p.x - pt.x, p.y - pt.y) < 72);
@@ -71,9 +81,11 @@ export function resolveDungeonFighterPose(peer, isCur, isLeader, m) {
   return (!isCur && Number(peer.return_pct || 0) >= -1.5) ? 'search' : 'think';
 }
 
-export function normalizeSpectateFighters(m) {
+export function normalizeSpectateFighters(m, uiOpts = {}) {
   const sess = m.simSession || {};
   const retVal = sess.return_pct ?? sess.pnl_pct;
+  const expandedHoldAid = String(uiOpts.expandedHoldAgentId || '');
+  const openUpwardSet = uiOpts.openUpwardSet instanceof Set ? uiOpts.openUpwardSet : null;
   const rawPeers = Array.isArray(m.peerReplays) && m.peerReplays.length
     ? m.peerReplays
     : [{
@@ -85,6 +97,9 @@ export function normalizeSpectateFighters(m) {
         day_index: sess.day_index || 1,
         sim_time: String(sess.as_of_time || '08:30').slice(0, 5),
         return_pct: retVal,
+        equity: sess.equity,
+        cash: sess.cash,
+        positions: sess.positions || [],
       }];
   let bestAid = '', bestRet = -Infinity;
   for (const p of rawPeers) {
@@ -96,6 +111,12 @@ export function normalizeSpectateFighters(m) {
   const st = m.agentStatus || { icon: '📡', label: '等待推演…', thought: '' };
   const mainDay = Number(sess.day_index || 1);
   const mainHm = String(sess.as_of_time || '').slice(0, 5);
+  const anyClockDesync = multi && rawPeers.some((p) => {
+    const isCur = p.agent_id === m.agentId && (!p.replay_uid || !m.replayUid || p.replay_uid === m.replayUid);
+    const pDay = isCur ? mainDay : Number(p.day_index || 1);
+    const pHm = isCur ? (mainHm || String(p.sim_time || '').slice(0, 5)) : String(p.sim_time || '').slice(0, 5);
+    return isClockDesynced(pDay, pHm, mainDay, mainHm);
+  });
 
   return rawPeers.map((p, idx) => {
     const isCur = p.agent_id === m.agentId && (!p.replay_uid || !m.replayUid || p.replay_uid === m.replayUid);
@@ -111,49 +132,89 @@ export function normalizeSpectateFighters(m) {
     const pHm = isCur ? (mainHm || String(p.sim_time || '').slice(0, 5)) : String(p.sim_time || '').slice(0, 5);
     const swAttrs = multi ? ` data-sp-switch-agent="${esc(p.agent_id)}" data-sp-switch-uid="${esc(p.replay_uid)}"` : '';
     const tip = multi
-      ? `按住可自由拖拽摆放；点击秒切全景视角跟随「${p.name}」（${CHIBI_SKINS[skinId]?.label || skinId}）`
-      : `按住可自由拖拽「${p.name}」（${CHIBI_SKINS[skinId]?.label || skinId}）至任意不挡图位置`;
+      ? `按住可自由拖拽摆放；点击秒切全景视角跟随「${p.name}」（${CHIBI_SKINS[skinId]?.label || skinId}）；按住 Alt 键可半透明穿透盯盘`
+      : `按住可自由拖拽「${p.name}」（${CHIBI_SKINS[skinId]?.label || skinId}）至任意不挡图位置；按住 Alt 键可半透明穿透盯盘`;
 
-    const petId = String(p.agent_id || '');
+    const petId = String(p.agent_id || `pet_${idx}`);
     const petStack = m.petBubbles && typeof m.petBubbles === 'object' ? m.petBubbles[petId] : null;
     let overheadHtml = '';
     if (Array.isArray(petStack) && petStack.length) {
       overheadHtml = buildOverheadStackHtml(petStack, { isPeer: !isCur });
     } else if (isCur) {
-      const txt = st.thought ? `“${esc(String(st.thought).slice(0, 44))}”` : esc(String(st.label || '推演中').slice(0, 26));
+      const txt = st.thought ? `“${esc(String(st.thought).slice(0, 56))}”` : esc(String(st.label || '推演中').slice(0, 36));
       const kBtn = st.ts_code
         ? ` <button type="button" class="aa-sp-stk" data-sp-kline="${esc(st.ts_code)}" data-sp-kname="${esc(st.stock_name || st.ts_code)}">${esc(st.stock_name || st.ts_code)}</button>`
         : '';
       overheadHtml = `<div class="aa-sp-overhead">${esc(st.icon || '🔭')} ${txt}${kBtn}</div>`;
     } else {
       const rawTxt = p.last_thought || p.last_label || (isLeader ? '领跑推演中' : '同场推演中');
-      const txt = p.last_thought ? `“${esc(String(rawTxt).slice(0, 34))}”` : esc(String(rawTxt).slice(0, 20));
+      const txt = p.last_thought ? `“${esc(String(rawTxt).slice(0, 46))}”` : esc(String(rawTxt).slice(0, 28));
       const kBtn = p.ts_code
         ? ` <button type="button" class="aa-sp-stk" data-sp-kline="${esc(p.ts_code)}" data-sp-kname="${esc(p.stock_name || p.ts_code)}">${esc(p.stock_name || p.ts_code)}</button>`
         : '';
       overheadHtml = `<div class="aa-sp-overhead is-peer">${esc(p.last_icon || '🔭')} ${txt}${kBtn}</div>`;
     }
 
-    const clockTag = multi && pHm
-      ? `<span class="aa-sp-f-clk" title="第 ${pDay} 日 ${esc(pHm)}">${pDay !== mainDay ? `D${pDay} ` : ''}${esc(pHm)}</span>`
+    const clockStr = multi && pHm
+      ? formatSpectateFighterClock(pDay, pHm, mainDay, mainHm, { forceDayPrefix: anyClockDesync })
+      : '';
+    const clockTag = clockStr
+      ? `<span class="aa-sp-f-clk" title="第 ${pDay} 日 ${esc(pHm)}">${esc(clockStr)}</span>`
       : '';
     const leadBadge = isLeader ? '👑 ' : (isCur && multi ? '🎥 ' : '');
     const bodyHtml = `<button type="button" class="aa-sp-fighter${isCur ? ' is-on' : ''}${pose === 'run' ? ' is-running' : ''}"${swAttrs} title="${esc(tip)}">${renderChibiSpriteStack(skinId, pose, { size })}<span class="aa-sp-f-meta"><span class="aa-sp-f-name">${leadBadge}${esc(p.name)}</span><span class="aa-sp-f-ret ${rCls}">${rv != null ? pct(rv) : '待命'}</span>${clockTag}</span></button>`;
 
+    const holdings = normalizeFighterHoldings(p, isCur, m);
+    const holdExpanded = Boolean(holdings && expandedHoldAid === petId);
+    const openUpward = openUpwardSet ? openUpwardSet.has(petId) : true;
+    const holdingsHtml = buildFighterHoldingsPillHtml(petId, holdings, { expanded: holdExpanded, openUpward });
+
     return {
-      agentId: String(p.agent_id || `pet_${idx}`),
+      agentId: petId,
       replayUid: String(p.replay_uid || ''),
       isCur,
       multi,
+      holdExpanded,
       overheadHtml,
       bodyHtml,
+      holdingsHtml,
     };
   });
 }
 
-export function renderSpectateFightersHtml(m) {
-  const list = normalizeSpectateFighters(m);
-  return `<div class="aa-sp-fighters-stage">${list.map((f) => `<div class="aa-sp-pet-unit aa-sp-fighter-wrap${f.isCur ? ' is-cur' : ''}" data-sp-pet-id="${esc(f.agentId)}">${f.overheadHtml}${f.bodyHtml}</div>`).join('')}</div>`;
+export function renderSpectateFightersHtml(m, uiOpts = {}) {
+  const list = normalizeSpectateFighters(m, uiOpts);
+  return `<div class="aa-sp-fighters-stage">${list.map((f) => `<div class="aa-sp-pet-unit aa-sp-fighter-wrap${f.isCur ? ' is-cur' : ''}${f.holdExpanded ? ' is-hold-open' : ''}" data-sp-pet-id="${esc(f.agentId)}">${f.overheadHtml}${f.bodyHtml}${f.holdingsHtml ? `<div class="aa-sp-hold-slot">${f.holdingsHtml}</div>` : ''}</div>`).join('')}</div>`;
+}
+
+function findInAncestors(target, matchFn) {
+  let cur = target;
+  for (let guard = 0; cur && guard < 32; guard += 1) {
+    if (matchFn(cur)) return cur;
+    cur = cur.parentNode || null;
+  }
+  return null;
+}
+
+function closestHoldToggle(target) {
+  if (target?.closest) {
+    const hit = target.closest('[data-sp-hold-toggle]');
+    if (hit) return hit;
+  }
+  return findInAncestors(target, (el) => Boolean(el?.getAttribute?.('data-sp-hold-toggle')));
+}
+
+function insideHoldArea(target) {
+  if (target?.closest) {
+    const hit = target.closest('[data-sp-hold-toggle],.aa-sp-hold-pop,.aa-sp-hold-slot');
+    if (hit) return true;
+  }
+  return Boolean(findInAncestors(target, (el) => {
+    const cls = String(el?.className || '');
+    return Boolean(el?.getAttribute?.('data-sp-hold-toggle'))
+      || cls.includes('aa-sp-hold-pop')
+      || cls.includes('aa-sp-hold-slot');
+  }));
 }
 
 export function createSpectateFightersController(opts = {}) {
@@ -163,11 +224,30 @@ export function createSpectateFightersController(opts = {}) {
   const units = new Map();
   let rootEl = null;
   let drag = null;
+  let lastModel = null;
+  let stageActive = false;
+  let expandedHoldAgentId = '';
+  let altPeek = false;
 
   const getViewport = () => ({
     vw: Math.max(320, Number(win?.innerWidth) || 1280),
     vh: Math.max(240, Number(win?.innerHeight) || 800),
   });
+
+  function setAltPeek(on) {
+    const next = Boolean(on && stageActive);
+    if (next === altPeek) return;
+    altPeek = next;
+    if (rootEl) rootEl.classList?.toggle?.('is-alt-peek', next);
+    if (next) doc?.documentElement?.setAttribute?.('data-aa-pet-peek', '1');
+    else doc?.documentElement?.removeAttribute?.('data-aa-pet-peek');
+  }
+
+  function closeHoldingsPop() {
+    if (!expandedHoldAgentId) return;
+    expandedHoldAgentId = '';
+    if (stageActive && lastModel) render(lastModel, true);
+  }
 
   function saveAllPositions() {
     const saved = readSpectatePetPositions(posStorage);
@@ -202,9 +282,26 @@ export function createSpectateFightersController(opts = {}) {
       u.unitEl.style.top = `${pt.y}px`;
     }
   };
-  const onWinBlur = () => finishDrag(null, true);
+  const onWinBlur = () => { setAltPeek(false); finishDrag(null, true); };
   const onWinPointerUp = (ev) => { if (drag) finishDrag(ev, false); };
   const onWinPointerCancel = (ev) => { if (drag) finishDrag(ev, true); };
+  const onWinPointerMove = (ev) => { if (altPeek && ev?.altKey === false) setAltPeek(false); };
+  const onDocKeyDown = (ev) => {
+    if (!stageActive) return;
+    if (ev?.key === 'Alt' || ev?.altKey) setAltPeek(true);
+    if (ev?.key === 'Escape' && expandedHoldAgentId) closeHoldingsPop();
+  };
+  const onDocKeyUp = (ev) => {
+    if (ev?.key === 'Alt' || ev?.altKey === false) setAltPeek(false);
+  };
+  const onDocVisibility = () => {
+    if (doc?.visibilityState === 'hidden') setAltPeek(false);
+  };
+  const onDocCaptureClick = (ev) => {
+    if (!expandedHoldAgentId) return;
+    if (insideHoldArea(ev?.target)) return;
+    closeHoldingsPop();
+  };
 
   function ensureRoot() {
     if (rootEl || !doc?.createElement || !doc?.body) return rootEl;
@@ -219,6 +316,11 @@ export function createSpectateFightersController(opts = {}) {
     win?.addEventListener?.('blur', onWinBlur);
     win?.addEventListener?.('pointerup', onWinPointerUp);
     win?.addEventListener?.('pointercancel', onWinPointerCancel);
+    win?.addEventListener?.('pointermove', onWinPointerMove);
+    doc?.addEventListener?.('keydown', onDocKeyDown);
+    doc?.addEventListener?.('keyup', onDocKeyUp);
+    doc?.addEventListener?.('visibilitychange', onDocVisibility);
+    doc?.addEventListener?.('click', onDocCaptureClick, true);
     return rootEl;
   }
 
@@ -232,17 +334,21 @@ export function createSpectateFightersController(opts = {}) {
     overheadSlot.className = 'aa-sp-overhead-slot';
     const bodySlot = doc.createElement('div');
     bodySlot.className = 'aa-sp-body-slot';
+    const holdingsSlot = doc.createElement('div');
+    holdingsSlot.className = 'aa-sp-hold-slot';
+    holdingsSlot.hidden = true;
     unitEl.appendChild(overheadSlot);
     unitEl.appendChild(bodySlot);
+    unitEl.appendChild(holdingsSlot);
 
     const entry = {
       agentId: f.agentId, replayUid: f.replayUid, multi: f.multi,
-      x: initPos.x, y: initPos.y, unitEl, overheadSlot, bodySlot,
-      lastOverheadHtml: '', lastBodyHtml: '', suppressNextClick: false,
+      x: initPos.x, y: initPos.y, unitEl, overheadSlot, bodySlot, holdingsSlot,
+      lastOverheadHtml: null, lastBodyHtml: null, lastHoldingsHtml: null, suppressNextClick: false,
     };
 
     unitEl.addEventListener?.('pointerdown', (ev) => {
-      if ((ev.button !== undefined && ev.button !== 0) || ev.target?.closest?.('[data-sp-kline]')) return;
+      if ((ev.button !== undefined && ev.button !== 0) || ev.target?.closest?.('[data-sp-kline]') || insideHoldArea(ev.target)) return;
       ev.preventDefault?.();
       entry.suppressNextClick = false;
       drag = {
@@ -282,11 +388,24 @@ export function createSpectateFightersController(opts = {}) {
         ev.stopPropagation?.();
         return;
       }
-      const kb = ev.target?.closest?.('[data-sp-kline]');
+      const holdBtn = closestHoldToggle(ev.target);
+      if (holdBtn) {
+        ev.preventDefault?.();
+        ev.stopPropagation?.();
+        const aid = holdBtn.getAttribute?.('data-sp-hold-toggle') || entry.agentId;
+        expandedHoldAgentId = expandedHoldAgentId === aid ? '' : aid;
+        if (lastModel && stageActive) render(lastModel, true);
+        return;
+      }
+      const kb = ev.target?.closest?.('[data-sp-kline]') || findInAncestors(ev.target, (el) => Boolean(el?.getAttribute?.('data-sp-kline')));
       if (kb) {
         ev.preventDefault?.();
         ev.stopPropagation?.();
         opts.onOpenKline?.(kb.getAttribute('data-sp-kline'), kb.getAttribute('data-sp-kname') || '');
+        return;
+      }
+      if (insideHoldArea(ev.target)) {
+        ev.stopPropagation?.();
         return;
       }
       if (!drag && ev.detail === 0 && entry.multi && entry.replayUid && ev.target?.closest?.('[data-sp-switch-agent]')) {
@@ -300,15 +419,30 @@ export function createSpectateFightersController(opts = {}) {
   }
 
   function render(model, isActive) {
+    stageActive = Boolean(isActive);
+    lastModel = model || lastModel;
     if (!isActive) {
+      setAltPeek(false);
+      expandedHoldAgentId = '';
       finishDrag(null, true);
       if (rootEl) rootEl.hidden = true;
       return;
     }
     if (!ensureRoot()) return;
     rootEl.hidden = false;
-    const list = normalizeSpectateFighters(model);
+    const { vw, vh } = getViewport();
+    const saved = readSpectatePetPositions(posStorage);
+    for (const [aid, u] of units.entries()) saved[aid] = { x: u.x, y: u.y };
+    const preList = normalizeSpectateFighters(model);
+    const posMap = computeSpectatePetPositions(preList.map((f) => f.agentId), vw, vh, saved);
+    const openUpwardSet = new Set();
+    for (const [aid, pt] of Object.entries(posMap)) {
+      if (pt.y >= vh * 0.56) openUpwardSet.add(aid);
+    }
+
+    const list = normalizeSpectateFighters(model, { expandedHoldAgentId, openUpwardSet });
     const keep = new Set(list.map((f) => f.agentId));
+    if (expandedHoldAgentId && !keep.has(expandedHoldAgentId)) expandedHoldAgentId = '';
     for (const [aid, u] of Array.from(units.entries())) {
       if (!keep.has(aid)) {
         if (drag?.entry === u) finishDrag(null, true);
@@ -316,17 +450,13 @@ export function createSpectateFightersController(opts = {}) {
         units.delete(aid);
       }
     }
-    const { vw, vh } = getViewport();
-    const saved = readSpectatePetPositions(posStorage);
-    for (const [aid, u] of units.entries()) saved[aid] = { x: u.x, y: u.y };
-    const posMap = computeSpectatePetPositions(list.map((f) => f.agentId), vw, vh, saved);
 
     for (const f of list) {
       const entry = units.get(f.agentId) || mountUnit(f, posMap[f.agentId]);
       entry.replayUid = f.replayUid;
       entry.multi = f.multi;
       const draggingThis = drag?.entry === entry && drag.moved;
-      entry.unitEl.className = `aa-sp-pet-unit aa-sp-fighter-wrap${f.isCur ? ' is-cur' : ''}${draggingThis ? ' is-dragging' : ''}`;
+      entry.unitEl.className = `aa-sp-pet-unit aa-sp-fighter-wrap${f.isCur ? ' is-cur' : ''}${f.holdExpanded ? ' is-hold-open' : ''}${draggingThis ? ' is-dragging' : ''}`;
       if (f.overheadHtml !== entry.lastOverheadHtml) {
         entry.overheadSlot.innerHTML = f.overheadHtml;
         entry.lastOverheadHtml = f.overheadHtml;
@@ -335,15 +465,51 @@ export function createSpectateFightersController(opts = {}) {
         entry.bodySlot.innerHTML = f.bodyHtml;
         entry.lastBodyHtml = f.bodyHtml;
       }
+      if (f.holdingsHtml !== entry.lastHoldingsHtml) {
+        entry.holdingsSlot.innerHTML = f.holdingsHtml;
+        entry.holdingsSlot.hidden = !f.holdingsHtml;
+        entry.lastHoldingsHtml = f.holdingsHtml;
+      }
     }
   }
 
+  function dockAllToBottom(model) {
+    const m = model || lastModel;
+    const { vw, vh } = getViewport();
+    const ids = m ? normalizeSpectateFighters(m).map((f) => f.agentId) : Array.from(units.keys());
+    const freshPos = computeSpectatePetPositions(ids, vw, vh, {});
+    const saved = readSpectatePetPositions(posStorage);
+    for (const aid of ids) {
+      const pt = freshPos[aid];
+      if (!pt) continue;
+      saved[aid] = { x: pt.x, y: pt.y };
+      const u = units.get(aid);
+      if (u) {
+        u.x = pt.x; u.y = pt.y;
+        u.unitEl.style.left = `${pt.x}px`;
+        u.unitEl.style.top = `${pt.y}px`;
+      }
+    }
+    writeSpectatePetPositions(posStorage, saved);
+    expandedHoldAgentId = '';
+    if (stageActive && m) render(m, true);
+    opts.onMovePet?.('');
+    return freshPos;
+  }
+
   function destroy() {
+    setAltPeek(false);
+    expandedHoldAgentId = '';
     finishDrag(null, true);
     win?.removeEventListener?.('resize', onWinResize);
     win?.removeEventListener?.('blur', onWinBlur);
     win?.removeEventListener?.('pointerup', onWinPointerUp);
     win?.removeEventListener?.('pointercancel', onWinPointerCancel);
+    win?.removeEventListener?.('pointermove', onWinPointerMove);
+    doc?.removeEventListener?.('keydown', onDocKeyDown);
+    doc?.removeEventListener?.('keyup', onDocKeyUp);
+    doc?.removeEventListener?.('visibilitychange', onDocVisibility);
+    doc?.removeEventListener?.('click', onDocCaptureClick, true);
     units.clear();
     rootEl?.remove?.();
     rootEl = null;
@@ -351,6 +517,11 @@ export function createSpectateFightersController(opts = {}) {
 
   return {
     render,
+    dockAllToBottom,
+    closeHoldingsPop,
+    setAltPeek,
+    isAltPeek: () => altPeek,
+    getExpandedHoldingsAgentId: () => expandedHoldAgentId,
     destroy,
     getElement: () => rootEl,
     getUnitPositions: () => Object.fromEntries(Array.from(units.entries()).map(([k, v]) => [k, { x: v.x, y: v.y }])),

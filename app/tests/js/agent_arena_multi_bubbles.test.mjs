@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 
 import {
   MAX_OVERHEAD_BUBBLES,
+  PREV_OVERHEAD_MAX_CHARS,
   bubbleKey,
   enrichBubbleItem,
   isKeyTradeBubble,
@@ -13,7 +14,7 @@ import {
   createMultiBubbleStore,
 } from '../../plugins/agent_arena/frontend/spectate_multi_bubbles.js';
 import { renderSpectateFightersHtml } from '../../plugins/agent_arena/frontend/spectate_fighters.js';
-import { buildSpectateHudMidHtml } from '../../plugins/agent_arena/frontend/spectate_overlay_view.js';
+import { SPECTATE_CSS, buildSpectateHudMidHtml } from '../../plugins/agent_arena/frontend/spectate_overlay_view.js';
 
 const model = {
   agentId: 'xq', agentName: '小乔', chibiSkin: 'whale', themeColor: 'var(--accent)',
@@ -55,6 +56,18 @@ test('key trade bubbles hold longer (real _format_live_event kinds) and old comp
   const newestIdx = html.indexOf(' is-down');
   assert.ok(prevIdx > 0 && prevIdx < newestIdx, '旧条在上方，最新条在最下面紧贴宠物头顶');
   assert.equal(buildOverheadStackHtml([], {}), '');
+
+  // A-2：头顶气泡横向放宽 + 上一条气泡 32 字截断与高不透明次级底板可读性契约
+  assert.equal(PREV_OVERHEAD_MAX_CHARS, 32);
+  const longPrevThought = '一二三四五六七八九十一二三四五六七八九十一二三四五六七八九十甲乙丙丁戊己';
+  const wideHtml = buildOverheadStackHtml([
+    { seq: 9, agent_id: 'zx', kind: '拍板买入', tone: 'up', icon: '🔥', thought: '当前最新气泡完整展示突破确认逻辑' },
+    { seq: 8, agent_id: 'zx', kind: '盘中侦查', tone: 'dim', icon: '🔭', thought: longPrevThought },
+  ]);
+  assert.match(wideHtml, /甲乙…/, '上一条气泡放宽至 32 字后再优雅截断，不再 18 字腰斩');
+  assert.match(SPECTATE_CSS, /\.aa-sp-overhead-slot\{[^}]*min-width:168px;max-width:clamp\(220px,20vw,268px\)/);
+  assert.match(SPECTATE_CSS, /\.aa-sp-overhead\{[^}]*font-size:0\.72rem/);
+  assert.match(SPECTATE_CSS, /\.aa-sp-overhead\.is-prev\{[^}]*opacity:0\.9;font-size:0\.67rem[^}]*background:color-mix\(in srgb,var\(--card2\) 94%,var\(--bg\)\)/);
 });
 
 test('bubbleKey keeps composite keys, falls back to content summary, and never degenerates to agent_id:', () => {

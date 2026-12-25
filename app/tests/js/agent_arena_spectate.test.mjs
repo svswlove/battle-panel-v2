@@ -54,16 +54,46 @@ function makeFakeElement(tag, doc) {
     children,
     set innerHTML(v) {
       this._html = String(v || '');
+      children.length = 0;
     },
     get innerHTML() {
+      if (children.length > 0) return children.map((c) => c.outerHTML || c.innerHTML || '').join('');
       return this._html || '';
+    },
+    get outerHTML() {
+      const tagLower = el.tagName.toLowerCase();
+      const attrParts = [];
+      if (el.id) attrParts.push(`id="${el.id}"`);
+      if (el.className) attrParts.push(`class="${el.className}"`);
+      for (const [k, v] of attrs.entries()) {
+        if (k !== 'id' && k !== 'class') attrParts.push(`${k}="${v}"`);
+      }
+      if (el.hidden) attrParts.push('hidden');
+      const head = attrParts.length ? `<${tagLower} ${attrParts.join(' ')}>` : `<${tagLower}>`;
+      return `${head}${el.innerHTML || el.textContent || ''}</${tagLower}>`;
     },
     setAttribute(k, v) { attrs.set(k, String(v)); },
     getAttribute(k) { return attrs.has(k) ? attrs.get(k) : null; },
     removeAttribute(k) { attrs.delete(k); },
     appendChild(ch) {
+      if (ch.parentNode) {
+        const oldIdx = ch.parentNode.children.indexOf(ch);
+        if (oldIdx >= 0) ch.parentNode.children.splice(oldIdx, 1);
+      }
       ch.parentNode = el;
       children.push(ch);
+      return ch;
+    },
+    insertBefore(ch, ref) {
+      if (!ref) return el.appendChild(ch);
+      if (ch.parentNode) {
+        const oldIdx = ch.parentNode.children.indexOf(ch);
+        if (oldIdx >= 0) ch.parentNode.children.splice(oldIdx, 1);
+      }
+      ch.parentNode = el;
+      const refIdx = children.indexOf(ref);
+      if (refIdx >= 0) children.splice(refIdx, 0, ch);
+      else children.push(ch);
       return ch;
     },
     remove() {
@@ -265,7 +295,8 @@ test('spectate overlay enters replay, syncs advancing clock & bubbles, blocks ma
   assert.deepEqual(shellCalls[0], ['enterReplay', '08:30:00']);
   assert.equal(doc.documentElement.getAttribute('data-aa-spectate'), '1');
   assert.equal(exitBtn.textContent, '🚪 退出观战');
-  assert.match(badgeEl.textContent, /小乔 实况观战/);
+  assert.equal(badgeEl.textContent, '🎥 实况观战');
+  assert.match(badgeEl.getAttribute('title') || '', /小乔/);
   assert.equal(dispatchedEvents.some((e) => e.type === 'panel:open-card' && e.detail.cardId === 'intraday.main'), true);
 
   // 1s 轮询收到目标时刻 09:45 -> 双钟解耦追帧启动（不一步硬跳，逐帧静默流逝 + 按分钟卡点释放气泡）
@@ -274,13 +305,16 @@ test('spectate overlay enters replay, syncs advancing clock & bubbles, blocks ma
   assert.equal(ctl.getState().bubblesCount, 0);
 
   let sawEarlyBubbleBeforeFinal = false;
+  let slotNodeAt0935 = null;
   for (let step = 0; step < 30 && ctl.getState().animating; step += 1) {
     const frameEntry = [...timers.entries()].find(([, v]) => v.ms < 1000);
     assert.ok(frameEntry, 'expected scheduled evolution frame timer');
     timers.delete(frameEntry[0]);
     frameEntry[1].fn();
-    if (ctl.getState().displayTime === '09:35:00' && ctl.getState().bubblesCount === 2) {
+    if (ctl.getState().displayTime === '09:35:00' && ctl.getState().rawBubblesCount === 2) {
       sawEarlyBubbleBeforeFinal = true;
+      assert.equal(ctl.getState().bubblesCount, 1, '同宠多条动态聚合为单一固定席位卡');
+      slotNodeAt0935 = ctl.getElement().children[0].children[0];
     }
   }
   assert.equal(sawEarlyBubbleBeforeFinal, true, '09:31 与 09:35 气泡应在动画走到 09:35 时精准弹出，而 09:45 买单气泡尚未提前抢跑');
@@ -288,8 +322,11 @@ test('spectate overlay enters replay, syncs advancing clock & bubbles, blocks ma
   assert.equal(ctl.getState().displayTime, '09:45:00');
   assert.equal(shellCalls.filter((c) => c[0] === 'updateSession' && c[2] === true).length > 5, true, '中间帧使用 silent:true 避免全站请求风暴');
   assert.equal(shellCalls.some((c) => c[0] === 'updateSession' && c[1] === '09:45:00' && c[2] === false), true, '终帧正式触发一次全局时钟同步');
-  assert.equal(ctl.getState().bubblesCount, MAX_BUBBLES);
+  assert.equal(ctl.getState().bubblesCount, 1);
+  assert.equal(ctl.getState().rawBubblesCount, 4);
+  assert.equal(ctl.getElement().children[0].children[0], slotNodeAt0935, '同宠席位卡就地更新 DOM 节点，不销毁重建防闪烁');
   assert.match(ctl.getElement().children[0].innerHTML, /中际旭创卡位更强/);
+  assert.match(ctl.getElement().children[0].innerHTML, /另有 3 条近期动态/);
   assert.match(ctl.getElement().children[0].innerHTML, /盲测还原/);
 
   // 验证回放快照缓存：重复请求同一时刻的只读页面接口直接秒回内存缓存，不重复打后端防切页转圈
@@ -502,7 +539,8 @@ test('top #sim-chrono-hud mounts time progress bar, updates badge on pet switch,
   assert.match(hudMid.innerHTML, /aa-sp-track/);
   assert.match(hudMid.innerHTML, /第1\/5日/);
   assert.match(hudMid.innerHTML, /10:30/);
-  assert.equal(badgeEl.textContent, '🤖 狙击游资猫 实况观战');
+  assert.equal(badgeEl.textContent, '🎥 实况观战');
+  assert.match(badgeEl.getAttribute('title') || '', /狙击游资猫/);
 
   // 2. 两只参赛宠物分体渲染，坐标相互独立不重叠，且各自展示实时想法气泡
   const fCtl = ctl.getFightersController();
@@ -528,7 +566,8 @@ test('top #sim-chrono-hud mounts time progress bar, updates badge on pet switch,
   pet2El.dispatch('pointerup', { pointerId: 12, clientX: 600, clientY: 650 });
   await new Promise((r) => setTimeout(r, 15));
   assert.equal(ctl.getState().agentId, 'zhixia');
-  assert.equal(badgeEl.textContent, '🤖 趋势跟随猫 实况观战');
+  assert.equal(badgeEl.textContent, '🎥 实况观战');
+  assert.match(badgeEl.getAttribute('title') || '', /趋势跟随猫/);
 
   // 5. 退出观战干净移除顶栏中部进度条并隐藏分体战宠层
   await ctl.exitSpectate({ stopCampaign: false, silent: true });
@@ -921,14 +960,15 @@ test('multi-pet spectate aggregates full-field bubbles, stacks max two overheads
   assert.equal(ctl.getState().bubbleScope, 'all');
 
   await ctl.pollOnce();
-  assert.equal(ctl.getState().bubblesCount, MAX_BUBBLES);
+  assert.equal(ctl.getState().bubblesCount, 2, '每宠固定一席：小乔与知夏各占 1 张聚合卡，互不挤占霸榜');
   const topBubbles = ctl.getElement().children[0];
+  assert.equal(topBubbles.children.length, 2);
   assert.match(topBubbles.innerHTML, /同行想法7/);
-  assert.match(topBubbles.innerHTML, /同行想法6/);
-  assert.match(topBubbles.innerHTML, /同行想法5/);
-  assert.doesNotMatch(topBubbles.innerHTML, /本人想法5/, '全场播报 top-right list keeps the 3 newest bells across all pets');
+  assert.match(topBubbles.innerHTML, /另有 2 条近期动态/);
+  assert.match(topBubbles.innerHTML, /本人想法5/, '全场播报按宠分席后，单宠连发 3 条也不会挤掉其他参战宠物');
   assert.match(topBubbles.innerHTML, /趋势跟随猫/, 'peer bubble carries the owner avatar+name badge');
-  assert.equal((topBubbles.innerHTML.match(/data-sp-bub-seq="zhixia:5"/g) || []).length, 1, 'composite key keeps same-seq bubbles from different pets distinct');
+  assert.equal((topBubbles.innerHTML.match(/data-sp-pet-slot="zhixia"/g) || []).length, 1);
+  assert.equal((topBubbles.innerHTML.match(/data-sp-pet-slot="xiaoqiao"/g) || []).length, 1);
 
   const fRoot = ctl.getFightersController().getElement();
   const xqOverhead = fRoot.children[0].children[0];
@@ -954,7 +994,7 @@ test('multi-pet spectate aggregates full-field bubbles, stacks max two overheads
   assert.doesNotMatch(topBubbles.innerHTML, /同行想法7/);
   clickAct('cycle-bubble-scope');
   assert.equal(ctl.getState().bubbleScope, 'all');
-  assert.equal(ctl.getState().bubblesCount, MAX_BUBBLES);
+  assert.equal(ctl.getState().bubblesCount, 2);
   assert.match(topBubbles.innerHTML, /同行想法7/);
 
   await ctl.exitSpectate({ stopCampaign: false, silent: true });

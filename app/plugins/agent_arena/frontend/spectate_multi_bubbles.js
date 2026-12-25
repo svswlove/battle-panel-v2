@@ -2,6 +2,9 @@
 import { esc } from '../../../web/shared/format.js';
 
 export const MAX_OVERHEAD_BUBBLES = 2;
+export const PREV_OVERHEAD_MAX_CHARS = 32;
+export const CUR_OVERHEAD_THOUGHT_CHARS = 56;
+export const CUR_OVERHEAD_DETAIL_CHARS = 36;
 export const KEY_TRADE_HOLD_FACTOR = 2.25; // 默认 8000ms → 关键交易 18000ms
 export const KEY_TRADE_RE = /买|卖|成交|止盈|止损|条件单触发|越界/;
 export const KEY_TRADE_EVENTS = new Set(['COND_TRIGGER', 'PLAN_BREACH']);
@@ -64,6 +67,11 @@ export function filterBubblesByScope(bubbles, scope, currentAgentId) {
   return list.filter((b) => !b?.agent_id || String(b.agent_id) === cur);
 }
 
+function clipText(raw, limit) {
+  const s = String(raw || '').trim();
+  return s.length > limit ? `${s.slice(0, limit)}…` : s;
+}
+
 export function buildOverheadStackHtml(stack, opts = {}) {
   const list = (Array.isArray(stack) ? stack : []).filter((b) => b && typeof b === 'object').slice(0, MAX_OVERHEAD_BUBBLES);
   if (!list.length) return '';
@@ -71,8 +79,10 @@ export function buildOverheadStackHtml(stack, opts = {}) {
   const renderOne = (b, prev) => {
     const toneCls = b.tone === 'up' ? ' is-up' : (b.tone === 'down' ? ' is-down' : (b.tone === 'warn' ? ' is-warn' : ''));
     const txt = prev
-      ? esc(String(b.thought || b.detail || b.kind || '').slice(0, 18))
-      : (b.thought ? `“${esc(String(b.thought).slice(0, 44))}”` : esc(String(b.detail || b.kind || '').slice(0, 26)));
+      ? esc(clipText(b.thought || b.detail || b.kind || '', PREV_OVERHEAD_MAX_CHARS))
+      : (b.thought
+          ? `“${esc(clipText(b.thought, CUR_OVERHEAD_THOUGHT_CHARS))}”`
+          : esc(clipText(b.detail || b.kind || '', CUR_OVERHEAD_DETAIL_CHARS)));
     const kBtn = (!prev && b.ts_code)
       ? ` <button type="button" class="aa-sp-stk" data-sp-kline="${esc(b.ts_code)}" data-sp-kname="${esc(b.stock_name || b.ts_code)}">${esc(b.stock_name || b.ts_code)}</button>`
       : '';
