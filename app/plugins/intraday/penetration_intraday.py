@@ -16,9 +16,9 @@ SESSION_SLOTS: Tuple[str, ...] = tuple(
 )
 SLOT_INDEX: Dict[str, int] = {t: i for i, t in enumerate(SESSION_SLOTS)}
 MIDDAY_LAST_IDX: int = SLOT_INDEX["11:30"]
-ETF_SURGE_MIN_AMT_YI: float = 0.06
-ETF_SURGE_MIN_RATIO: float = 2.2
-ETF_SURGE_MERGE_GAP: int = 2
+ETF_SURGE_MIN_AMT_YI: float = 0.25
+ETF_SURGE_MIN_RATIO: float = 3.5
+ETF_SURGE_MERGE_GAP: int = 3
 
 def _build_u_curve_weights() -> Tuple[float, ...]:
     raw = [(0.22 / 30.0 if m <= 600 else 0.32 / 90.0 if m <= 690 else 0.30 / 90.0 if m <= 870 else 0.16 / 30.0) for m in (int(t[:2]) * 60 + int(t[3:5]) for t in SESSION_SLOTS)]
@@ -279,12 +279,14 @@ def _classify_event_tag(hhmm: str, idx_pct: Optional[float]) -> str:
 def _bar_dict(amt: float, base: float, idx_pct: Optional[float], etf_pct: Optional[float], prem_bp: Optional[float]) -> Dict[str, Any]:
     return {"a": round(amt, 3), "b": round(base, 3), "i": round(idx_pct, 2) if idx_pct is not None else None, "e": round(etf_pct, 2) if etf_pct is not None else None, "p": round(prem_bp, 1) if prem_bp is not None else None}
 
-def _build_etf_surge_segments(times: Sequence[str], m_amt: Sequence[float], m_base: Sequence[float], m_prem_bp: Sequence[Optional[float]]) -> List[Dict[str, Any]]:
+def _build_etf_surge_segments(times: Sequence[str], m_amt: Sequence[float], m_base: Sequence[float], m_prem_bp: Sequence[Optional[float]], avg20_yi: float = 10.0) -> List[Dict[str, Any]]:
     hits: List[Tuple[int, float, float, bool]] = []
+    base_floor = max(0.02, min(0.12, avg20_yi / 240.0 * 0.35))
+    thr_amt = max(ETF_SURGE_MIN_AMT_YI, min(0.75, avg20_yi * 0.01))
     for k, amt in enumerate(m_amt):
-        base = m_base[k]
+        base = max(m_base[k], base_floor)
         ratio = (amt / base) if base > 1e-6 else 0.0
-        if amt >= ETF_SURGE_MIN_AMT_YI and ratio >= ETF_SURGE_MIN_RATIO:
+        if amt >= thr_amt and ratio >= ETF_SURGE_MIN_RATIO:
             prem = m_prem_bp[k]
             is_prot = (prem is not None and prem > 0.0) or times[k] >= "14:30"
             hits.append((k, amt, ratio, is_prot))
@@ -436,8 +438,8 @@ def build_penetration_intraday_response(ctx: Any, *, date: str = "", force: bool
                     etf_m_amt[eglb].append(round(amt_e, 4))
                     etf_m_base[eglb].append(round(base_e, 4))
                     etf_m_prem[eglb].append(round(eprem_k, 1) if eprem_k is not None else None)
-                    eratio_k = (amt_e / base_e) if base_e > 1e-6 else 0.0
-                    if amt_e >= 0.03 and eratio_k > etf_peak_r[eglb]:
+                    eratio_k = (amt_e / max(base_e, max(0.02, min(0.12, e["avg20_yi"] / 240.0 * 0.35)))) if base_e > 1e-6 else 0.0
+                    if amt_e >= 0.05 and eratio_k > etf_peak_r[eglb]:
                         etf_peak_r[eglb], etf_peak_t[eglb] = eratio_k, hhmm
                 basket_pct_k = (w_num / w_den) if w_den > 0 else None
                 prem_bp_k = ((basket_pct_k - idx_pct_k) * 100.0) if (basket_pct_k is not None and idx_pct_k is not None) else None
@@ -458,7 +460,7 @@ def build_penetration_intraday_response(ctx: Any, *, date: str = "", force: bool
                 eglb, ipct, epc, ec = e["glb"], last_bar.get("i"), prev_close.get(e["glb"]) or 0.0, last_etf_c[e["glb"]]
                 epct = round((ec / epc - 1.0) * 100.0, 2) if (epc > 0 and ec is not None) else None
                 m_a, m_b, m_p, m_pr = etf_m_amt[eglb], etf_m_base[eglb], etf_m_pct[eglb], etf_m_prem[eglb]
-                segs = _build_etf_surge_segments(times, m_a, m_b, m_pr)
+                segs = _build_etf_surge_segments(times, m_a, m_b, m_pr, avg20_yi=e["avg20_yi"])
                 seg_amt_sum = sum(sg["amt_yi"] for sg in segs)
                 if segs:
                     surge_etf_count += 1
@@ -514,10 +516,19 @@ def build_penetration_intraday_response(ctx: Any, *, date: str = "", force: bool
         timeline_raw.sort(key=lambda x: (x["t"], x["ratio"], x["amt_yi"]), reverse=True)
         is_live_session = (not sim_replay) and (not use_history) and (not is_postclose) and (asof < "15:00")
         prev_diff_pct = round((all_tot_amt / all_prev_tot - 1.0) * 100.0, 2) if (has_prev_day and all_prev_tot > 1e-6) else None
+        clustered_nodes: List[Dict[str, Any]] = []
+        for nd in sorted(slot_pulse.values(), key=lambda x: (x["amt_yi"] * 2.0 + x["ratio"]), reverse=True):
+            hit_c = next((c for c in clustered_nodes if abs(int(c["slot"]) - int(nd["slot"])) <= 6), None)
+            if hit_c is not None:
+                hit_c["amt_yi"] = round(hit_c["amt_yi"] + nd["amt_yi"], 2)
+                hit_c["protect"] = bool(hit_c["protect"] or nd["protect"])
+            elif len(clustered_nodes) < 16:
+                clustered_nodes.append(dict(nd))
+        clustered_nodes.sort(key=lambda x: x["slot"])
         resp = {
             "ok": True, "available": True, "schema": 1, "times": times, "order": list(DEFAULT_ORDER), "indices": indices_out,
             "quadrants": quadrants, "timeline": timeline_raw[:20], "pen_rank": pen_rank,
-            "pulse_nodes": [slot_pulse[k] for k in sorted(slot_pulse)],
+            "pulse_nodes": clustered_nodes,
             "meta": {
                 "date": _d8_to_iso(trade_d8) or trade_d8,
                 "anchor_date": _d8_to_iso(anchor_d8) or _d8_to_iso(trade_d8) or trade_d8,

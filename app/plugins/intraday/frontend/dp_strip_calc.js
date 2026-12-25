@@ -62,8 +62,8 @@ export function buildStripSvg(etf, filledCount) {
     const a = nVal(mAmt[k]) ?? 0, b = nVal(mBase[k]) ?? 0;
     const r = b > 1e-6 ? a / b : 0;
     if (surgeMap[k] === 2) addRect('up', k);
-    else if (surgeMap[k] === 1 || (a >= 0.06 && r >= 2.2)) addRect('warn', k);
-    else if (r >= 1.35) addRect('t3', k);
+    else if (surgeMap[k] === 1) addRect('warn', k);
+    else if (r >= 1.45) addRect('t3', k);
     else if (r >= 0.72) addRect('t2', k);
     else addRect('t1', k);
   }
@@ -92,9 +92,9 @@ export function buildPulseRailSvg(pulseNodes, indices) {
   }
   const capsSvg = segCaps.slice(0, 80).map((c) => `<rect class="dps-pr-seg${c.prot ? ' is-up' : ''}" x="${c.s.toFixed(1)}" y="5.8" width="${c.w.toFixed(1)}" height="4.4" rx="2.2"/>`).join('');
   const dotsSvg = nodes.map((nd) => {
-    const sl = Math.max(2, Math.min(TOTAL_SLOTS - 2, Number(nd.slot) || 0));
-    const tip = `${nd.t || ''} · ${nd.etf_code || ''} 放量 ${fmtRatioX(nd.ratio)} (${fmtYiOrWan(nd.amt_yi)})`;
-    return `<g class="dps-pr-node${nd.protect ? ' is-up' : ''}" data-dps-pulse-slot="${sl}" data-dps-pulse-idx="${esc(nd.index_id || '')}" data-dps-pulse-etf="${esc(nd.etf_code || '')}"><title>${esc(tip)}</title><circle cx="${sl.toFixed(1)}" cy="8" r="3.1"/></g>`;
+    const sl = Math.max(3, Math.min(TOTAL_SLOTS - 3, Number(nd.slot) || 0));
+    const tip = `${nd.t || ''} · ${nd.etf_code || ''} 放量 ${fmtRatioX(nd.ratio)} (簇合计 ${fmtYiOrWan(nd.amt_yi)})`;
+    return `<g class="dps-pr-node${nd.protect ? ' is-up' : ''}" data-dps-pulse-slot="${sl}" data-dps-pulse-idx="${esc(nd.index_id || '')}" data-dps-pulse-etf="${esc(nd.etf_code || '')}"><title>${esc(tip)}</title><ellipse cx="${sl.toFixed(1)}" cy="8" rx="2.35" ry="2.95"/></g>`;
   }).join('');
   return `<svg class="dps-pulse-svg" viewBox="0 0 ${TOTAL_SLOTS} 16" preserveAspectRatio="none" role="img" aria-label="宽基ETF放量共振时间轴">`
     + `<line class="dps-pr-line" x1="0" y1="8" x2="${TOTAL_SLOTS}" y2="8"/>`
