@@ -363,7 +363,7 @@ def compute_summary(state: dict[str, Any], executions: list[dict[str, Any]], dec
         "avg_mae_pct": _avg([float(r["mae_pct"]) for r in rts if r.get("mae_pct") is not None]),
         "avg_mfe_pct": _avg([float(r["mfe_pct"]) for r in rts if r.get("mfe_pct") is not None]),
         "avg_capture_ratio": _avg([float(r["capture_ratio"]) for r in rts if r.get("capture_ratio") is not None], 3),
-        "avg_post_exit_mfe_pct": _avg([float(r["post_exit_mfe_pct"]) for r in rts if r.get("post_exit_mfe_pct") is not None]),
+        "avg_post_exit_mfe_pct": _avg([float(r["post_exit_mfe_pct"]) for r in rts if r.get("post_exit_window_complete") is True and r.get("post_exit_mfe_pct") is not None]),
         "sold_too_early_count": sum(1 for r in rts if r.get("is_sold_too_early")),
         "plan_stop_count": sum(1 for r in rts if r.get("is_plan_stop")),
         "gap_through_1r_count": sum(1 for r in rts if r.get("gap_slippage_r") is not None),
@@ -416,7 +416,11 @@ def generate_postmortem_markdown(universe: dict[str, Any], summary: dict[str, An
     if int(summary.get("gap_through_1r_count") or 0) > 0:
         verdicts.append(f"**计划止损遭跳空/滑点穿透 `{summary['gap_through_1r_count']}` 笔**（相对 `-1.00R` 平均额外滑点 `{_fmt(summary.get('avg_gap_slippage_r'), 'R')}`；按纪律止损不计入卖飞）。")
     if (cap_ratio := summary.get("avg_capture_ratio")) is not None and float(cap_ratio) < 0.45:
-        verdicts.append(f"**MFE 捕获率仅 `{float(cap_ratio) * 100:.1f}%`**：做对方向却吐回大半利润，止盈退出机制亟待打磨。")
+        avg_mfe = summary.get("avg_mfe_pct")
+        if avg_mfe is not None and float(avg_mfe) < 3.0:
+            verdicts.append(f"**MFE 捕获率仅 `{float(cap_ratio) * 100:.1f}%`（平均 MFE `{float(avg_mfe):.2f}%`）**：持有期最大浮盈有限，买点位置偏差较大。")
+        else:
+            verdicts.append(f"**MFE 捕获率仅 `{float(cap_ratio) * 100:.1f}%`**：做对方向却吐回大半利润，止盈退出机制亟待打磨。")
     lines.append("")
     lines.extend(f"> 🩺 {v}" for v in (verdicts or ["本轮整体执行纪律干净，继续保持「计划内开仓 + 事前设 1R 止损」的节奏。"]))
     lines.extend(["", "## 3. 逐回合解剖表（含 MAE/MFE 效率尺）", ""])
@@ -424,7 +428,8 @@ def generate_postmortem_markdown(universe: dict[str, Any], summary: dict[str, An
         lines.extend(["| 标的 | 进→出日 | 收益% | R倍数 | MAE% | MFE% | 捕获率 | 卖后5日+ | 逻辑 | 纪律 |", "|---|---|---:|---:|---:|---:|---:|---:|---|---|"])
         for rt in round_trips:
             tf = "🚨" + ",".join(rt.get("discipline_flags") or []) if rt.get("discipline_status") == "violation" else "✅计划"
-            lines.append(f"| {rt.get('ts_code')} {rt.get('name', '')} | {rt.get('entry_date')}→{rt.get('exit_date')} | {_fmt(rt.get('pnl_pct'), '%')} | {_fmt(rt.get('r_multiple'), 'R')} | {_fmt(rt.get('mae_pct'), '%')} | {_fmt(rt.get('mfe_pct'), '%')} | {_fmt(rt.get('capture_ratio'))} | {_fmt(rt.get('post_exit_mfe_pct'), '%')} | {rt.get('logic_tag', '未标记')} | {tf} |")
+            pe_col = _fmt(rt.get("post_exit_mfe_pct"), "%") if rt.get("post_exit_window_complete") is not False else f"—(仅{int(rt.get('post_exit_window_days') or 0)}日)"
+            lines.append(f"| {rt.get('ts_code')} {rt.get('name', '')} | {rt.get('entry_date')}→{rt.get('exit_date')} | {_fmt(rt.get('pnl_pct'), '%')} | {_fmt(rt.get('r_multiple'), 'R')} | {_fmt(rt.get('mae_pct'), '%')} | {_fmt(rt.get('mfe_pct'), '%')} | {_fmt(rt.get('capture_ratio'))} | {pe_col} | {rt.get('logic_tag', '未标记')} | {tf} |")
     else:
         lines.append("_本轮暂无已结案回合。_")
     if matrix := (summary.get("regime_logic_matrix") or []):

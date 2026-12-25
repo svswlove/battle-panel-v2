@@ -15,6 +15,7 @@ from app.plugins.sim import analytics as _analytics
 from app.plugins.sim._helpers import DEFAULT_INITIAL_CASH, active_conds, advance_trading_time, append_equity_point, calc_return_pct, date8_to_iso, db_query as _db_query, find_cond, make_pending_rec, make_price_series_fn, norm_date8, norm_hms, now_str, parse_hhmm, pending_rem, resolve_order_qty_core
 from app.plugins.sim.etf_catalog import CURATED_LIQUID_STOCKS
 from app.plugins.sim.market_data import SimMarketData, build_instant_exec_bar
+from app.plugins.sim.replay_calendar import list_authoritative_trading_dates
 from app.plugins.sim.matching import audit_discipline, calc_limit_prices, compute_available_qty, compute_equity, evaluate_cond_orders, execute_order, normalize_ts_code, roll_to_date, round_price, sync_frozen_fields, sync_position_fields, universe_lock
 from app.plugins.sim.store import SimStore
 
@@ -201,9 +202,7 @@ def _sector_name_lookup(md: SimMarketData, sector_code: str, date8: str) -> str:
     return str(rows[0][0]) if rows and rows[0][0] else ""
 
 def _pick_dates_for_scenario(md: SimMarketData, scenario: str, rng: random.Random, *, min_forward: int = 10, prefer_recent_days: int | None = None) -> list[tuple[str, str, str]]:
-    all_dates = md.list_trading_dates() or [d for (r,) in _db_query(md, "track_pool.db", "SELECT DISTINCT trade_date FROM kline ORDER BY trade_date ASC") if (d := norm_date8(r))]
-    if not all_dates:
-        return []
+    if not (all_dates := list_authoritative_trading_dates(md)): return []
     dojo_win = md.detect_data_windows().get("dojo_2y") or {}
     if dojo_win.get("available") and dojo_win.get("start") and dojo_win.get("end") and len(scoped := [d for d in all_dates if dojo_win["start"] <= d <= dojo_win["end"]]) >= 5:
         all_dates = scoped

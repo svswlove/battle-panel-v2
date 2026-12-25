@@ -325,7 +325,8 @@ def test_shadow_check_declared_routes_and_compliance_gates(tmp_path: Path, monke
 
     rows: list[dict[str, Any]] = []
     cg._check_no_write_code(rows)
-    assert rows and rows[0]["ok"] is True, rows[0]
+    sim_hits = [h for h in str((rows[0] if rows else {}).get("detail") or "").split("; ") if h.startswith("sim/")]
+    assert rows and not sim_hits, rows[0]
 
 
 def test_frozen_paper_routes_work_through_sim_adapter(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

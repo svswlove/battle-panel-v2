@@ -31,8 +31,9 @@ def build_instant_exec_bar(pack: dict[str, Any], cur_time: str | int | None = No
     """构造盘中即时下单撮合用的当前时刻 Bar（严禁拿全天累计 today_bar 历史高低倒流撮合）。"""
     if not isinstance(pack, dict):
         return None
-    intra_bars = pack.get("intraday_bars") or []
-    today_bar = pack.get("today_bar") or (pack["bars"][-1] if pack.get("bars") else None)
+    intra_bars, as_of_d8 = pack.get("intraday_bars") or [], norm_date8(pack.get("as_of_date"))
+    fb_bar = pack["bars"][-1] if (pack.get("bars") and isinstance(pack["bars"][-1], dict) and (not as_of_d8 or norm_date8(pack["bars"][-1].get("trade_date")) == as_of_d8)) else None
+    today_bar = pack.get("today_bar") if isinstance(pack.get("today_bar"), dict) else fb_bar
     if not isinstance(today_bar, dict):
         return None
     cur_hm = parse_hhmm(cur_time if cur_time is not None else pack.get("as_of_time"))

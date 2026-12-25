@@ -10,6 +10,7 @@ import uuid
 from typing import Any, Callable
 
 from app.plugins.sim._helpers import append_equity_point, norm_date8, pending_rem as _pending_rem, promote_queued_t1_conds
+from app.plugins.sim.replay_calendar import is_replay_finished
 from app.plugins.sim.store import DEFAULT_CONFIG, now_str
 from app.shared import ashare_matching as _am
 from app.shared.ashare_matching import calc_limit_prices, can_cancel_order, check_price_cage, is_bar_in_trading_session, is_etf, is_trading_session, normalize_ts_code, price_decimals, price_limit_ratio, round_price, tick_size
@@ -92,11 +93,14 @@ def sync_frozen_fields(state: dict[str, Any]) -> None:
 def build_spot_bar_from_pack(pack: dict[str, Any], hms: str, *, prev_close: float | None = None, ts_code: str = "", name: str = "") -> dict[str, Any] | None:
     if not isinstance(pack, dict):
         return None
-    intra = pack.get("intraday_bars") or []
-    today_bar = pack.get("today_bar") or (pack["bars"][-1] if pack.get("bars") else None)
+    intra, as_of_d8 = pack.get("intraday_bars") or [], norm_date8(pack.get("as_of_date"))
+    fb_bar = pack["bars"][-1] if (pack.get("bars") and isinstance(pack["bars"][-1], dict) and (not as_of_d8 or norm_date8(pack["bars"][-1].get("trade_date")) == as_of_d8)) else None
+    today_bar = pack.get("today_bar") if isinstance(pack.get("today_bar"), dict) else fb_bar
     code, nm = normalize_ts_code(str(ts_code or pack.get("ts_code") or pack.get("code") or "")), str(name or pack.get("name") or "")
     ref_bar = intra[-1] if (intra and isinstance(intra[-1], dict)) else (today_bar if isinstance(today_bar, dict) else None)
-    spot_px = float(pack.get("last_price") or 0.0) or (float(ref_bar.get("raw_close") or ref_bar.get("close") or 0.0) if ref_bar else 0.0)
+    if ref_bar is None:
+        return None
+    spot_px = float(ref_bar.get("raw_close") or ref_bar.get("close") or pack.get("last_price") or 0.0)
     if spot_px <= 0:
         return None
     pc = prev_close if (prev_close is not None and float(prev_close) > 0) else pack.get("prev_close")
@@ -311,6 +315,8 @@ def match_order(
 ) -> dict[str, Any]:
     """确定性写实撮合（实时五档 quote5 / 历史 bar 双模式，核心规则全委托 ashare_matching）。"""
     cfg, t0 = _cfg(config, state), _resolve_t_plus_zero(state, t_plus_zero=t_plus_zero, config=config)
+    if is_replay_finished(state):
+        return _outcome("REJECTED", "CAMPAIGN_FINISHED", "该回放战役已完赛/停止（只读封存），禁止继续委托下单", order)
     side = str(order.get("side") or "").upper()
     if side not in ("BUY", "SELL"):
         return _outcome("REJECTED", "INVALID_SIDE", f"非法买卖方向: {side!r}", order)
@@ -361,6 +367,8 @@ def match_order(
             else is_trading_session(as_of_time or (state.get("sim_time") if isinstance(state, dict) else None), trade_date, allow_call_auction=(otype == "auction"))
         )
         if not in_sess:
+            if isinstance(state, dict) and state.get("mode") == "tm_campaign" and "非交易日" in sess_msg:
+                return _outcome("REJECTED", "NON_TRADING_DAY", f"当前回放日 {trade_date} 处于{sess_msg}，严禁按昨收假盘口撮合或挂单", order)
             if otype in ("market", "auction"):
                 return _outcome("REJECTED", "OFF_HOURS_MARKET_REJECTED", f"当前处于{sess_msg}，非交易时段禁止市价单（无对手盘），请改用限价挂单或开盘后再试", order)
             return _check_cash(limit_price, qty) or _outcome("PENDING", "OFF_HOURS_PENDING", f"当前处于{sess_msg}，限价委托已挂单（等待进入交易时段后按盘口撮合）", order)
@@ -369,8 +377,10 @@ def match_order(
         raw_res, default_reason = _am.match_order_book(side, qty, order_type=otype, limit_price=lp_arg, quote=quote5, ts_code=ts_code, slippage_bps=slip_bps if otype in ("market", "auction") else 0.0, limit_up=limit_up, limit_down=limit_down, allow_stale=allow_off_hours, allow_odd_lot=odd_clear, strict_price_cage=bool(cfg.get("strict_price_cage", True)), is_call_auction=(otype == "auction"), pending_mode=pending_mode), "quote5"
     elif isinstance(bar, dict):
         raw_res, default_reason = _am.match_historical_bar(side, qty, order_type=otype, limit_price=lp_arg, bar=bar, ts_code=ts_code, slippage_bps=slip_bps if otype in ("market", "auction") else 0.0, max_vol_ratio=float(cfg.get("max_vol_ratio", 0.25)), limit_up=limit_up, limit_down=limit_down, allow_odd_lot=odd_clear, strict_limit_fill=bool(cfg.get("strict_limit_fill", False)), strict_price_cage=bool(cfg.get("strict_price_cage", True)) and bool(bar.get("is_spot", False)) and (not pending_mode), is_call_auction=(otype == "auction"), market_price_mode=str(order.get("market_price_mode") or "close"), default_volume_unit="shares"), "bar"
+    elif isinstance(state, dict) and state.get("mode") == "tm_campaign" and otype == "limit" and (session_ok or enforce_session):
+        return _check_cash(limit_price, qty) or _outcome("PENDING", "NO_TODAY_QUOTE_PENDING", f"{ts_code} 当前时段暂无有效当日成交行情（仅昨收占位），限价委托已挂单等待有效交易时段", order)
     else:
-        return _outcome("REJECTED", "NO_MARKET_DATA", "缺少 quote5 或 bar 行情输入", order)
+        return _outcome("REJECTED", "NO_MARKET_DATA", "缺少当日有效 quote5 或 bar 行情输入（严禁按昨收假撮合）", order)
     b_status = str(raw_res.get("status") or "REJECTED")
     if b_status == "REJECTED":
         return _outcome("REJECTED", str(raw_res.get("code") or "REJECTED"), str(raw_res.get("reason") or "委托被拒"), order)

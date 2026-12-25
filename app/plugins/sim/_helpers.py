@@ -379,20 +379,36 @@ _REV_WRITTEN_RE = re.compile(
     re.I | re.M,
 )
 _REV_WK_RE = re.compile(r"周末版|周末延后|延后执行|假期延后|周末消息面\s*[（(]?\s*\d{1,2}[-/]\d{1,2}|周末补[^\n]{0,6}场")
-_REV_POSTCLOSE_RE = re.compile(r"盘后(?:迎|叠加|公告|澄清|发布|消息|催化|利好|利空)|晚间(?:澄清|公告|消息|发布|催化)")
+_REV_FREEZE_RE = re.compile(
+    r"(?:收盘定格|盘后定格|定格(?:时间|时点|于)?|数据(?:截止|截至|定格))\*{0,2}\s*(?:[:：]?\s*)\*{0,2}(?:(\d{4}[-/]\d{1,2}[-/]\d{1,2}|\d{1,2}[-/]\d{1,2})\s+)?(\d{1,2}:\d{2}(?::\d{2})?)",
+    re.I,
+)
+_REV_INCR_RE = re.compile(
+    r"(?:盘后|晚间|夜盘|夜间)增量(?:[^\n]{0,32}?(?:至|截至|更新至|覆盖至|定格)?\s*(?:(\d{4}[-/]\d{1,2}[-/]\d{1,2}|\d{1,2}[-/]\d{1,2})\s+)?(\d{1,2}:\d{2}(?::\d{2})?))?",
+    re.I,
+)
+_REV_POSTCLOSE_RE = re.compile(r"盘后(?:迎|叠加|公告|澄清|发布|消息|催化|利好|利空|突发|快讯)|晚间(?:澄清|公告|消息|发布|催化|突发|快讯)")
+
+
+def _parse_rev_date_iso(raw_dt: str, d8: str) -> str:
+    if not raw_dt:
+        return ""
+    parts = [int(p) for p in raw_dt.replace("/", "-").split("-")]
+    if len(parts) == 3:
+        return f"{parts[0]:04d}-{parts[1]:02d}-{parts[2]:02d}"
+    if len(parts) == 2 and len(d8) == 8:
+        return f"{int(d8[:4]) + (1 if int(d8[4:6]) == 12 and parts[0] == 1 else 0):04d}-{parts[0]:02d}-{parts[1]:02d}"
+    return ""
+
 
 def filter_daily_review_pit(fpath: Path, d8: str, fname: str, *, as_of_date: str = "", as_of_time: str = "") -> dict[str, Any]:
     iso = date8_to_iso(d8)
     text = fpath.read_text(encoding="utf-8")
     lns = text.splitlines()
-    hdr = "\n".join(lns[:45] + lns[45:][-15:])
+    hdr = "\n".join(lns[:60] + lns[60:][-20:])
     m_dt, m_wk = _REV_WRITTEN_RE.search(hdr), _REV_WK_RE.search(hdr)
-    raw_dt = m_dt.group(1).replace("/", "-") if m_dt else ""
+    written_iso = _parse_rev_date_iso(m_dt.group(1), d8) if m_dt else ""
     raw_tm = norm_hms(m_dt.group(2), "20:00:00") if (m_dt and m_dt.group(2)) else ""
-    parts = [int(p) for p in raw_dt.split("-")] if raw_dt else []
-    written_iso = f"{parts[0]:04d}-{parts[1]:02d}-{parts[2]:02d}" if len(parts) == 3 else (
-        f"{int(d8[:4]) + (1 if int(d8[4:6]) == 12 and parts[0] == 1 else 0):04d}-{parts[0]:02d}-{parts[1]:02d}" if len(parts) == 2 and len(d8) == 8 else ""
-    )
     ad8, ahms = norm_date8(as_of_date), norm_hms(as_of_time, "15:00:00")
     w_d8 = norm_date8(written_iso)
     if (w_d8 and w_d8 > d8) or m_wk:
@@ -400,23 +416,42 @@ def filter_daily_review_pit(fpath: Path, d8: str, fname: str, *, as_of_date: str
         w_at = f"{written_iso} {raw_tm}".strip() if written_iso else lbl
         if not ad8 or (w_d8 and (ad8 < w_d8 or (ad8 == w_d8 and raw_tm and ahms < raw_tm))) or (not w_d8 and ad8 <= d8):
             return {"found": True, "trade_date": d8, "filename": fname, "content": "", "future_filtered": True, "written_date": lbl, "written_at": w_at, "notice": f"该日复盘含事后/周末补写标记（{lbl}，晚于 {iso}），已拦截以防未来消息泄露。"}
+    cutoffs: list[tuple[str, str, str, str]] = []
+    if w_d8 == d8 and raw_tm:
+        cutoffs.append((w_d8, raw_tm, f"{written_iso} {raw_tm}", "生成时点"))
+    for mf in _REV_FREEZE_RE.finditer(text):
+        f_iso = _parse_rev_date_iso(mf.group(1) or "", d8) or iso
+        f_hms = norm_hms(mf.group(2), "16:00:00")
+        if fd8 := norm_date8(f_iso):
+            cutoffs.append((fd8, f_hms, f"{f_iso} {f_hms}", "收盘定格"))
+    for mi in _REV_INCR_RE.finditer(text):
+        i_iso = _parse_rev_date_iso(mi.group(1) or "", d8) or iso
+        i_hms = norm_hms(mi.group(2), "21:30:00") if mi.group(2) else "21:30:00"
+        id8 = norm_date8(i_iso) or d8
+        if not mi.group(1) and mi.group(2) and i_hms < "06:00:00" and len(id8) == 8:
+            with contextlib.suppress(ValueError):
+                nxt_dt = _dt.datetime.strptime(id8, "%Y%m%d").date() + _dt.timedelta(days=1)
+                id8, i_iso = nxt_dt.strftime("%Y%m%d"), nxt_dt.isoformat()
+        cutoffs.append((id8, i_hms, f"{i_iso} {i_hms}", "盘后增量"))
+    cross_day_cuts = [c for c in cutoffs if c[0] > d8]
+    if not ad8 and cross_day_cuts:
+        cd8, _chms, clbl, ckind = max(cross_day_cuts, key=lambda x: (x[0], x[1]))
+        return {"found": True, "trade_date": d8, "filename": fname, "content": "", "future_filtered": True, "written_date": date8_to_iso(cd8), "written_at": clbl, "notice": f"该日复盘含跨日{ckind}（截至 {clbl}，晚于 {iso}），已拦截以防未来消息泄露。"}
     if ad8:
         if ad8 < d8:
             return {"found": True, "trade_date": d8, "filename": fname, "content": "", "future_filtered": True, "written_date": iso, "written_at": iso, "notice": f"当前仿真时点 {date8_to_iso(ad8)} {ahms} 早于复盘日 {iso}，已拦截。"}
-        eff_wd8, eff_whms, src_lbl = "", "", ""
-        if w_d8 == d8 and raw_tm:
-            eff_wd8, eff_whms, src_lbl = w_d8, raw_tm, f"{written_iso} {raw_tm}"
-        else:
-            with contextlib.suppress(OSError, ValueError):
-                mdt = _dt.datetime.fromtimestamp(fpath.stat().st_mtime, tz=TZ_SH)
-                md8_s, mhms_s = mdt.strftime("%Y%m%d"), mdt.strftime("%H:%M:%S")
-                gap_days = (_dt.datetime.strptime(md8_s, "%Y%m%d").date() - _dt.datetime.strptime(d8, "%Y%m%d").date()).days
-                if 0 <= gap_days <= 14:
-                    eff_wd8, eff_whms, src_lbl = md8_s, mhms_s, mdt.strftime("%Y-%m-%d %H:%M:%S")
-        if eff_wd8 and (ad8, ahms) < (eff_wd8, eff_whms):
-            return {"found": True, "trade_date": d8, "filename": fname, "content": "", "future_filtered": True, "written_date": date8_to_iso(eff_wd8), "written_at": src_lbl, "notice": f"该日复盘实际生成/落盘于 {src_lbl}（晚于当前仿真时间 {date8_to_iso(ad8)} {ahms}），已拦截晚间未来信息；推进至次日或晚于生成时点后解锁。"}
+        with contextlib.suppress(OSError, ValueError):
+            mdt = _dt.datetime.fromtimestamp(fpath.stat().st_mtime, tz=TZ_SH)
+            md8_s, mhms_s = mdt.strftime("%Y%m%d"), mdt.strftime("%H:%M:%S")
+            gap_days = (_dt.datetime.strptime(md8_s, "%Y%m%d").date() - _dt.datetime.strptime(d8, "%Y%m%d").date()).days
+            if 0 <= gap_days <= 14:
+                cutoffs.append((md8_s, mhms_s, mdt.strftime("%Y-%m-%d %H:%M:%S"), "落盘时点"))
+        if cutoffs:
+            eff_wd8, eff_whms, src_lbl, kind_lbl = max(cutoffs, key=lambda x: (x[0], x[1]))
+            if (ad8, ahms) < (eff_wd8, eff_whms):
+                return {"found": True, "trade_date": d8, "filename": fname, "content": "", "future_filtered": True, "written_date": date8_to_iso(eff_wd8), "written_at": src_lbl, "notice": f"该日复盘含{kind_lbl} {src_lbl}（晚于当前仿真时间 {date8_to_iso(ad8)} {ahms}），已拦截盘后/晚间未来信息；推进至次一交易日或晚于该时点后解锁。"}
         if ad8 == d8 and ahms < "19:00:00" and _REV_POSTCLOSE_RE.search(text):
-            w_post = src_lbl or f"{iso} 19:00:00"
+            w_post = f"{iso} 19:00:00"
             return {"found": True, "trade_date": d8, "filename": fname, "content": "", "future_filtered": True, "written_date": iso, "written_at": w_post, "notice": f"该日复盘正文包含盘后/晚间公告或澄清信息（当前仿真时间 {iso} {ahms}），已拦截以防盘后消息提前泄露。"}
     return {"found": True, "trade_date": d8, "filename": fname, "content": text, "future_filtered": False}
 

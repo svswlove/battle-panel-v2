@@ -9,6 +9,7 @@ from concurrent.futures import ThreadPoolExecutor
 from typing import Any
 
 from app.plugins.sim._helpers import date8_to_iso, finite_float as _finite, glb_to_ts as _stock6_to_ts, norm_date8, norm_hms as _norm_hms, open_db, parse_hhmm
+from app.plugins.sim.replay_calendar import is_replay_trading_date
 
 __all__ = ["build_amv_live_sectors", "build_amv_stocks_snapshot", "build_sector_track_doc", "clear_cache", "preload_day"]
 
@@ -65,7 +66,9 @@ def _load_t1_baseline(md: Any, d8: str) -> dict[str, Any] | None:
                         lst.append((s6, max(_finite(amt) or 1.0, 1.0)))
                         core_stocks.add(s6)
                         stock_to_sector.setdefault(s6, sc)
-            stock_amv = {str(s): af for s, a in conn.execute("SELECT stock, amv FROM stock_amv WHERE date = ? AND amv IS NOT NULL AND amv > 0", (base_date,)) if (af := _finite(a)) and af > 0}
+            stock_amv: dict[str, float] = {}
+            with contextlib.suppress(Exception):
+                stock_amv = {str(s): af for s, a in conn.execute("SELECT stock, amv FROM stock_amv WHERE date = ? AND amv IS NOT NULL AND amv > 0", (base_date,)) if (af := _finite(a)) and af > 0}
             stock_state: dict[str, tuple[float | None, float | None]] = {}
             with contextlib.suppress(Exception):
                 stock_state = {str(s): (_finite(al), _finite(sh)) for s, al, sh in conn.execute("SELECT stock, alive, sh FROM stock_state WHERE date = ?", (base_date,))}
@@ -86,7 +89,29 @@ def _extract_bar_hhmm(bar: dict[str, Any]) -> int:
                 return hm
     return 0
 
-def _fetch_stock_5m_grid(md: Any, ts_code: str, d8: str, prev_d8: str, sid: str, *, skip_5m: bool = False, miss_5m_counter: list[int] | None = None) -> tuple[dict[int, float], dict[int, float]] | None:
+def _batch_load_prev_closes(md: Any, core_s6: list[str], d8: str, prev_d8: str) -> dict[str, float]:
+    if not core_s6 or (conn := open_db(md, "track_pool.db")) is None:
+        return {}
+    ts_list = [ts for s6 in core_s6 if (ts := _stock6_to_ts(s6))]
+    out: dict[str, float] = {}
+    try:
+        with contextlib.closing(conn):
+            if ts_list and prev_d8:
+                ph = ",".join("?" for _ in ts_list)
+                for tc, cl in conn.execute(f"SELECT ts_code, close FROM kline WHERE trade_date = ? AND ts_code IN ({ph})", [prev_d8, *ts_list]):
+                    if (cf := _finite(cl)) and cf > 0:
+                        out[str(tc).split(".", 1)[0]] = cf
+            if missing := [ts for ts in ts_list if ts.split(".", 1)[0] not in out]:
+                ph2 = ",".join("?" for _ in missing)
+                for tc, _td, cl in conn.execute(f"SELECT ts_code, MAX(trade_date), close FROM kline WHERE trade_date < ? AND ts_code IN ({ph2}) GROUP BY ts_code", [d8, *missing]):
+                    if (cf := _finite(cl)) and cf > 0:
+                        out[str(tc).split(".", 1)[0]] = cf
+    except Exception:  # noqa: BLE001
+        return out
+    return out
+
+
+def _fetch_stock_5m_grid(md: Any, ts_code: str, d8: str, prev_d8: str, sid: str, *, skip_5m: bool = False, miss_5m_counter: list[int] | None = None, pre_close_hint: float | None = None) -> tuple[dict[int, float], dict[int, float]] | None:
     pack, bars = None, []
     for freq in (("auto",) if skip_5m else ("5m", "auto")):
         try:
@@ -100,7 +125,7 @@ def _fetch_stock_5m_grid(md: Any, ts_code: str, d8: str, prev_d8: str, sid: str,
             break
     if not bars:
         return None
-    pre_close = _finite((pack or {}).get("prev_close"))
+    pre_close = _finite((pack or {}).get("prev_close")) or _finite(pre_close_hint)
     if (pre_close is None or pre_close <= 0) and prev_d8:
         with contextlib.suppress(Exception):
             for db in reversed(md.get_daily_bars(ts_code, prev_d8, limit=3, adjust="raw") or []):
@@ -137,16 +162,17 @@ def _synthesize_day_bundle(md: Any, sid: str, d8: str, *, cancel_event: threadin
     cancelled = lambda: cancel_event is not None and cancel_event.is_set()
     if cancelled():
         return None
-    if not (base := _load_t1_baseline(md, d8)):
+    if not is_replay_trading_date(md, d8) or not (base := _load_t1_baseline(md, d8)):
         return {"ok": False, "date": d8, "iso": iso, "base_date": "", "base_total": 0.0, "frames": [], "frame_ts": []}
     prev_d8, has_real_mc = norm_date8(base["base_date"]), hasattr(md, "mem_cache")
     stock_pcts, stock_amts, core_list, miss_5m = {}, {}, list(base["core_stocks"]), [0]
+    prev_closes = _batch_load_prev_closes(md, core_list, d8, prev_d8)
     probe_n = min(5, len(core_list)) if has_real_mc else len(core_list)
 
     def _fetch_one(s6_item: str, *, skip_5m: bool, counter: list[int] | None = None) -> tuple[str, Any]:
         if cancelled() or not (ts_item := _stock6_to_ts(s6_item)):
             return s6_item, None
-        return s6_item, _fetch_stock_5m_grid(md, ts_item, d8, prev_d8, sid, skip_5m=skip_5m, miss_5m_counter=counter)
+        return s6_item, _fetch_stock_5m_grid(md, ts_item, d8, prev_d8, sid, skip_5m=skip_5m, miss_5m_counter=counter, pre_close_hint=prev_closes.get(s6_item))
     for s6 in core_list[:probe_n]:
         if cancelled():
             return None
@@ -154,19 +180,38 @@ def _synthesize_day_bundle(md: Any, sid: str, d8: str, *, cancel_event: threadin
             stock_pcts[s6], stock_amts[s6] = grid
     if rest := core_list[probe_n:]:
         skip_rest = has_real_mc and miss_5m[0] >= probe_n
-        with contextlib.ExitStack() as stack:
-            results = (
-                stack.enter_context(ThreadPoolExecutor(max_workers=6, thread_name_prefix="sim-amv")).map(lambda x: _fetch_one(x, skip_5m=skip_rest), rest)
-                if (has_real_mc and len(rest) >= 16)
-                else (_fetch_one(x, skip_5m=skip_rest) for x in rest)
-            )
-            for s6_item, grid in results:
+        batch_1m_fn = getattr(getattr(md, "mem_cache", None), "batch_load_1m_days", None) if skip_rest else None
+        if callable(batch_1m_fn):
+            for i in range(0, len(rest), 160):
                 if cancelled():
                     return None
-                if grid is not None:
-                    stock_pcts[s6_item], stock_amts[s6_item] = grid
+                chunk_s6 = rest[i: i + 160]
+                if chunk_ts := [ts for s6_c in chunk_s6 if (ts := _stock6_to_ts(s6_c))]:
+                    with contextlib.suppress(Exception):
+                        batch_1m_fn(sid, chunk_ts, [d8])
+                for s6_c in chunk_s6:
+                    if cancelled():
+                        return None
+                    if (grid := _fetch_one(s6_c, skip_5m=True)[1]) is not None:
+                        stock_pcts[s6_c], stock_amts[s6_c] = grid
+        else:
+            with contextlib.ExitStack() as stack:
+                results = (
+                    stack.enter_context(ThreadPoolExecutor(max_workers=6, thread_name_prefix="sim-amv")).map(lambda x: _fetch_one(x, skip_5m=skip_rest), rest)
+                    if (has_real_mc and len(rest) >= 16)
+                    else (_fetch_one(x, skip_5m=skip_rest) for x in rest)
+                )
+                for s6_item, grid in results:
+                    if cancelled():
+                        return None
+                    if grid is not None:
+                        stock_pcts[s6_item], stock_amts[s6_item] = grid
+    idx_codes = (*IDX_CODES_6, "880008.SH")
+    if has_real_mc and callable(bfn_idx := getattr(getattr(md, "mem_cache", None), "batch_load_1m_days", None)):
+        with contextlib.suppress(Exception):
+            bfn_idx(sid, list(idx_codes), [d8])
     idx_grids: dict[str, dict[int, float]] = {}
-    for ic in (*IDX_CODES_6, "880008.SH"):
+    for ic in idx_codes:
         if cancelled():
             return None
         if (grid := _fetch_stock_5m_grid(md, ic, d8, prev_d8, sid, skip_5m=has_real_mc)) is not None:
@@ -315,10 +360,10 @@ def build_sector_track_doc(md: Any, sim_ctx: Any, raw_panel_doc: dict[str, Any] 
                 if not (dk8 := norm_date8(dk)) or dk8 > d8:
                     continue
                 if dk8 < d8:
-                    sliced[dk] = frames
+                    sliced[dk8] = frames
                 elif isinstance(frames, list) and frames:
-                    today_key = dk
-                    sliced[dk] = cut_real = [fr for fr in frames if isinstance(fr, dict) and str(fr.get("ts") or "") <= cutoff_ts]
+                    today_key = dk8
+                    sliced[dk8] = cut_real = [fr for fr in frames if isinstance(fr, dict) and str(fr.get("ts") or "") <= cutoff_ts]
     in_session_real = [fr for fr in cut_real if len(hh := str(fr.get("ts") or "")[11:16]) == 5 and "09:30" <= hh <= "15:00"]
     synthesized = boards_synthesized = False
     source_tag = str(meta_base.get("source") or "sim:replay_track")
@@ -338,7 +383,9 @@ def build_sector_track_doc(md: Any, sim_ctx: Any, raw_panel_doc: dict[str, Any] 
 def build_amv_live_sectors(md: Any, sim_ctx: Any) -> dict[str, Any]:
     if md is None or (resolved := _resolve_ctx(sim_ctx)) is None:
         return {}
-    d8, _hms, sid, _iso, cutoff_ts = resolved
+    d8, hms, sid, _iso, cutoff_ts = resolved
+    if parse_hhmm(hms) < 930:
+        return {}
     bundle = _get_or_build_day(md, sid, d8)
     if (latest := _latest_frame_at(bundle, cutoff_ts)) is None:
         return {}

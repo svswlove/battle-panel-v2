@@ -14,6 +14,7 @@ from app.plugins.sim import analytics as _analytics, dojo as _dojo, matching as 
 from app.plugins.sim._helpers import DEFAULT_INITIAL_CASH, append_equity_point, date8_to_iso, find_cond, make_pending_rec, make_price_series_fn, norm_date8, now_str, open_conds, promote_queued_t1_conds, resolve_order_qty_core, today8
 from app.plugins.sim.market_data import SimMarketData, build_instant_exec_bar
 from app.plugins.sim.matching import audit_discipline, build_spot_bar_from_pack, calc_fees, can_cancel_order, compute_available_qty, compute_equity, ensure_live_date_rolled, execute_order, is_trading_session, live_can_cancel_status, live_session_status, match_order, normalize_ts_code, round_price, sync_frozen_fields, sync_position_fields, universe_lock
+from app.plugins.sim.replay_calendar import ReplayCalendarError, ReplayFinishedError, is_replay_finished, make_replay_day_checker
 from app.plugins.sim.store import SimStore, default_universe_state
 
 __all__ = ["register"]
@@ -34,7 +35,7 @@ DojoCheckpointBody = create_model("DojoCheckpointBody", label=(str, ""))
 DojoRestoreBody = create_model("DojoRestoreBody", checkpoint_id=(_OptS, None))
 DojoStepBody = create_model("DojoStepBody", step=(str, "1d"), minutes=(_OptI, None), target_time=(_OptS, None), pass_action=(bool, False), allocations=(_OptAlloc, None))
 DojoRevealBody = create_model("DojoRevealBody", allocations=(_OptAlloc, None))
-ReplayStartBody = create_model("ReplayStartBody", start_date=(str, ...), campaign_days=(int, 5), initial_cash=(float, DEFAULT_INITIAL_CASH), name=(_OptS, None), preset_id=(_OptS, None), watchlist=(Optional[list[str]], None), set_active=(bool, True), uid=(_OptS, None), meta=(_OptD, None))
+ReplayStartBody = create_model("ReplayStartBody", start_date=(str, ...), campaign_days=(int, 5), initial_cash=(float, DEFAULT_INITIAL_CASH), name=(_OptS, None), preset_id=(_OptS, None), watchlist=(Optional[list[str]], None), set_active=(bool, True), uid=(_OptS, None), meta=(_OptD, None), strict_date=(bool, False))
 ReplaySessionBody = create_model("ReplaySessionBody", session_id=(_OptS, None))
 ReplayStopBody = create_model("ReplayStopBody", __base__=ReplaySessionBody, set_active=(bool, True))
 ReplayStepBody = create_model("ReplayStepBody", __base__=ReplaySessionBody, minutes=(_OptI, None), delta_min=(_OptI, None), target_time=(_OptS, None), step=(_OptS, None), ignore_breakpoints=(bool, False), fast=(bool, False), auto_pause=(Optional[bool | str], None), news_popup_mode=(_OptS, None), news_auto_pause=(Optional[str | bool], None))
@@ -55,10 +56,18 @@ MistakeCreateBody = create_model("MistakeCreateBody", source_uid=(str, ""), sour
 def _call(fn: Callable[..., Any], *args: Any, **kwargs: Any) -> Any:
     try:
         return fn(*args, **kwargs)
+    except ReplayFinishedError as exc:
+        raise HTTPException(status_code=409, detail=exc.detail_dict) from None
+    except ReplayCalendarError as exc:
+        raise HTTPException(status_code=400, detail=exc.detail_dict) from None
     except KeyError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from None
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from None
+
+def _guard_not_finished(st: dict[str, Any]) -> None:
+    if is_replay_finished(st):
+        raise HTTPException(status_code=409, detail=ReplayFinishedError(str(st.get("uid") or "")).detail_dict)
 
 def _require_universe(store: SimStore, uid: str, *, label: str = "宇宙") -> dict[str, Any]:
     if (st := store.get_universe(uid)) is None:
@@ -70,13 +79,13 @@ def _require_ts(raw_a: str, raw_b: str = "") -> str:
         raise HTTPException(status_code=400, detail="缺少合法证券代码 ts_code")
     return ts
 
-def _session_ctx(st: dict[str, Any], ctx: Any) -> tuple[bool, str, str, bool, bool, str]:
+def _session_ctx(st: dict[str, Any], ctx: Any, md: SimMarketData | None = None) -> tuple[bool, str, str, bool, bool, str]:
     mode = str(st.get("mode") or "live_paper")
     is_live, cur_bj = (mode == "live_paper"), _matching.now_beijing()
     d8 = cur_bj.strftime("%Y%m%d") if is_live else str(st.get("trade_date") or today8())
     hms = cur_bj.strftime("%H:%M:%S") if is_live else str(st.get("sim_time") or "15:00:00")
     enforce = mode in ("live_paper", "tm_campaign")
-    in_sess, msg = live_session_status(ctx, now=cur_bj) if is_live else (is_trading_session(hms, d8) if mode == "tm_campaign" else (True, "dojo"))
+    in_sess, msg = live_session_status(ctx, now=cur_bj) if is_live else (is_trading_session(hms, d8, trading_day_checker=make_replay_day_checker(md) if md is not None else None) if mode == "tm_campaign" else (True, "dojo"))
     return is_live, d8, hms, enforce, in_sess, msg
 
 def _resolve_order_market(ctx: Any, md: SimMarketData, state: dict[str, Any], ts_code: str, explicit_quote: dict[str, Any] | None = None) -> tuple[dict[str, Any] | None, dict[str, Any] | None, float | None, dict[str, Any]]:
@@ -108,7 +117,7 @@ def _prepare_order_ctx(ctx: Any, md: SimMarketData, st: dict[str, Any], body: Or
     ts, side = _require_ts(body.ts_code, body.code), str(body.side or "BUY").upper()
     if body.position_pct is not None and (float(body.position_pct) <= 0.0 or float(body.position_pct) > 1.0):
         raise HTTPException(status_code=400, detail="invalid_position_pct: position_pct 必须为 (0, 1] 小数比例（如 20% 仓位请传 0.2，勿传 20）")
-    is_live, d8, hms, enforce_sess, in_sess, sess_msg = _session_ctx(st, ctx)
+    is_live, d8, hms, enforce_sess, in_sess, sess_msg = _session_ctx(st, ctx, md)
     eff_otype, eff_px = str(body.order_type or "limit").lower(), (body.price if body.price is not None else body.limit_price)
     q5, bar, pc, qsum = _resolve_order_market(ctx, md, st, ts, explicit_quote=body.quote)
     ref_px = eff_px if eff_px is not None else qsum.get("last")
@@ -202,6 +211,7 @@ def register(ctx: Any) -> APIRouter:
     @router.post("/universe/{uid}/reset")
     def reset_universe(uid: str, body: Optional[ResetUniverseBody] = None) -> dict[str, Any]:  # type: ignore[valid-type]
         with _locked_st(uid) as st:
+            _guard_not_finished(st)
             init_cash = float(body.initial_cash) if (body and body.initial_cash) else float(st.get("initial_cash") or DEFAULT_INITIAL_CASH)
             is_live = st["mode"] == "live_paper"
             fresh = default_universe_state(uid=st["uid"], name=st["name"], mode=st["mode"], initial_cash=init_cash, trade_date=today8() if is_live else str(st.get("trade_date") or today8()), sim_time=now_str()[11:19] if is_live else str(st.get("sim_time") or "09:30:00"), config=st.get("config"), meta=st.get("meta"))
@@ -238,8 +248,9 @@ def register(ctx: Any) -> APIRouter:
         if _require_universe(store, uid).get("mode") == "live_paper":
             _refresh_live_st(uid, throttle_s=0.0)
         with _locked_st(uid) as st:
+            _guard_not_finished(st)
             ts, side = _require_ts(body.ts_code, body.code), str(body.side or "BUY").upper()
-            is_live, d8, hms, *_ = _session_ctx(st, ctx)
+            is_live, d8, hms, *_ = _session_ctx(st, ctx, md)
             if is_live and ensure_live_date_rolled(st, d8, hms) is not None:
                 st = store.save_universe(st)
                 _paper_bridge.sync_paper_account_mirror(store, st)
@@ -269,12 +280,13 @@ def register(ctx: Any) -> APIRouter:
     @router.post("/universe/{uid}/order/{order_id}/cancel")
     def cancel_universe_order(uid: str, order_id: str) -> dict[str, Any]:
         with _locked_st(uid) as st:
+            _guard_not_finished(st)
             pend = list(st.get("pending_orders") or [])
             if (idx := next((i for i, o in enumerate(pend) if isinstance(o, dict) and str(o.get("order_id") or "") == order_id), None)) is None:
                 raise HTTPException(status_code=404, detail=f"挂单不存在或已终态: {order_id}")
             if (mode_str := str(st.get("mode") or "live_paper")) in ("live_paper", "tm_campaign"):
                 t_code = str(pend[idx].get("ts_code") or "")
-                ok_c, c_reason = live_can_cancel_status(ctx, ts_code=t_code) if mode_str == "live_paper" else can_cancel_order(str(st.get("sim_time") or "15:00:00"), str(st.get("trade_date") or today8()), ts_code=t_code)
+                ok_c, c_reason = live_can_cancel_status(ctx, ts_code=t_code) if mode_str == "live_paper" else can_cancel_order(str(st.get("sim_time") or "15:00:00"), str(st.get("trade_date") or today8()), ts_code=t_code, trading_day_checker=make_replay_day_checker(md))
                 if not ok_c:
                     raise HTTPException(status_code=409, detail=f"cancel_locked: {c_reason or '集合竞价不可撤期（09:20–09:25 / 14:57–15:00），禁止撤单'}")
             removed = pend.pop(idx)
@@ -287,8 +299,9 @@ def register(ctx: Any) -> APIRouter:
     @router.post("/universe/{uid}/cond_order")
     def add_universe_cond_order(uid: str, body: CondOrderBody) -> dict[str, Any]:
         with _locked_st(uid) as st:
+            _guard_not_finished(st)
             ts, cid, is_live = _require_ts(body.ts_code, body.code), f"cond_{uuid.uuid4().hex[:10]}", st["mode"] == "live_paper"
-            _, d8, hms, *_ = _session_ctx(st, ctx)
+            _, d8, hms, *_ = _session_ctx(st, ctx, md)
             if is_live:
                 ensure_live_date_rolled(st, d8, hms)
             promote_queued_t1_conds(st, d8, compute_available_qty, ts_hms=hms)
@@ -345,6 +358,7 @@ def register(ctx: Any) -> APIRouter:
     @router.post("/universe/{uid}/cond_order/{cond_id}/cancel")
     def cancel_universe_cond_order(uid: str, cond_id: str) -> dict[str, Any]:
         with _locked_st(uid) as st:
+            _guard_not_finished(st)
             if (target := find_cond(st, cond_id)) is None:
                 raise HTTPException(status_code=404, detail=f"条件单不存在: {cond_id}")
             is_live = str(st.get("mode") or "live_paper") == "live_paper"
@@ -362,8 +376,9 @@ def register(ctx: Any) -> APIRouter:
         if _require_universe(store, uid).get("mode") == "live_paper":
             _refresh_live_st(uid, throttle_s=1.5)
         with _locked_st(uid) as st:
+            _guard_not_finished(st)
             b = body or PassBody()
-            is_live, td, hms, *_ = _session_ctx(st, ctx)
+            is_live, td, hms, *_ = _session_ctx(st, ctx, md)
             if is_live and ensure_live_date_rolled(st, td, hms) is not None:
                 st = _save_and_sync(st, uid)
             sim_t = hms if is_live else str(st.get("sim_time") or "").strip()
@@ -441,7 +456,7 @@ def register(ctx: Any) -> APIRouter:
 
     @router.post("/replay/start")
     def replay_start(body: ReplayStartBody) -> dict[str, Any]:  # type: ignore[valid-type]
-        session, state = _call(_replay.start_campaign, store, md, start_date=body.start_date, campaign_days=body.campaign_days, initial_cash=body.initial_cash, name=body.name, watchlist=body.watchlist, set_active=body.set_active, uid=body.uid, meta=body.meta)
+        session, state = _call(_replay.start_campaign, store, md, start_date=body.start_date, campaign_days=body.campaign_days, initial_cash=body.initial_cash, name=body.name, watchlist=body.watchlist, set_active=body.set_active, uid=body.uid, meta=body.meta, strict_date=body.strict_date)
         _paper_bridge.sync_paper_account_mirror(store, state)
         return {"ok": True, "session": session, "universe": state}
 

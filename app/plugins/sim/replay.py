@@ -11,15 +11,13 @@ from app.core.contract import SimContext, append_jsonl_line, atomic_write_json_f
 from app.plugins.sim import analytics as _analytics, replay_news as _replay_news, replay_preload as _preload
 from app.plugins.sim._helpers import DEFAULT_INITIAL_CASH, TZ_SH as _TZ_SH, active_conds, advance_trading_time, append_equity_point, build_open_0930_bar, calc_return_pct, cap_from_regime_sent, date8_to_iso, elapsed_trading_minutes as _elapsed_trading_minutes, find_cond, glb_to_ts as _glb_to_ts, live_quote_phase as _live_quote_phase, make_pending_rec, make_price_series_fn, norm_date8, norm_hms as _norm_time_hms, now_str, open_conds, open_db as _open_db, parse_hhmm, pending_rem, promote_queued_t1_conds, read_json_ro as _read_json_ro, read_jsonl_safe, update_partial_fill
 from app.plugins.sim.market_data import BREADTH_CODES, INDEX_CODES_10, INDEX_NAMES, SimMarketData, build_instant_exec_bar
-from app.plugins.sim.matching import apply_fill_to_state, calc_fees, calc_limit_prices, calc_pending_buy_fees, compute_available_qty, compute_equity, evaluate_cond_orders, execute_order, normalize_ts_code, price_decimals, roll_to_date, round_price, sync_frozen_fields, sync_position_fields, tick_size, universe_lock
+from app.plugins.sim.matching import apply_fill_to_state, calc_fees, calc_limit_prices, calc_pending_buy_fees, compute_available_qty, compute_equity, evaluate_cond_orders, execute_order, normalize_ts_code, roll_to_date, round_price, sync_frozen_fields, sync_position_fields, tick_size, universe_lock
+from app.plugins.sim.replay_calendar import ACTIVE_REPLAY_PLUGINS, DEFAULT_LOCKED_PLUGINS, TIER_LABELS as _TIER_LABELS, ReplayCalendarError, ReplayFinishedError, classify_date_tier as _classify_date_tier, get_windows_and_presets, is_replay_finished, is_replay_trading_date, mark_replay_finished, next_replay_trading_date as _next_trading_date, resolve_replay_start_date, synth_depth_record as _synth_depth_record
 from app.plugins.sim.store import SimStore
 from app.shared.ashare_matching import is_bar_in_trading_session, match_open_auction
 
 __all__ = ["ACTIVE_REPLAY_PLUGINS", "DEFAULT_LOCKED_PLUGINS", "build_replay_session_payload", "flush_campaign", "get_active_replay", "get_windows_and_presets", "invalidate_fast_state", "jump_anomaly_campaign", "next_day_campaign", "register_sim_hooks", "reveal_campaign", "save_premarket_note", "start_campaign", "step_campaign", "stop_campaign", "sync_fast_state_to_disk", "update_replay_watchlist"]
 
-ACTIVE_REPLAY_PLUGINS: tuple[str, ...] = ("dashboard", "kline", "sector", "amv", "intraday", "thermometer", "watchlist", "review", "news", "alert", "selection", "sim", "paper")
-DEFAULT_LOCKED_PLUGINS: list[str] = ["concept", "valuation", "ops", "daxiao"]
-_TIER_LABELS: dict[str, str] = {"full_fidelity": "满血20日", "campaign_65d": "65日战役", "dojo_2y": "2年道场", "online_eltdx": "在线全历史"}
 _FAST_LOCK = threading.RLock()
 _FAST_STATE_CACHE: dict[str, tuple[int, dict[str, Any]]] = {}
 _FAST_DIRTY_STEPS: dict[str, int] = {}
@@ -69,7 +67,7 @@ def sync_fast_state_to_disk(store: SimStore, uid: str) -> bool:
     with universe_lock(uid_s), _FAST_LOCK:
         hit = _FAST_STATE_CACHE.pop(uid_s, None)
         _FAST_DIRTY_STEPS.pop(uid_s, None)
-        if hit is not None and _state_disk_mtime_ns(store, uid_s) == hit[0] and hit[1].get("mode") == "tm_campaign" and not hit[1].get("archived"):
+        if hit is not None and _state_disk_mtime_ns(store, uid_s) == hit[0] and hit[1].get("mode") == "tm_campaign" and not hit[1].get("archived") and not is_replay_finished(hit[1]):
             store.save_universe(hit[1])
             return True
     return False
@@ -105,32 +103,6 @@ def _phase_of(time_hms: str, revealed: bool) -> tuple[str, str]:
     t = _norm_time_hms(time_hms, "08:30:00")
     return ("premarket", "盘前晨读") if t < "09:25:00" else (("open_auction", "集合竞价") if t < "09:30:00" else (("intraday", "盘中推演") if t < "15:00:00" else ("closed", "已收盘")))
 
-def _in_win(d8: str, win: dict[str, Any]) -> bool:
-    return bool(win.get("available") and win.get("start") and win.get("end") and win["start"] <= d8 <= win["end"])
-
-def _classify_date_tier(date8: str, windows: dict[str, Any]) -> tuple[str, str, bool, bool]:
-    d8, src = norm_date8(date8), windows.get("sources") or {}
-    has_news, has_rev = _in_win(d8, src.get("news") or {}), _in_win(d8, src.get("daily_review") or {})
-    if _in_win(d8, windows.get("full_fidelity") or {}):
-        return "full_fidelity", _TIER_LABELS["full_fidelity"], True, True
-    if _in_win(d8, windows.get("campaign_65d") or {}):
-        return "campaign_65d", _TIER_LABELS["campaign_65d"], has_news, True
-    if _in_win(d8, windows.get("dojo_2y") or {}):
-        return "dojo_2y", _TIER_LABELS["dojo_2y"], has_news, has_rev
-    tier = "online_eltdx" if (windows.get("online_eltdx") or {}).get("available") else "dojo_2y"
-    return tier, _TIER_LABELS[tier], has_news, has_rev
-
-def _next_trading_date(md: SimMarketData, cur_date8: str) -> str:
-    d8 = norm_date8(cur_date8)
-    if nxt := md.next_trading_date(d8):
-        return nxt
-    if (conn := _open_db(md, "track_pool.db")) is not None:
-        with contextlib.suppress(Exception), contextlib.closing(conn):
-            for tbl in ("sentiment", "kline"):
-                if (row := conn.execute(f"SELECT MIN(trade_date) FROM {tbl} WHERE trade_date > ?", (d8,)).fetchone()) and row[0]:
-                    return norm_date8(row[0])
-    return ""
-
 def _build_watchlist_doc_from_codes(codes: list[str], md: SimMarketData) -> dict[str, Any]:
     ts_now, seen, items = now_str(), set(), []
     for idx, raw in enumerate(codes or []):
@@ -163,56 +135,6 @@ def _sim_ctx_parts(md: SimMarketData, sim_ctx: SimContext) -> tuple[str, str, st
     hms, sid = _norm_time_hms(getattr(sim_ctx, "as_of_time", ""), "15:00:00"), str(getattr(sim_ctx, "session_id", None) or "default")
     w_daily = norm_date8(getattr(sim_ctx, "daily_watermark", "")) or (md.prev_trading_date(d8) if parse_hhmm(hms) < 1500 else d8)
     return d8, hms, sid, w_daily, f"{date8_to_iso(d8)} {hms}"
-
-# ------------------------------------------------------------ 窗口与预设战役生成
-
-def get_windows_and_presets(md: SimMarketData) -> dict[str, Any]:
-    windows = md.detect_data_windows()
-    ff, c65, d2y = windows.get("full_fidelity") or {}, windows.get("campaign_65d") or {}, windows.get("dojo_2y") or {}
-    all_dates, sent_by_date, amv_chg = md.list_trading_dates(), {}, []
-    if (conn_tp := _open_db(md, "track_pool.db")) is not None:
-        with contextlib.suppress(Exception), contextlib.closing(conn_tp):
-            if not all_dates:
-                all_dates = [d for (r0,) in conn_tp.execute("SELECT DISTINCT trade_date FROM sentiment ORDER BY trade_date ASC").fetchall() if (d := norm_date8(r0))]
-            cur = conn_tp.execute("SELECT trade_date, stage, zt_total, dt_total, height, up_cnt, down_cnt FROM sentiment WHERE ts='close' ORDER BY trade_date DESC LIMIT 200")
-            cols = [d[0] for d in (cur.description or [])]
-            for row in cur.fetchall():
-                rec = dict(zip(cols, row))
-                if d8 := norm_date8(rec.get("trade_date")):
-                    sent_by_date[d8] = rec
-    if (conn_amv := _open_db(md, "amv_board.db")) is not None:
-        with contextlib.suppress(Exception), contextlib.closing(conn_amv):
-            rows = list(reversed(conn_amv.execute("SELECT date, total FROM daily_total ORDER BY date DESC LIMIT 120").fetchall()))
-            amv_chg = [(norm_date8(rows[i][0]), (float(rows[i][1] or 0.0) / pv - 1.0) * 100.0) for i in range(1, len(rows)) if (pv := float(rows[i - 1][1] or 0.0)) > 0]
-    presets, used_dates = [], set()
-
-    def _add(pid: str, title: str, subtitle: str, d8: str, days: int, tags: list[str]) -> None:
-        if not (d8 := norm_date8(d8)) or d8 in used_dates:
-            return
-        tier, tlabel, has_news, has_rev = _classify_date_tier(d8, windows)
-        srow = sent_by_date.get(d8) or {}
-        used_dates.add(d8)
-        presets.append({"id": pid, "title": title, "subtitle": subtitle, "start_date": d8, "start_date_iso": date8_to_iso(d8), "campaign_days": days, "data_tier": tier, "tier_label": tlabel, "tags": tags, "sentiment_stage": str(srow.get("stage") or ""), "zt_total": srow.get("zt_total"), "dt_total": srow.get("dt_total"), "has_news": has_news, "has_review": has_rev})
-    if ff.get("available") and (ff_dates := [d for d in all_dates if ff["start"] <= d <= ff["end"]]):
-        idx_r = max(0, len(ff_dates) - 5)
-        _add("ff_recent_5d", "满血近端五日战役", "全要素 20 日窗口内（含时间戳快讯 + 日复盘 + 1m/5m），沉浸式连续 5 日实战推演。", ff_dates[idx_r], min(5, max(1, len(ff_dates) - idx_r)), ["满血20日", "含快讯", "综合实战"])
-        if ff_sents := [(d, sent_by_date[d]) for d in ff_dates if d in sent_by_date]:
-            hi_zt, lo_zt = max(ff_sents, key=lambda x: float(x[1].get("zt_total") or 0.0)), min(ff_sents, key=lambda x: float(x[1].get("zt_total") or 999.0))
-            _add("ff_climax_turn", "近端高潮分歧转折", f"涨停 {int(hi_zt[1].get('zt_total') or 0)} 家高潮窗口切入，考验高位兑现与分歧承接。", hi_zt[0], 5, ["满血20日", "高潮分歧"])
-            _add("ff_ice_rebound", "近端冰点情绪修复", f"涨停仅 {int(lo_zt[1].get('zt_total') or 0)} 家低位切入，考验恐慌控仓与次日反核节奏。", lo_zt[0], 5, ["满血20日", "冰点反核"])
-    scope = c65 if c65.get("available") else (d2y if d2y.get("available") else {})
-    if (scope_lo := scope.get("start")) and (scope_hi := scope.get("end")):
-        if scoped_amv := [(d, chg) for d, chg in amv_chg if scope_lo <= d <= scope_hi]:
-            big_drop, big_surge = min(scoped_amv, key=lambda x: x[1]), max(scoped_amv, key=lambda x: x[1])
-            _add("c65_amv_shock", "活跃市值剧震逃生战", f"全市场 AMV 单日异动 {big_drop[1]:+.2f}%，检验三道门风控与次日修复应对。", big_drop[0], 5, ["65日战役", "AMV剧震", "风控"])
-            _add("c65_amv_surge", "主线放量进攻战", f"全市场 AMV 单日拉升 {big_surge[1]:+.2f}%，检验主线启动追击与持仓格局。", big_surge[0], 5, ["65日战役", "放量进攻"])
-        if len(presets) < 6 and (scoped_s := [(d, s) for d, s in sent_by_date.items() if scope_lo <= d <= scope_hi]):
-            peak_dt = max(scoped_s, key=lambda x: float(x[1].get("dt_total") or 0.0))
-            _add("c65_panic_peak", "跌停潮退潮防御战", f"跌停 {int(peak_dt[1].get('dt_total') or 0)} 家极端退潮窗口，主练空仓克制与冰点抄底。", peak_dt[0], 5, ["65日战役", "退潮防御"])
-    if not presets and all_dates:
-        for i, d8 in enumerate((all_dates[-10:] if len(all_dates) > 10 else all_dates)[:4]):
-            _add(f"auto_day_{i + 1}", f"历史战役 {date8_to_iso(d8)}", "基于历史 1m/日线行情的多日连续推演。", d8, min(5, max(1, len(all_dates) - all_dates.index(d8))), ["历史回放"])
-    return {"windows": windows, "presets": presets[:6], "active_plugins": list(ACTIVE_REPLAY_PLUGINS), "locked_plugins": list(DEFAULT_LOCKED_PLUGINS)}
 
 # ------------------------------------------------------------ 会话视图装配
 
@@ -251,31 +173,40 @@ def build_replay_session_payload(state: dict[str, Any], store: SimStore, md: Sim
     cond_list = [{"cond_id": str(c.get("cond_id") or c.get("id") or ""), "ts_code": str(c.get("ts_code") or c.get("code") or ""), "type": str(c.get("type") or "stop_loss"), "side": str(c.get("side") or "SELL").upper(), "qty": int(c.get("qty") or 0), "trigger_price": c.get("trigger_price"), "status": str(c.get("status") or "ACTIVE")} for c in open_conds(state)]
     pend_list = [{"order_id": str(o.get("order_id") or ""), "ts_code": str(o.get("ts_code") or ""), "side": str(o.get("side") or "BUY").upper(), "qty": int(o.get("qty") or 0), "price": o.get("price"), "status": str(o.get("status") or "PENDING")} for o in (state.get("pending_orders") or []) if isinstance(o, dict) and str(o.get("status") or "PENDING").upper() in ("PENDING", "PARTIAL", "OPEN", "SUBMITTED")]
     acct = {"initial_cash": round(init_cash, 2), "equity": eq["equity"], "nav": eq["equity"], "cash": eq["cash"], "market_value": eq["market_value"], "day_pnl_pct": day_pnl_pct, "pnl_pct": ret_pct, "return_pct": ret_pct, "position_count": len(positions_list), "realized_pnl": round(float(state.get("realized_pnl") or 0.0), 2)}
+    fin = is_replay_finished(state)
+    rolled_from, start_notice = rm.get("auto_rolled_from"), rm.get("start_notice")
     return {
         "session_id": uid, "uid": uid, "name": str(state.get("name") or uid), "mode": "tm_campaign", "as_of_date": d8, "as_of_date_iso": date8_to_iso(d8), "as_of_time": hms, "trade_date": d8, "sim_time": hms,
-        "phase": phase, "phase_label": phase_label, "reveal": revealed, "revealed": revealed, "can_next_day": revealed and has_next and day_index < campaign_days, "has_next_trading_day": has_next,
+        "phase": phase, "phase_label": phase_label, "reveal": revealed, "revealed": revealed, "finished": fin, "readonly": fin,
+        "can_next_day": (not fin) and revealed and has_next and day_index < campaign_days, "has_next_trading_day": has_next,
         "data_tier": tier, "window_tier": tier, "tier_label": tier_label, "window_label": tier_label, "locked_plugins": [p for p in (rm.get("locked_plugins") or DEFAULT_LOCKED_PLUGINS) if p not in ("alert", "selection", "event")],
         "news_available": bool(rm.get("news_available", False)), "review_available": bool(rm.get("review_available", False)), "start_date": str(rm.get("start_date") or d8), "day_index": day_index, "campaign_days": campaign_days,
         "equity": eq["equity"], "nav": eq["equity"], "cash": eq["cash"], "market_value": eq["market_value"], "pnl_pct": ret_pct, "return_pct": ret_pct, "day_pnl_pct": day_pnl_pct,
         "pos_count": len(positions_list), "position_count": len(positions_list), "positions": positions_list, "cond_orders": cond_list, "pending_orders": pend_list, "account": acct,
         "watchlist": wl_rows, "watchlist_codes": wl_codes, "premarket_note": pm_notes.get(d8) if isinstance(pm_notes, dict) else None,
         "breakpoints": list(rm.get("breakpoints") or []), "day_history": list(rm.get("day_history") or []), "reveal_data": rm.get("reveal_data") if revealed else None, "preload": _preload.get_preload_status(uid),
+        **({"auto_rolled_from": rolled_from} if rolled_from else {}),
+        **({"notice": start_notice} if (start_notice and day_index == 1 and hms == "08:30:00" and not revealed) else {}),
     }
 
-def _resolve_replay_state(store: SimStore, session_id: str | None = None) -> dict[str, Any] | None:
+def _resolve_replay_state(store: SimStore, session_id: str | None = None, *, include_finished: bool = False) -> dict[str, Any] | None:
     if not (uid_hint := _resolve_replay_uid(store, session_id=session_id)):
         return None
     with _FAST_LOCK:
         if (hit := _FAST_STATE_CACHE.get(uid_hint)) is not None:
             if _state_disk_mtime_ns(store, uid_hint) == hit[0] and hit[1].get("mode") == "tm_campaign" and not hit[1].get("archived"):
-                return _clone_state(hit[1])
+                return None if (not include_finished and is_replay_finished(hit[1])) else _clone_state(hit[1])
             _pop_fast(uid_hint)
     st = store.get_universe(uid_hint)
-    return st if (st and st.get("mode") == "tm_campaign" and not st.get("archived")) else None
+    if not (st and st.get("mode") == "tm_campaign" and not st.get("archived")):
+        return None
+    return None if (not include_finished and is_replay_finished(st)) else st
 
 def _require_replay_state(store: SimStore, session_id: str | None = None) -> dict[str, Any]:
-    if (st := _resolve_replay_state(store, session_id=session_id)) is None:
+    if (st := _resolve_replay_state(store, session_id=session_id, include_finished=True)) is None:
         raise KeyError("当前无活跃时光机战役会话")
+    if is_replay_finished(st):
+        raise ReplayFinishedError(str(st.get("uid") or session_id or ""))
     return st
 
 def get_active_replay(store: SimStore, md: SimMarketData, session_id: str | None = None) -> dict[str, Any] | None:
@@ -290,9 +221,8 @@ def _prewarm_day_best_effort(store: SimStore, md: SimMarketData, uid: str, d8: s
         with contextlib.suppress(Exception):
             md.prewarm_day(uid, d8, watch_codes=watch_codes)
 
-def start_campaign(store: SimStore, md: SimMarketData, *, start_date: str, campaign_days: int = 5, initial_cash: float = DEFAULT_INITIAL_CASH, name: str | None = None, watchlist: list[str] | None = None, preload_half: str = "full", set_active: bool = True, uid: str | None = None, meta: dict[str, Any] | None = None) -> tuple[dict[str, Any], dict[str, Any]]:
-    if not (d8 := norm_date8(start_date)):
-        raise ValueError(f"非法起始日期: {start_date!r}（需 YYYYMMDD）")
+def start_campaign(store: SimStore, md: SimMarketData, *, start_date: str, campaign_days: int = 5, initial_cash: float = DEFAULT_INITIAL_CASH, name: str | None = None, watchlist: list[str] | None = None, preload_half: str = "full", set_active: bool = True, uid: str | None = None, meta: dict[str, Any] | None = None, strict_date: bool = False) -> tuple[dict[str, Any], dict[str, Any]]:
+    d8, rolled_from, start_notice = resolve_replay_start_date(md, start_date, strict_date=bool(strict_date))
     if set_active and (prev_active := store.get_active_universe("replay")) is not None:
         prev_uid = str(prev_active.get("uid") or "")
         with universe_lock(prev_uid):
@@ -304,7 +234,12 @@ def start_campaign(store: SimStore, md: SimMarketData, *, start_date: str, campa
     if not wl_codes and (prev_d8 := md.prev_trading_date(d8)) and (conn_amv := _open_db(md, "amv_board.db")) is not None:
         with contextlib.suppress(Exception), contextlib.closing(conn_amv):
             wl_codes = list(dict.fromkeys(ts for (sc,) in conn_amv.execute("SELECT stock_code FROM stock_top WHERE date = ? ORDER BY amt DESC LIMIT 5", (date8_to_iso(prev_d8),)).fetchall() if (ts := normalize_ts_code(str(sc or "")))))
-    replay_meta = {"start_date": d8, "campaign_days": max(1, min(30, int(campaign_days or 5))), "day_index": 1, "revealed": False, "data_tier": tier, "tier_label": tier_label, "news_available": has_news, "review_available": has_rev, "locked_plugins": list(DEFAULT_LOCKED_PLUGINS), "day_start_equity": round(float(initial_cash), 2), "breakpoints": [], "seen_breakpoints": [], "day_history": [], "reveal_data": None}
+    replay_meta = {
+        "start_date": d8, "campaign_days": max(1, min(30, int(campaign_days or 5))), "day_index": 1, "revealed": False, "finished": False,
+        "data_tier": tier, "tier_label": tier_label, "news_available": has_news, "review_available": has_rev, "locked_plugins": list(DEFAULT_LOCKED_PLUGINS),
+        "day_start_equity": round(float(initial_cash), 2), "breakpoints": [], "seen_breakpoints": [], "day_history": [], "reveal_data": None,
+        **({"auto_rolled_from": rolled_from, "start_notice": start_notice} if rolled_from else {}),
+    }
     state = store.create_universe(name=str(name or f"时光战役 {date8_to_iso(d8)}").strip(), mode="tm_campaign", uid=uid, initial_cash=initial_cash, trade_date=d8, sim_time="08:30:00", meta={**(meta if isinstance(meta, dict) else {}), "replay": replay_meta}, set_active=bool(set_active))
     state["watchlist"] = wl_codes
     state = store.save_universe(state)
@@ -504,6 +439,8 @@ def _mark_cond_trig(state: dict[str, Any], cid: str, ts_str: str, trig_line: flo
         co["status"], co["triggered_at"], co["triggered_threshold"] = "TRIGGERED", ts_str, (trig_line if trig_line is not None else co.get("triggered_threshold"))
 
 def _process_pending_and_conds(state: dict[str, Any], store: SimStore, md: SimMarketData, d8: str, hms: str, *, prev_hms: str | None = None) -> list[dict[str, Any]]:
+    if not is_replay_trading_date(md, d8):
+        return []
     uid, iso = str(state["uid"]), date8_to_iso(d8)
     prev_hm, final_hm = (parse_hhmm(prev_hms) if prev_hms is not None else None), parse_hhmm(hms)
     if final_hm >= 925:
@@ -638,6 +575,8 @@ def _process_pending_and_conds(state: dict[str, Any], store: SimStore, md: SimMa
 def step_campaign(store: SimStore, md: SimMarketData, *, session_id: str | None = None, minutes: int | None = None, delta_min: int | None = None, target_time: str | None = None, step: str | None = None, ignore_breakpoints: bool = False, fast: bool = False, auto_pause: bool | str | None = None, news_popup_mode: str | None = None, news_auto_pause: str | bool | None = None) -> dict[str, Any]:
     st = _require_replay_state(store, session_id=session_id)
     uid, rm, d8, prev_hms = str(st["uid"]), st.setdefault("meta", {}).setdefault("replay", {}), norm_date8(st.get("trade_date")), _norm_time_hms(st.get("sim_time"), "08:30:00")
+    if not is_replay_trading_date(md, d8):
+        raise ReplayCalendarError(f"non_trading_day: 当前战役日期 {date8_to_iso(d8)}（{d8}）为非交易日，禁止步进进入盘中", error_code="non_trading_day", start_date=d8, next_trading_day=_next_trading_date(md, d8) or None)
     planned_hms, _ = advance_trading_time(prev_hms, step=step, minutes=minutes if minutes is not None else delta_min, target_time=target_time, min_hm=830, jump_targets=_SESSION_JUMP_TARGETS)
     planned_hm, prev_hm, focus_c6, raw_seen = parse_hhmm(planned_hms), parse_hhmm(prev_hms), _replay_news.focus_codes6_for_state(st), [int(x) for x in (rm.get("seen_breakpoints") or []) if isinstance(x, (int, str)) and str(x).isdigit()]
     seen_bps, news_prev, bp_hit, bp_msg, bp_events, final_hms, news_auto_paused = {prev_hm, *raw_seen}, (f"{prev_hms[:5]}:59" if prev_hm in raw_seen else prev_hms), False, "", [], planned_hms, False
@@ -713,10 +652,11 @@ def reveal_campaign(store: SimStore, md: SimMarketData, *, session_id: str | Non
     if parse_hhmm(prev_sim_t) < 1500:
         st["sim_time"] = "15:00:00"
         _process_pending_and_conds(st, store, md, d8, "15:00:00", prev_hms=prev_sim_t)
+    eff_sim_t = _norm_time_hms(st.get("sim_time"), "15:00:00")
     marks = _mark_prices_for_state(st, md, sync_d8=d8)
     eq, execs, decs = compute_equity(st, marks), store.load_executions(uid), store.load_decisions(uid)
     today_execs, today_decs = [e for e in execs if norm_date8(e.get("trade_date")) == d8], [d for d in decs if norm_date8(d.get("trade_date")) == d8]
-    rts = _analytics.build_round_trips(execs, decs, price_series_fn=make_price_series_fn(md, limit=260, session_id=uid, as_of_date=d8, as_of_time="15:00:00"), max_date=norm_date8(d8), max_time="15:00:00")
+    rts = _analytics.build_round_trips(execs, decs, price_series_fn=make_price_series_fn(md, limit=260, session_id=uid, as_of_date=d8, as_of_time=eff_sim_t), max_date=norm_date8(d8), max_time=eff_sim_t)
     summary = _analytics.compute_summary(st, execs, decs, rts)
     pm_note = (st.get("premarket_notes") or {}).get(d8)
     cnt = pm_note.get("content") if isinstance(pm_note, dict) else None
@@ -732,7 +672,7 @@ def reveal_campaign(store: SimStore, md: SimMarketData, *, session_id: str | Non
             "tilt_score": (summary.get("tiltmeter") or {}).get("current_score", 0.0),
             "postmortem_markdown": _analytics.generate_postmortem_markdown(st, summary, rts, premarket_note=pm_text),
         },
-        "right_pane": {"daily_review": md.get_daily_review(d8, as_of_date=d8, as_of_time="15:00:00"), "six_grid": {k: close_env.get(k) for k in ("regime", "position_cap", "sentiment", "panic_breadth", "gate_status")} | {"top_sectors": close_env.get("top_sectors") or []}},
+        "right_pane": {"daily_review": md.get_daily_review(d8, as_of_date=d8, as_of_time=eff_sim_t), "six_grid": {k: close_env.get(k) for k in ("regime", "position_cap", "sentiment", "panic_breadth", "gate_status")} | {"top_sectors": close_env.get("top_sectors") or []}},
     }
     rm["revealed"], rm["reveal_data"] = True, reveal_data
     st = store.save_universe(st)
@@ -761,19 +701,27 @@ def next_day_campaign(store: SimStore, md: SimMarketData, *, session_id: str | N
 
 @_locked_replay_uid
 def stop_campaign(store: SimStore, *, session_id: str | None = None, md: SimMarketData | None = None, set_active: bool = True) -> dict[str, Any]:
-    st = _resolve_replay_state(store, session_id=session_id) if (set_active or (session_id and session_id != "active")) else None
-    if stopped_uid := (str(st["uid"]) if st else None):
+    st = _resolve_replay_state(store, session_id=session_id, include_finished=True) if (set_active or (session_id and session_id != "active")) else None
+    stopped_uid = str(st["uid"]) if st else None
+    already_stopped = False
+    if st is not None and stopped_uid:
         with _FAST_LOCK:
-            if stopped_uid in _FAST_STATE_CACHE:
-                with contextlib.suppress(Exception):
-                    store.save_universe(st)  # type: ignore[arg-type]
-                _pop_fast(stopped_uid)
+            if (fast_hit := _FAST_STATE_CACHE.pop(stopped_uid, None)) is not None and _state_disk_mtime_ns(store, stopped_uid) == fast_hit[0]:
+                st = fast_hit[1]
+            _FAST_DIRTY_STEPS.pop(stopped_uid, None)
+        already_stopped = is_replay_finished(st)
+        if not already_stopped:
+            fin_ts = f"{date8_to_iso(norm_date8(st.get('trade_date')))} {_norm_time_hms(st.get('sim_time'), '15:00:00')}".strip()
+            mark_replay_finished(st, fin_ts or now_str())
+            with contextlib.suppress(Exception):
+                store.save_universe(st)
         if md is not None:
             md.clear_mem_cache(stopped_uid)
         _preload.clear_session_preload(stopped_uid)
         _replay_news.clear_replay_news_session(stopped_uid)
-    if set_active: store.set_active_universe("replay", None)
-    return {"stopped_uid": stopped_uid, "active": False}
+    if set_active or (stopped_uid and store.get_index().get("active_replay_id") == stopped_uid):
+        store.set_active_universe("replay", None)
+    return {"stopped_uid": stopped_uid, "active": False, "finished": bool(stopped_uid), "already_stopped": already_stopped}
 
 @_locked_replay_uid
 def update_replay_watchlist(store: SimStore, md: SimMarketData, *, session_id: str | None = None, action: str = "add", ts_code: str | None = None, codes: list[str] | None = None) -> dict[str, Any]:
@@ -797,19 +745,6 @@ def _make_bar_obj(d8: str, hhmm: int | None, o: float, h: float, l: float, c: fl
     dt = _dt.datetime.strptime(f"{d8} {hhmm // 100:02d}:{hhmm % 100:02d}", "%Y%m%d %H:%M") if hhmm is not None else _dt.datetime.strptime(d8, "%Y%m%d")
     fo, fh, fl, fc, fv = float(o), float(h), float(l), float(c), float(vol_lots)
     return types.SimpleNamespace(time=dt, open=fo, high=fh, low=fl, close=fc, open_price=fo, high_price=fh, low_price=fl, close_price=fc, volume_lots=fv, volume=fv * 100.0, amount=float(amount), prev_close=prev_close)
-
-def _synth_depth_record(ts_code: str, pack: dict[str, Any]) -> Any | None:
-    if (last := pack.get("last_price")) is None or float(last) <= 0:
-        return None
-    px, pre, tbar = float(last), float(pack.get("prev_close") or last), pack.get("today_bar") or {}
-    o, h, l = float(tbar.get("open") or px), float(tbar.get("high") or px), float(tbar.get("low") or px)
-    vol_lots = int(round(float(tbar.get("vol_lots") or (float(tbar.get("volume") or 0.0) / 100.0))))
-    lim_up, lim_dn, tk, dec = pack.get("limit_up"), pack.get("limit_down"), tick_size(ts_code), price_decimals(ts_code)
-    eps, base_vol = tk * 0.5, (max(20, int(vol_lots * 0.015)) if vol_lots > 0 else 120)
-    sealed_up, sealed_dn = bool(lim_up is not None and px >= float(lim_up) - eps and l >= float(lim_up) - eps), bool(lim_dn is not None and px <= float(lim_dn) + eps and h <= float(lim_dn) + eps)
-    buy_levels = [] if sealed_dn else [types.SimpleNamespace(price=bp, volume=base_vol + i * 30) for i in range(5) if not (lim_dn is not None and (bp := round_price(max(tk, px - i * tk), ts_code, decimals=dec)) < float(lim_dn) - eps)]
-    sell_levels = [] if sealed_up else [types.SimpleNamespace(price=sp, volume=base_vol + i * 25) for i in range(5) if not (lim_up is not None and (sp := round_price(px + (i + 1) * tk, ts_code, decimals=dec)) > float(lim_up) + eps)]
-    return types.SimpleNamespace(last_price=round(px, dec), last_close_price=round(pre, dec), pre_close_price=round(pre, dec), open_price=round(o, dec), high_price=round(h, dec), low_price=round(l, dec), total_hand=vol_lots, current_hand=max(1, int(vol_lots * 0.005)) if vol_lots > 0 else 0, outer_disc=vol_lots // 2, inside_dish=vol_lots - vol_lots // 2, update_time_raw=parse_hhmm(pack.get("as_of_time") or "15:00") * 100, buy_levels=buy_levels, sell_levels=sell_levels)
 
 def _compute_atr14_ma5(bars: list[dict[str, Any]]) -> dict[str, float | None]:
     if not bars:
@@ -847,7 +782,7 @@ def _build_amv_live_replay(store: SimStore, md: SimMarketData, sim_ctx: SimConte
     base_amv = float(reg_amv) if reg_amv is not None else None
     cur_amv = round(base_amv * (1.0 + (amv_pct or 0.0) / 100.0), 2) if base_amv is not None else None
     holdings = []
-    if (st := _resolve_replay_state(store, session_id=sim_ctx.session_id)) is not None:
+    if (st := _resolve_replay_state(store, session_id=sim_ctx.session_id, include_finished=bool(sim_ctx.session_id and sim_ctx.session_id != "active"))) is not None:
         for code, pos in (st.get("positions") or {}).items():
             if not isinstance(pos, dict) or int(pos.get("qty") or 0) <= 0:
                 continue
@@ -968,15 +903,24 @@ def _build_panic_live_replay(md: SimMarketData, store_doc: dict[str, Any] | None
     return _ret(dict(hist_before[-1]), hist_before, intraday_pts, "close", False, "store") if hist_before else {"ok": False, "error": "no_data", "asof": asof_str}
 
 def _query_free_float(md: SimMarketData, ts: str, w_daily: str) -> float | None:
-    if (conn_a := _open_db(md, "amv_board.db")) is None:
-        return None
-    with contextlib.suppress(Exception), contextlib.closing(conn_a):
-        if (row := conn_a.execute("SELECT sh FROM stock_state WHERE stock = ? AND date <= ? ORDER BY date DESC LIMIT 1", (ts.split(".")[0], date8_to_iso(w_daily))).fetchone()) and row[0]:
-            return float(row[0])
+    if (conn_a := _open_db(md, "amv_board.db")) is not None:
+        with contextlib.suppress(Exception), contextlib.closing(conn_a):
+            if (row := conn_a.execute("SELECT sh FROM stock_state WHERE stock = ? AND date <= ? ORDER BY date DESC LIMIT 1", (ts.split(".")[0], date8_to_iso(w_daily))).fetchone()) and row[0] and float(row[0]) > 0:
+                return float(row[0])
+    if (conn_t := _open_db(md, "track_pool.db")) is not None:
+        with contextlib.suppress(Exception), contextlib.closing(conn_t):
+            for sql, prm in (
+                ("SELECT float_shares FROM float_shares_events WHERE ts_code = ? AND eff_date <= ? AND float_shares > 0 ORDER BY eff_date DESC LIMIT 1", (ts, w_daily)),
+                ("SELECT prev_float FROM float_shares_events WHERE ts_code = ? AND eff_date > ? AND prev_float > 0 ORDER BY eff_date ASC LIMIT 1", (ts, w_daily)),
+                ("SELECT float_shares FROM float_anchor WHERE ts_code = ? AND substr(checked_at, 1, 8) <= ? AND float_shares > 0 LIMIT 1", (ts, w_daily)),
+            ):
+                if (row := conn_t.execute(sql, prm).fetchone()) and row[0] and float(row[0]) > 0:
+                    return float(row[0])
     return None
 
 def register_sim_hooks(ctx: Any, store: SimStore, md: SimMarketData) -> dict[str, Any]:
     """注册 Core 0.4.0 全部时光机钩子（含 sim.alert_flow_read），返回钩子字典便于测试。"""
+    _ro_state = lambda sid_val: _resolve_replay_state(store, session_id=sid_val, include_finished=bool(sid_val and sid_val != "active"))
 
     def clock_resolve(params_or_headers: Any, query: Any = None) -> SimContext | None:
         if query is not None:
@@ -988,7 +932,7 @@ def register_sim_hooks(ctx: Any, store: SimStore, md: SimMarketData) -> dict[str
             get_p = lambda *ks: str(next((p[k] for k in ks if p.get(k) not in (None, "")), "")).strip()
             sid, sdate, stime, srev, sblind = get_p("session_id", "X-Sim-Session", "x-sim-session"), get_p("as_of_date", "X-Sim-Date", "x-sim-date"), get_p("as_of_time", "X-Sim-Time", "x-sim-time"), get_p("reveal", "X-Sim-Reveal", "x-sim-reveal"), get_p("blind", "X-Sim-Blind", "x-sim-blind")
         truthy = lambda v: v.lower() in ("1", "true", "yes", "on")
-        if sid and (st := _resolve_replay_state(store, session_id=sid)) is not None:
+        if sid and (st := _ro_state(sid)) is not None:
             rm = (st.get("meta") or {}).get("replay") or {}
             if d8 := (norm_date8(sdate) or norm_date8(st.get("trade_date"))):
                 st_hms = _norm_time_hms(st.get("sim_time"), "08:30:00")
@@ -998,7 +942,8 @@ def register_sim_hooks(ctx: Any, store: SimStore, md: SimMarketData) -> dict[str
     _stock_aux_cache: dict[tuple[str, str, str, str], dict[str, Any]] = {}
 
     def _replay_elapsed_minutes(hms_str: str) -> int:
-        if (hm := parse_hhmm(hms_str)) < 930: return 0
+        if (hm := parse_hhmm(hms_str)) < 925: return 0
+        if hm < 930: return 1
         m = (hm // 100) * 60 + (hm % 100)
         return max(1, m - 570) if m <= 690 else (120 if m < 780 else min(240, 120 + (m - 780)))
 
@@ -1017,7 +962,8 @@ def register_sim_hooks(ctx: Any, store: SimStore, md: SimMarketData) -> dict[str
             hist = md.get_daily_bars(ts, d8, limit=6, adjust="qfq_at_asof", strict_before=True, session_id=sid)
             prev_c = float(hist[-1].get("close") or hist[-1].get("raw_close") or 0.0) if hist else None
             lu, ld = calc_limit_prices(prev_c, ts, md.get_stock_name(ts)) if (prev_c and prev_c > 0) else (None, None)
-            val = {"avg5": round(sum(float(b.get("volume") or 0.0) / 100.0 for b in hist[-5:]) / 5.0, 2) if len(hist) >= 5 else None, "circ": _query_free_float(md, ts, w_daily), "limit_up": lu, "limit_down": ld}
+            lots5 = [v / 100.0 for b in hist[-5:] if (v := float(b.get("volume") or 0.0)) > 0]
+            val = {"avg5": round(sum(lots5) / len(lots5), 2) if lots5 else None, "circ": _query_free_float(md, ts, w_daily), "limit_up": lu, "limit_down": ld}
             if len(_stock_aux_cache) > 2048:
                 _stock_aux_cache.clear()
             _stock_aux_cache[ck] = val
@@ -1033,7 +979,7 @@ def register_sim_hooks(ctx: Any, store: SimStore, md: SimMarketData) -> dict[str
             elif raw_codes is not None:
                 code_list = list(dict.fromkeys(c for x in raw_codes if (c := _glb_to_ts(x))))
             else:
-                st = _resolve_replay_state(store, session_id=sim_ctx.session_id)
+                st = _ro_state(sim_ctx.session_id)
                 code_list = list(dict.fromkeys(c for x in (list((st.get("positions") or {}).keys()) + list(st.get("watchlist") or []) if st else []) if (c := _glb_to_ts(x))))[:40]
             br_pack = md.get_breadth_880_replay(d8, hms, session_id=sid) if any(c in ("880005.SH", "880006.SH") for c in code_list) else None
             if normal_codes := [c for c in code_list if c not in ("880005.SH", "880006.SH")]:
@@ -1055,22 +1001,35 @@ def register_sim_hooks(ctx: Any, store: SimStore, md: SimMarketData) -> dict[str
                 out_q[ts] = {"code": ts, "price": px_r, "last": px_r, "pre_close": round(float(pre), 4) if pre else None, "pct": calc_return_pct(float(px), float(pre)) if has_pre else None, "change_pct": round((float(px) - float(pre)) / float(pre) * 100.0, 4) if has_pre else None, "pct_5m": pct_5m, "pct_5m_source": "sim:1m" if pct_5m is not None else None, "open": tbar.get("open"), "high": tbar.get("high"), "low": tbar.get("low"), "volume": vol_lots, "vol_avg20": md.compute_vol_avg20_lots(ts, d8, session_id=sid), "amount": tbar.get("amount"), "quote_time": hms, "asof": asof_s, "source": "sim:replay"}
             return {"trade_date": d8, "asof": asof_s, "phase": _live_quote_phase(hms), "frozen_close": parse_hhmm(hms) >= 1500, "source": "sim:replay", "count": len(out_q), "quotes": out_q}
         if method == "depth":
-            return _synth_depth_record(ts0, md.get_bars_with_intraday_synthesis(ts0, d8, hms, limit=5, adjust="qfq_at_asof", session_id=sid)) if ts0 else None
+            return _synth_depth_record(ts0, md.get_bars_with_intraday_synthesis(ts0, d8, hms, limit=5, adjust="qfq_at_asof", session_id=sid), hms=hms, is_trading_day=is_replay_trading_date(md, d8)) if ts0 else None
         if method == "stock_aux":
             return _cached_stock_aux(ts0)
         if method == "order_metrics":
             return _compute_atr14_ma5(md.get_daily_bars(ts0, w_daily, limit=35, adjust="qfq_at_asof", session_id=sid)) if ts0 else {"atr14": None, "ma5": None}
         if method == "order_quote":
-            if not ts0 or (rec := _synth_depth_record(ts0, pack := md.get_bars_with_intraday_synthesis(ts0, d8, hms, limit=35, adjust="qfq_at_asof", session_id=sid))) is None:
+            if not ts0:
                 return {}
+            is_td = is_replay_trading_date(md, d8)
+            if (rec := _synth_depth_record(ts0, pack := md.get_bars_with_intraday_synthesis(ts0, d8, hms, limit=35, adjust="qfq_at_asof", session_id=sid), hms=hms, is_trading_day=is_td)) is None:
+                return {"code": ts0, "last": None, "pre_close": None, "open": None, "change": None, "change_pct": None, "high": None, "low": None, "limit_up": None, "limit_down": None, "quote_time": hms, "asks": [], "bids": [], "stats": {"total_vol": 0, "now_vol": 0, "outer": 0, "inner": 0, "turnover": None, "vol_ratio": None}, "ticks": [], "asof": asof_s, "source": "sim:replay", "src": "sim:replay", "fresh": False, "stale_reason": "non_trading_day" if not is_td else "no_price_data", "atr14": None, "ma5": None}
+            is_fresh, stale_reason = bool(getattr(rec, "fresh", True)), str(getattr(rec, "stale_reason", "") or "")
             metrics, pre, last = _compute_atr14_ma5(pack.get("bars") or []), pack.get("prev_close"), float(rec.last_price)
-            ch = round(last - float(pre), 3) if pre else None
+            ch = round(last - float(pre), 3) if (is_fresh and pre) else None
             aux = _cached_stock_aux(ts0)
             total_h = int(rec.total_hand or 0)
-            turnover = round(total_h * 10000.0 / float(aux["circ"]), 2) if (aux.get("circ") and float(aux["circ"]) > 0 and total_h > 0) else None
+            turnover = round(total_h * 10000.0 / float(aux["circ"]), 2) if (is_fresh and aux.get("circ") and float(aux["circ"]) > 0 and total_h > 0) else None
             em = _replay_elapsed_minutes(hms)
-            vol_ratio = round((total_h / float(em)) / (float(aux["avg5"]) / 240.0), 3) if (aux.get("avg5") and float(aux["avg5"]) > 0 and total_h > 0 and em > 0) else None
-            return {"code": ts0, "last": last, "pre_close": round(float(pre), 3) if pre else None, "change": ch, "change_pct": round(ch / float(pre) * 100.0, 3) if (ch is not None and pre and float(pre) > 0) else None, "high": rec.high_price, "low": rec.low_price, "limit_up": pack.get("limit_up"), "limit_down": pack.get("limit_down"), "quote_time": hms, "asks": [{"price": lv.price, "vol": lv.volume} for lv in rec.sell_levels], "bids": [{"price": lv.price, "vol": lv.volume} for lv in rec.buy_levels], "stats": {"total_vol": rec.total_hand, "now_vol": rec.current_hand, "outer": rec.outer_disc, "inner": rec.inside_dish, "turnover": turnover, "vol_ratio": vol_ratio}, "ticks": [], "asof": asof_s, "source": "sim:replay", "src": "sim:replay", "fresh": True, "atr14": metrics["atr14"], "ma5": metrics["ma5"]}
+            vol_ratio = round((total_h / float(em)) / (float(aux["avg5"]) / 240.0), 3) if (is_fresh and aux.get("avg5") and float(aux["avg5"]) > 0 and total_h > 0 and em > 0) else None
+            return {
+                "code": ts0, "last": last, "pre_close": round(float(pre), 3) if pre else None, "open": rec.open_price,
+                "change": ch, "change_pct": round(ch / float(pre) * 100.0, 3) if (ch is not None and pre and float(pre) > 0) else None,
+                "high": rec.high_price, "low": rec.low_price, "limit_up": pack.get("limit_up"), "limit_down": pack.get("limit_down"), "quote_time": hms,
+                "asks": [{"price": lv.price, "vol": lv.volume} for lv in rec.sell_levels], "bids": [{"price": lv.price, "vol": lv.volume} for lv in rec.buy_levels],
+                "stats": {"total_vol": rec.total_hand, "now_vol": rec.current_hand, "outer": rec.outer_disc, "inner": rec.inside_dish, "turnover": turnover, "vol_ratio": vol_ratio},
+                "ticks": [], "asof": asof_s, "source": "sim:replay", "src": "sim:replay", "fresh": is_fresh,
+                **({"stale_reason": stale_reason} if (not is_fresh and stale_reason) else {}),
+                "atr14": metrics["atr14"], "ma5": metrics["ma5"],
+            }
         if method == "minute_bars":
             if not ts0:
                 return []
@@ -1114,15 +1073,15 @@ def register_sim_hooks(ctx: Any, store: SimStore, md: SimMarketData) -> dict[str
             return None
         d8, hms, sid, w_daily, asof_s = parts
         if name == "focus_levels":
-            st = _resolve_replay_state(store, session_id=sim_ctx.session_id)
+            st = _ro_state(sim_ctx.session_id)
             raw_c = (list(st.get("watchlist") or []) + [k for k, v in (st.get("positions") or {}).items() if isinstance(v, dict) and int(v.get("qty") or 0) > 0]) if st else []
             seen_c = list(dict.fromkeys(c for x in raw_c if (c := normalize_ts_code(str(x or "")))))
             return {"meta": {"replay": True, "as_of": asof_s}, "items": [{"code": c, "name": md.get_stock_name(c) or c} for c in seen_c]}
         if name == "alert_plan_persistent":
-            st = _resolve_replay_state(store, session_id=sim_ctx.session_id)
+            st = _ro_state(sim_ctx.session_id)
             return _load_sim_alerts(store, str(st["uid"]), d8, hms) if st is not None else _empty_sim_alerts_doc(d8, hms)
         if name in ("selection_pool", "selection_filter"):
-            if (st := _resolve_replay_state(store, session_id=sim_ctx.session_id)) is not None and isinstance(sb := _read_json_ro(_sandbox_path(store, str(st["uid"]), name)), dict):
+            if (st := _ro_state(sim_ctx.session_id)) is not None and isinstance(sb := _read_json_ro(_sandbox_path(store, str(st["uid"]), name)), dict):
                 return sb
             return {} if name == "selection_filter" else {"meta": {"schema_version": "2.0.0", "document_type": "selection_pool", "updated_at": asof_s, "source": "sim:replay"}, "current": "", "pools": {}}
         if name == "amv_live":
@@ -1130,12 +1089,12 @@ def register_sim_hooks(ctx: Any, store: SimStore, md: SimMarketData) -> dict[str
         if name == "intraday":
             return _build_intraday_panel_replay(md, sim_ctx)
         if name == "selection_latest":
-            st = _resolve_replay_state(store, session_id=sim_ctx.session_id)
+            st = _ro_state(sim_ctx.session_id)
             return md.build_replay_selection_stocks(d8, hms, session_id=sid, watch_codes=list(st.get("watchlist") or []) if st else [])
         if name == "etf_snapshot_latest":
             return md.build_replay_selection_etfs(d8, hms, session_id=sid)
         if name == "watchlist":
-            if (st := _resolve_replay_state(store, session_id=sim_ctx.session_id)) is None:
+            if (st := _ro_state(sim_ctx.session_id)) is None:
                 return _build_watchlist_doc_from_codes([], md)
             return sb if isinstance(sb := _read_json_ro(_sandbox_path(store, st["uid"], "watchlist")), dict) else _build_watchlist_doc_from_codes(list(st.get("watchlist") or []), md)
         if name == "watchlist_quotes":
@@ -1165,11 +1124,11 @@ def register_sim_hooks(ctx: Any, store: SimStore, md: SimMarketData) -> dict[str
 
     def sim_state_json(name: str, sim_ctx: SimContext) -> dict[str, Any] | None:
         if name != "ui_notes": return None
-        if (st := _resolve_replay_state(store, session_id=sim_ctx.session_id)) is None: return {"notes": []}
+        if (st := _ro_state(sim_ctx.session_id)) is None: return {"notes": []}
         return doc if isinstance(doc := _read_json_ro(_sandbox_path(store, st["uid"], "ui_notes")), dict) else {"notes": []}
 
     def sim_write_sandbox(kind: str, name: str, payload: Any, sim_ctx: SimContext) -> Any:
-        if (st := _resolve_replay_state(store, session_id=sim_ctx.session_id)) is None: return None
+        if (st := _resolve_replay_state(store, session_id=sim_ctx.session_id, include_finished=False)) is None: return None
         uid, d8 = str(st["uid"]), norm_date8(sim_ctx.as_of_date) or norm_date8(st.get("trade_date"))
         hms = _norm_time_hms(sim_ctx.as_of_time, _norm_time_hms(st.get("sim_time"), "09:30:00"))
         if name in ("watchlist", "alert_plan", "selection_pool", "selection_filter") and kind in ("panel_write", "panel_lock"):
@@ -1189,7 +1148,7 @@ def register_sim_hooks(ctx: Any, store: SimStore, md: SimMarketData) -> dict[str
 
     def sim_alert_flow_read(sim_ctx_or_n: Any = None, n: int = 200, trade_date: str | None = None) -> list[dict[str, Any]]:
         is_int = isinstance(sim_ctx_or_n, int) and not isinstance(sim_ctx_or_n, bool)
-        st = _resolve_replay_state(store, session_id=None if is_int else getattr(sim_ctx_or_n, "session_id", None))
+        st = _ro_state(None if is_int else getattr(sim_ctx_or_n, "session_id", None))
         return _read_sim_alert_flow(store, str(st["uid"]), n=int((sim_ctx_or_n if is_int else n) or 200), trade_date=trade_date) if st is not None else []
 
     def sim_kline_intraday_bar(ts_code: str, sim_ctx: SimContext) -> dict[str, Any]:
