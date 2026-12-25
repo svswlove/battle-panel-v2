@@ -98,10 +98,11 @@ function buildCorridorHtml(corridor) {
 function buildHbarHtml(items) {
   if (!items.length) return '<div class="val-empty">暂无有效样本</div>';
   const maxVal = Math.max(...items.map((x) => x.val), 1e-6);
-  return '<div class="val-hbar-list">' + items.map((it) =>
-    `<div class="val-hbar-row"><div class="val-hbar-lab"><button type="button" class="val-link-btn" data-open-industry="${esc(it.industry)}" title="点击跳板块卡 · Shift点击过滤本页">${esc(it.label)}</button></div>`
-    + `<div class="val-hbar-track" title="${esc(it.tip)}"><div class="val-hbar-fill ${it.fillCls}" style="width:${Math.max(4, it.val / maxVal * 100).toFixed(1)}%"></div></div><div class="val-hbar-val ${it.valCls || ''}">${esc(it.text)}</div></div>`
-  ).join('') + '</div>';
+  return '<div class="val-hbar-list">' + items.map((it) => {
+    const scale = (Math.max(4, it.val / maxVal * 100) / 100).toFixed(3);
+    return `<div class="val-hbar-row"><div class="val-hbar-lab"><button type="button" class="val-link-btn" data-open-industry="${esc(it.industry)}" title="点击跳板块卡 · Shift点击过滤本页">${esc(it.label)}</button></div>`
+      + `<div class="val-hbar-track" title="${esc(it.tip)}"><div class="val-hbar-fill ${it.fillCls}" style="transform:scaleX(${scale})"></div></div><div class="val-hbar-val ${it.valCls || ''}">${esc(it.text)}</div></div>`;
+  }).join('') + '</div>';
 }
 
 export function renderIndustryPage(container, ctx) {

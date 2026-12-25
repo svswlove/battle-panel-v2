@@ -90,6 +90,50 @@ def test_daxiao_redesign_ui_contracts():
     assert "cancelAnimationFrame" in sphere
 
 
+def test_daxiao_t2d_motion_typography_and_container_queries():
+    """T2D 契约：禁在 .dx-root 开 container-type（保护 fixed .dx-modal-scrim），.dx-pane 开启容器查询，动效双通道归零且字阶 >= 0.675rem。"""
+    css = (HERE / "frontend" / "css.js").read_text(encoding="utf-8")
+    root_rule = css.split(".dx-root{", 1)[1].split("}", 1)[0]
+    pane_rule = css.split(".dx-pane{", 1)[1].split("}", 1)[0]
+    pane_on_rule = css.split(".dx-pane.on{", 1)[1].split("}", 1)[0]
+
+    assert "container-type" not in root_rule, "严禁在 .dx-root 上加 container-type（会截断 position:fixed .dx-modal-scrim）"
+    assert "container-type:inline-size" in pane_rule.replace(" ", "")
+    assert "var(--ease-out)" in pane_on_rule and "--ease-press" not in pane_on_rule
+
+    # 双降级通道补齐 .dx-fac、range slider thumb、.dx-fav-btn
+    userfx_lines = [ln for ln in css.splitlines() if 'html[data-userfx="off"]' in ln]
+    reduced_block = css.split("prefers-reduced-motion", 1)[1]
+    for sel in (".dx-fac", "::-webkit-slider-thumb", ".dx-fav-btn"):
+        assert any(sel in ln and "transition:none" in ln.replace(" ", "") for ln in userfx_lines), f"userfx=off 漏降级: {sel}"
+        assert sel in reduced_block and "transition:none" in reduced_block.replace(" ", ""), f"prefers-reduced-motion 漏降级: {sel}"
+
+    # 柔和描边收敛噪声
+    chip_rule = css.split(".dx-chip{", 1)[1].split("}", 1)[0]
+    cat_rule = css.split(".dx-cat-pill,.dx-sig-badge{", 1)[1].split("}", 1)[0]
+    assert "var(--line-soft)" in chip_rule
+    assert "var(--line-soft)" in cat_rule
+
+    # 容器查询覆盖 5->3->2->1 因子列与各双栏舞台
+    assert "@container" in css
+    for cq_target in (
+        "repeat(3,minmax(0,1fr))",
+        "repeat(2,minmax(0,1fr))",
+        ".dx-mp-main",
+        ".dx-sphere-wrap",
+        ".dx-sim-grid",
+        ".dx-macro-grid",
+    ):
+        assert cq_target in css, f"@container 缺少自适应目标: {cq_target}"
+
+    # 字阶底线：所有 rem 字号 >= 0.675rem
+    for js_path in [HERE / "frontend.js"] + sorted((HERE / "frontend").glob("*.js")):
+        src = js_path.read_text(encoding="utf-8")
+        for m in re.finditer(r"font-size\s*:\s*([0-9.]+)rem\b", src):
+            val = float(m.group(1))
+            assert val >= 0.675, f"{js_path.name} 存在低于 0.675rem 的超微字号: {val}rem"
+
+
 def test_daxiao_js_unit_tests_pass():
     """Node 纯函数与 JSDOM 交互测试随 pytest 门禁一起跑。"""
     node_bin = shutil.which("node")

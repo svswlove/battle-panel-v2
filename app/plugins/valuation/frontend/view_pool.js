@@ -8,7 +8,8 @@ const PEG_VAR = { down: 'var(--down)', warn: 'var(--warn)', up: 'var(--up)', dim
 
 function renderMeter(text, pctVal, tone, title, lg = false) {
   if (pctVal == null || !Number.isFinite(Number(pctVal))) return lg ? '<div class="val-cell-main val-tone-dim">—</div>' : `<span class="val-tone-dim">${esc(text)}</span>`;
-  return `<span class="val-mbar${lg ? ' is-lg' : ''}${tone ? ' ' + tone : ''}" title="${esc(title)}"><i class="val-mbar-fill" style="width:${Math.min(100, Math.max(4, Math.round(Number(pctVal))))}%"></i><span class="val-mbar-txt">${esc(text)}</span></span>`;
+  const scale = (Math.min(100, Math.max(4, Math.round(Number(pctVal)))) / 100).toFixed(2);
+  return `<span class="val-mbar${lg ? ' is-lg' : ''}${tone ? ' ' + tone : ''}" title="${esc(title)}"><i class="val-mbar-fill" style="transform:scaleX(${scale})"></i><span class="val-mbar-txt">${esc(text)}</span></span>`;
 }
 
 function layoutPinLabels(list, W, H) {

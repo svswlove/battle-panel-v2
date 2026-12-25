@@ -26,7 +26,7 @@ export function renderRevisionPage(container, ctx) {
     return list.map((x) => {
       const v = Number(x.chg_pct) || 0;
       return `<div class="val-div-row" style="grid-template-columns:minmax(0,1fr) 92px 72px" data-ctx="stock" data-code="${esc(x.code)}" data-name="${esc(x.name)}">`
-        + `<div><button type="button" class="val-link-btn" data-open-kline="${esc(x.code)}" data-open-name="${esc(x.name)}">${esc(x.name)}</button> <span class="val-code-mono">${esc(x.code)}</span><div class="val-tone-dim" style="font-size:0.66rem">EPS ${esc(x.eps_base)} → ${esc(x.eps_now)} · ${esc(x.industry)} · PEG ${fmtNum(x.peg, 2)}</div></div>`
+        + `<div><button type="button" class="val-link-btn" data-open-kline="${esc(x.code)}" data-open-name="${esc(x.name)}">${esc(x.name)}</button> <span class="val-code-mono">${esc(x.code)}</span><div class="val-tone-dim" style="font-size:0.6875rem">EPS ${esc(x.eps_base)} → ${esc(x.eps_now)} · ${esc(x.industry)} · PEG ${fmtNum(x.peg, 2)}</div></div>`
         + `${divBarHtml(v, mx, isUp)}<span class="${isUp ? 'val-tone-up' : 'val-tone-down'}" style="text-align:right;font-family:var(--font-mono);font-weight:700">${fmtSigned(v)}</span></div>`;
     }).join('');
   };
@@ -58,7 +58,7 @@ export function buildStockListTableHtml(list) {
 export function openCalcModal(modalApi, r, data, dxHit = null) {
   if (!r) return;
   const meta = data?.meta || {}, pm = meta.peg_metrics || {};
-  const cell = ([k, v, cls, note]) => `<div class="val-calc-cell"><div class="k">${k}</div><div class="v ${cls || ''}">${v}</div>${note ? `<div class="val-tone-dim" style="font-size:0.65rem;margin-top:2px">${note}</div>` : ''}</div>`;
+  const cell = ([k, v, cls, note]) => `<div class="val-calc-cell"><div class="k">${k}</div><div class="v ${cls || ''}">${v}</div>${note ? `<div class="val-tone-dim" style="font-size:0.6875rem;margin-top:2px">${note}</div>` : ''}</div>`;
   const row1 = [['现价（ELTDX）', fmtNum(r.price, 2)], ['今年一致预期 EPS', fmtNum(r.eps_cur, 3)], ['预测区间 min~max', `${fmtNum(r.eps_min, 2)} ~ ${fmtNum(r.eps_max, 2)}`], ['预测机构数', r.analyst_count == null ? '—' : `${r.analyst_count} 家`], ['前向 PE', r.pe_fwd == null ? '—' : fmtNum(r.pe_fwd, 1) + 'x'], ['明年增速 G', fmtPct(r.g_pct, 1, false), 'val-tone-cyan'], ['未来2年 CAGR', fmtPct(r.cagr_fwd2y_pct, 1, false)], ['PE 历史分位', r.pe3y_pct == null ? '—' : Math.round(r.pe3y_pct) + '%']];
   const row2 = [['PEG · 1年G', fmtNum(r.peg, 2), toneCls(pegTone(r.peg))], ['PEG · 2年CAGR', fmtNum(r.peg_cagr, 2), toneCls(pegTone(r.peg_cagr))], ['PEG · 保守', fmtNum(r.peg_cons, 2), toneCls(pegTone(r.peg_cons)), '分母取更慢增速'], ['六维打分', r.score_total == null ? '—' : `${fmtNum(r.score_total, 1)} (${esc(r.score_grade || '—')})`, 'val-tone-accent', '全A口径，不参与PEG排序']];
   if (dxHit) row2.push(['大霄价值交叉', esc(dxHit.badge), dxHit.tone === 'is-ok' ? 'val-tone-down' : 'val-tone-accent', esc(dxHit.grade)]);

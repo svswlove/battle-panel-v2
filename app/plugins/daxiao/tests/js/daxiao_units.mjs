@@ -172,6 +172,7 @@ if (jsdomPkg) {
 
     ok('单行紧凑顶栏：.dx-tabs-bar 内联于 .dx-banner-title-row Dock 插槽内', !!host.querySelector('.dx-banner.card.pv-card .dx-banner-title-row .dx-tabs-bar'));
     eq('渲染 4 个主 Tab', host.querySelectorAll('.dx-tab').length, 4);
+    ok('fixed 弹窗层 .dx-modal-scrim 独立于全部 .dx-pane 容器之外', Array.from(host.querySelectorAll('.dx-pane')).every((p) => !p.contains(host.querySelector('[data-modal="score"]'))));
 
     // 切到第 3 Tab「价值好股池」
     host.querySelector('.dx-tab[data-tab="3"]').click();

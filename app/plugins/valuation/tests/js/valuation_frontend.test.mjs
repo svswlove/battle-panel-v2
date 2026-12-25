@@ -158,6 +158,26 @@ test('import 期零 DOM 副作用、3 Tab 收敛、单文件 <= 600 行、零裸
     assert.equal(/\.\.\/daxiao\b/.test(src), false, `${rel} 严禁跨插件源码 import`);
     assert.equal(/\bfetch\s*\(/.test(src), false, `${rel} 严禁裸 fetch`);
     assert.equal(/window\.confirm/.test(src), false, `${rel} 严禁 window.confirm`);
+    for (const m of src.matchAll(/font-size\s*:\s*([0-9.]+)rem\b/g)) {
+      assert.ok(Number(m[1]) >= 0.675, `${rel} 存在低于 0.675rem 的字号: ${m[1]}rem`);
+    }
+  }
+
+  // T2D 契约：禁在 .val-root 加 container-type，必须在 .val-stage 开启；合成层 scaleX 取代 width 布局过渡；双通道降级齐全
+  const rootRule = VALUATION_CSS.split('.val-root{')[1].split('}')[0];
+  const stageRule = VALUATION_CSS.split('.val-stage{')[1].split('}')[0];
+  assert.equal(rootRule.includes('container-type'), false, '严禁在 .val-root 上加 container-type（保护 fixed .val-modal-mask 与 .val-tip）');
+  assert.ok(stageRule.includes('container-type:inline-size'), '.val-stage 必须开启 container-type:inline-size');
+  assert.equal(/transition\s*:\s*width\b/.test(VALUATION_CSS), false, '严禁对 .val-mbar-fill / .val-hbar-fill 做 width 布局过渡');
+  assert.ok(VALUATION_CSS.includes('transform-origin:left center') && VALUATION_CSS.includes('transition:transform var(--fx-base) var(--ease-out)'));
+  for (const sel of ['.val-kpi', '.val-pill-stat', '.val-corr-dot', '.val-corr-row', '.val-pool-tbl tbody tr']) {
+    assert.ok(VALUATION_CSS.includes(`html[data-userfx="off"] ${sel}`), `userfx=off 漏降级: ${sel}`);
+    assert.ok(VALUATION_CSS.split('@media (prefers-reduced-motion:reduce)')[1].includes(sel), `prefers-reduced-motion 漏降级: ${sel}`);
+  }
+  assert.ok(VALUATION_CSS.split('.val-chip{')[1].split('}')[0].includes('var(--line-soft)'), '未激活 .val-chip 应使用 --line-soft 柔和描边');
+  assert.ok(VALUATION_CSS.split('.val-rank{')[1].split('}')[0].includes('var(--line-soft)'), '中性 .val-rank 应使用 --line-soft 柔和描边');
+  for (const cq of ['@container (max-width:1040px)', '@container (max-width:960px)', '@container (max-width:640px)', '.val-kpis,.val-rv-kpis', '.val-grid-2,.val-meta-cols', '.val-corr-axis,.val-corr-row']) {
+    assert.ok(VALUATION_CSS.includes(cq), `@container 缺少自适应规则: ${cq}`);
   }
 });
 
@@ -299,9 +319,13 @@ test('JSDOM：原生三页切换、大霄交叉微标与九维悬停摘要、404
     host.querySelector('#poolTable button[data-open-industry="消费电子"]').click();
     assert.deepEqual(cardEvents, [{ pluginId: 'sector', args: { industry: '消费电子' } }]);
 
-    // 3. Page 2：切到「行业估值走廊」
+    // 3. Page 2：切到「行业估值走廊」并校验合成层 scaleX 条形填充与 fixed 层脱离 .val-stage
+    assert.ok(host.querySelector('#poolTable .val-mbar-fill')?.getAttribute('style')?.includes('scaleX('), '.val-mbar-fill 应输出 transform:scaleX');
+    assert.equal(host.querySelector('.val-stage').contains(host.querySelector('.val-tip')), false, '.val-tip 不得位于 .val-stage 容器内');
+    assert.equal(host.querySelector('.val-stage').contains(host.querySelector('.val-modal-mask')), false, '.val-modal-mask 不得位于 .val-stage 容器内');
     host.querySelector('.val-tab[data-val-tab="industry"]').click();
     assert.ok(host.querySelector('.val-corr-row'), '行业估值走廊必须渲染原生行');
+    assert.ok(host.querySelector('.val-hbar-fill')?.getAttribute('style')?.includes('scaleX('), '.val-hbar-fill 应输出 transform:scaleX');
 
     // 4. Page 3：切到「预期修正雷达」
     host.querySelector('.val-tab[data-val-tab="revision"]').click();
