@@ -30,7 +30,6 @@ from tools.agent_arena.storage import (
 from tools.agent_arena.style_profiles import validate_style_wake_rules
 from tools.agent_arena.trade_calendar import next_trading_day_iso
 from tools.agent_arena.validators import validate_wake_rules
-from tools.agent_arena.wake_context_pack import inspect_session_rollover
 
 DEBRIEF_MAX_CHARS = 220
 DEBRIEF_MAX_LINES = 3
@@ -299,8 +298,6 @@ def save_debrief_atomic_op(
     }
     if len(full_focus) > 2:
         out["focus_stocks_truncated"], out["focus_stocks_dropped"] = True, full_focus[2:]
-    if (roll := inspect_session_rollover(seat)).get("needs_rollover"):
-        out["context_rollover"] = roll
     return out
 
 

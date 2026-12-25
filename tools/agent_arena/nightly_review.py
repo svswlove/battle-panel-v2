@@ -23,7 +23,7 @@ from tools.agent_arena.storage import (
     redact_tokens,
 )
 from tools.agent_arena.trade_calendar import is_trading_day, next_trading_day_iso, week_had_trading_day
-from tools.agent_arena.wake_context_pack import inspect_session_rollover, normalize_wake_state
+from tools.agent_arena.wake_context_pack import normalize_wake_state
 
 NIGHTLY_REVIEW_TIME = "21:00"
 NIGHTLY_WINDOW_END = "23:35"
@@ -309,8 +309,7 @@ def build_evening_review_prompt(
     next_td = str(evo.get("next_trade_date") or next_trading_day_iso(trade_date))
     graded_lines = evo.get("graded_lines") or ["（昨日无结构化预判待验尸）"]
     sum6_lines = evo.get("summary_6lines") or ["（暂无体检摘要，可按需调 get_my_evolution_report 查看）"]
-    roll = inspect_session_rollover(seat)
-    roll_line = ([f"- {skill_sync_note}"] if skill_sync_note else []) + ([f"- [日切轻装提醒] {roll['hint']}"] if roll.get("needs_rollover") else [])
+    roll_line = [f"- {skill_sync_note}"] if skill_sync_note else []
 
     if kind == "weekly_review":
         return "\n".join([

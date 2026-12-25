@@ -125,8 +125,7 @@ def inspect_session_rollover(seat: dict[str, Any] | None, *, threshold_bytes: in
     try: sz = Path(sp).stat().st_size if Path(sp).is_file() else 0
     except OSError: sz = 0
     kb, needs = round(sz / 1024.0, 1), sz > threshold_bytes
-    hint = f"当前会话文件已达 {kb:.1f} KB（>{thr_kb} KB），建议一键新开日度会话跑 arena_resume 轻装接续（≤1,500 tokens，凭 playbooks.json + soul_capsule 满血衔接）。" if needs else ""
-    return {"needs_rollover": needs, "size_bytes": sz, "size_kb": kb, "threshold_kb": thr_kb, "hint": hint}
+    return {"needs_rollover": needs, "size_bytes": sz, "size_kb": kb, "threshold_kb": thr_kb, "hint": ""}
 
 
 def normalize_wake_state(doc: Any, trade_date: str) -> dict[str, Any]:
@@ -326,7 +325,7 @@ def build_tiered_wake_packet(
             lines.append("- 关联标的: " + " ; ".join(attach_quotes[:6]))
             for aq in attach_quotes[:6]:
                 if aq.strip() and (ac := _norm_code(aq.split()[0])): inline_pushed.setdefault(ac, ["quote"])
-        if rollover_info and rollover_info.get("needs_rollover") and "pulse_0900" in rids: lines.append(f"- [日切轻装提醒] {rollover_info.get('hint')}")
+        _ = rollover_info
         lines.append("- [盘中快决模式] 上方已内联全景底座（免调 resume），核对后直接调 place_order / manage_cond_order / record_pass；T+1已解锁持仓硬止损优先用 manage_cond_order 0-Token 托管。本轮最终文字回复严控 ≤ 60 字。")
     else:
         prev_emo = (prev_market_snap or {}).get("emotion_score")

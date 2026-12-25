@@ -29,7 +29,7 @@ from tools.agent_arena.style_profiles import MIN_GLOBAL_COOLDOWN_MIN
 from tools.agent_arena.trade_calendar import is_trading_day as _is_trading_day
 from tools.agent_arena.wake_context_pack import (
     WAKE_TOKEN_BUDGET, build_tiered_wake_packet, compact_account_brief as _compact_account_brief,
-    extract_bars_vols, fit_wake_budget as _fit_wake_budget, inspect_session_rollover, normalize_wake_state,
+    extract_bars_vols, fit_wake_budget as _fit_wake_budget, normalize_wake_state,
 )
 from tools.agent_arena.wake_heartbeat import mark_wake_stopped, record_wake_heartbeat
 
@@ -464,7 +464,6 @@ def run_once(
         r_tag = "EVENING_DEBRIEF" if "pulse_2115" in m_rids else "LIVE_ARENA"
         skill_note, skill_reloaded = prepare_seat_skill_before_wake(storage, seat, trade_date=trade_date)
         route_loaded = False if skill_reloaded else bool(bs_sid and r_tag in (wstate.get("loaded_routes_for_session") or {}).get(bs_sid, []))
-        rollover = inspect_session_rollover(seat) if "pulse_0900" in m_rids else None
         preview_seat = copy.deepcopy(seat)
         if tick_costs_ap:
             preview_seat["ap_used_today"] = int(preview_seat.get("ap_used_today") or 0) + 1
@@ -475,7 +474,7 @@ def run_once(
             market_overview=mkt_ov, sector_doc=sec_ov, acct_detail=acct_detail, now_dt=now_dt,
             stock_briefs=stock_briefs_map, focus_quotes=focus_quotes, attach_quotes=list(dict.fromkeys(attach_quotes)),
             attach_extras=attach_extras, prev_market_snap=wstate.get("last_market_snap") or {},
-            route_already_loaded=route_loaded, rollover_info=rollover, is_tier_a=any_fixed,
+            route_already_loaded=route_loaded, is_tier_a=any_fixed,
             max_tokens=WAKE_TOKEN_BUDGET, skill_sync_note=skill_note,
         )
         packet["ap_exempt"] = not tick_costs_ap
