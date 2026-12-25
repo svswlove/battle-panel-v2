@@ -1,6 +1,16 @@
-// app/plugins/agent_arena/frontend/campaign_replay_chart.js · 战役历史日K+B/S买卖点与同期盘中净值联动 Canvas 图（零裸色、订阅主题）
+// app/plugins/agent_arena/frontend/campaign_replay_chart.js · 战役历史日K+B/S买卖点、单宠净值与同场多宠赛马叠加 Canvas 图（零裸色、订阅主题）
 import { fmtNum, pct } from '../../../web/shared/format.js';
 import { readThemePalette } from '../../../web/shared/theme.js';
+import { drawPixelAvatarOnCanvas, extractAvatarRows } from './pixel_avatar.js?v=0.9.2';
+
+const SEAT_COLOR_VARS = ['--accent', '--up', '--down', '--purple-300', '--cyan-300', '--mf-orange', '--signal-main', '--temp-mid'];
+
+function readCssVar(varName, fallback) {
+  const root = typeof document !== 'undefined' ? document.documentElement : null;
+  const cs = root && typeof getComputedStyle === 'function' ? getComputedStyle(root) : null;
+  const v = cs && varName ? String(cs.getPropertyValue(varName) || '').trim() : '';
+  return v || fallback;
+}
 
 function prepCanvas(canvas, defW, defH) {
   if (!canvas || typeof canvas.getContext !== 'function') return null;
@@ -241,6 +251,38 @@ export function drawCampaignKlineChart(canvas, bars, markers, stopLevels, opts =
   return { plot, bars: mappedBars, markers: drawnMarkers };
 }
 
+function drawYPercentTicks(ctx, plot, lo, hi, toY, cGrid, cDim, cFg) {
+  ctx.font = '10px monospace';
+  ctx.textAlign = 'right';
+  ctx.textBaseline = 'middle';
+  for (const tv of [hi, (hi + lo) / 2, 0, lo].filter((v, i, a) => i === 0 || Math.abs(v - a[i - 1]) > 0.12)) {
+    const y = toY(tv);
+    const isZero = Math.abs(tv) < 0.01;
+    ctx.save();
+    ctx.strokeStyle = isZero ? cDim : cGrid;
+    ctx.setLineDash(isZero ? [5, 3] : [2, 3]);
+    ctx.beginPath();
+    ctx.moveTo(plot.x, y);
+    ctx.lineTo(plot.x + plot.w, y);
+    ctx.stroke();
+    ctx.restore();
+    ctx.fillStyle = isZero ? cFg : cDim;
+    ctx.fillText(`${tv > 0 ? '+' : ''}${tv.toFixed(1)}%`, plot.x - 6, y);
+  }
+}
+
+function drawXAxisLabels(ctx, plot, labels, toX, cDim) {
+  const n = labels.length;
+  const xIdxs = n <= 2 ? labels.map((_, i) => i) : [0, Math.floor((n - 1) / 2), n - 1];
+  ctx.fillStyle = cDim;
+  ctx.font = '10px monospace';
+  ctx.textBaseline = 'top';
+  for (const i of xIdxs) {
+    ctx.textAlign = i === 0 ? 'left' : (i === n - 1 ? 'right' : 'center');
+    ctx.fillText(String(labels[i] || ''), toX(i), plot.y + plot.h + 7);
+  }
+}
+
 export function drawCampaignEquityChart(canvas, eqPoints, timeline, opts = {}) {
   const env = prepCanvas(canvas, 560, 250);
   if (!env) return null;
@@ -282,25 +324,7 @@ export function drawCampaignEquityChart(canvas, eqPoints, timeline, opts = {}) {
   const toX = (i) => (pts.length <= 1 ? plot.x + plot.w / 2 : plot.x + (i / (pts.length - 1)) * plot.w);
   const toY = (v) => plot.y + (1 - (Number(v) - lo) / rg) * plot.h;
 
-  // Y 刻度与 0 轴
-  ctx.font = '10px monospace';
-  ctx.textAlign = 'right';
-  ctx.textBaseline = 'middle';
-  const yTicks = [hi, (hi + lo) / 2, 0, lo].filter((v, i, a) => i === 0 || Math.abs(v - a[i - 1]) > 0.12);
-  for (const tv of yTicks) {
-    const y = toY(tv);
-    const isZero = Math.abs(tv) < 0.01;
-    ctx.save();
-    ctx.strokeStyle = isZero ? cDim : cGrid;
-    ctx.setLineDash(isZero ? [5, 3] : [2, 3]);
-    ctx.beginPath();
-    ctx.moveTo(plot.x, y);
-    ctx.lineTo(plot.x + plot.w, y);
-    ctx.stroke();
-    ctx.restore();
-    ctx.fillStyle = isZero ? cFg : cDim;
-    ctx.fillText(`${tv > 0 ? '+' : ''}${tv.toFixed(1)}%`, plot.x - 6, y);
-  }
+  drawYPercentTicks(ctx, plot, lo, hi, toY, cGrid, cDim, cFg);
 
   const mapped = pts.map((p, i) => ({
     idx: i, x: toX(i), y: toY(p.return_pct || 0),
@@ -400,16 +424,7 @@ export function drawCampaignEquityChart(canvas, eqPoints, timeline, opts = {}) {
     ctx.restore();
   }
 
-  // X 轴标签
-  const xIdxs = pts.length <= 2 ? pts.map((_, i) => i) : [0, Math.floor((pts.length - 1) / 2), pts.length - 1];
-  ctx.fillStyle = cDim;
-  ctx.font = '10px monospace';
-  ctx.textBaseline = 'top';
-  for (const i of xIdxs) {
-    ctx.textAlign = i === 0 ? 'left' : (i === pts.length - 1 ? 'right' : 'center');
-    ctx.fillText(String(pts[i].label || ''), toX(i), plot.y + plot.h + 7);
-  }
-
+  drawXAxisLabels(ctx, plot, pts.map((p) => p.label || ''), toX, cDim);
   ctx.restore();
   return { plot, points: mapped };
 }
@@ -437,4 +452,145 @@ export function formatEquityHoverText(pt) {
   if (!pt) return '点击净值曲线任意点可直接跳转本地回放游标（零 Token 消耗）';
   const shTxt = pt.sh_ret_pct != null ? ` ｜ 上证 ${pct(pt.sh_ret_pct)}` : '';
   return `⏱ ${pt.label} ｜ 权益 ${fmtNum(pt.equity, 0)} ｜ 收益 ${pct(pt.return_pct)} ｜ 回撤 -${fmtNum(pt.drawdown_pct, 2)}%${shTxt}`;
+}
+
+export function drawCampaignCompareEquityChart(canvas, track, opts = {}) {
+  const env = prepCanvas(canvas, 680, 250);
+  if (!env) return null;
+  const { ctx, w, h, pal } = env;
+  const tr = track && Array.isArray(track.labels) ? track : { labels: [], sh_returns: [], alla_returns: [], series: [] };
+  const pad = { top: 20, right: 116, bottom: 26, left: 52 };
+  const plot = { x: pad.left, y: pad.top, w: Math.max(40, w - pad.left - pad.right), h: Math.max(40, h - pad.top - pad.bottom) };
+  const cGrid = pal.lineSoft || pal.line || 'currentColor';
+  const cDim = pal.dim || pal.fg || 'currentColor';
+  const cWarn = pal.warn || pal.fgStrong || 'currentColor';
+  const cFg = pal.fgStrong || pal.fg || 'currentColor';
+  const cFallback = pal.accent || cFg;
+
+  const n = tr.labels.length;
+  if (!n || !tr.series.length) {
+    ctx.fillStyle = cDim;
+    ctx.font = '12px sans-serif';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText('同场伙伴暂无可用净值采样点', w / 2, h / 2);
+    ctx.restore();
+    return { plot, points: [], track: tr };
+  }
+
+  const benchMode = opts.benchMode || 'sh';
+  const showSh = benchMode === 'both' || benchMode === 'sh';
+  const showAlla = benchMode === 'both' || benchMode === 'alla';
+  const vals = [0];
+  for (const s of tr.series) for (const v of s.returns) if (v != null && Number.isFinite(v)) vals.push(v);
+  if (showSh) for (const v of tr.sh_returns) if (v != null && Number.isFinite(v)) vals.push(v);
+  if (showAlla) for (const v of tr.alla_returns) if (v != null && Number.isFinite(v)) vals.push(v);
+
+  const span = Math.max(0.9, Math.max(...vals) - Math.min(...vals));
+  const lo = Math.min(...vals) - span * 0.15;
+  const hi = Math.max(...vals) + span * 0.15;
+  const rg = hi - lo || 1;
+  const toX = (i) => (n <= 1 ? plot.x + plot.w / 2 : plot.x + (i / (n - 1)) * plot.w);
+  const toY = (v) => plot.y + (1 - (Number(v) - lo) / rg) * plot.h;
+  const points = tr.labels.map((lbl, i) => ({ idx: i, x: toX(i), label: lbl }));
+  drawYPercentTicks(ctx, plot, lo, hi, toY, cGrid, cDim, cFg);
+
+  const drawBench = (arr, col, dash) => {
+    const bPts = arr.map((v, i) => (v != null ? { x: toX(i), y: toY(v) } : null)).filter(Boolean);
+    if (bPts.length < 2) return;
+    ctx.save();
+    ctx.strokeStyle = col;
+    ctx.lineWidth = 1.5;
+    ctx.setLineDash(dash);
+    ctx.beginPath();
+    bPts.forEach((p, idx) => (idx === 0 ? ctx.moveTo(p.x, p.y) : ctx.lineTo(p.x, p.y)));
+    ctx.stroke();
+    ctx.restore();
+  };
+  if (showAlla) drawBench(tr.alla_returns, cDim, [3, 4]);
+  if (showSh) drawBench(tr.sh_returns, cWarn, [6, 3]);
+
+  const seatPool = SEAT_COLOR_VARS.map((v) => readCssVar(v, cFallback));
+  const endLabels = [];
+  const drawnSeries = tr.series.map((s) => {
+    const col = readCssVar(s.theme_color_var, seatPool[s.slot_idx % seatPool.length] || cFallback);
+    const pts = s.returns.map((v, i) => (v != null ? { idx: i, x: toX(i), y: toY(v), val: v } : null)).filter(Boolean);
+    if (pts.length) {
+      const isCur = opts.activeAgentId ? s.agent_id === opts.activeAgentId : s.is_current;
+      ctx.save();
+      ctx.strokeStyle = col;
+      ctx.lineWidth = isCur ? 2.6 : 2.0;
+      ctx.lineJoin = 'round';
+      ctx.lineCap = 'round';
+      ctx.beginPath();
+      pts.forEach((p, idx) => (idx === 0 ? ctx.moveTo(p.x, p.y) : ctx.lineTo(p.x, p.y)));
+      ctx.stroke();
+      ctx.restore();
+      if (n <= 28) {
+        for (const p of pts) {
+          ctx.beginPath();
+          ctx.arc(p.x, p.y, isCur ? 2.8 : 2.1, 0, Math.PI * 2);
+          ctx.fillStyle = col;
+          ctx.fill();
+        }
+      }
+      const last = pts[pts.length - 1];
+      endLabels.push({ s, col, x: last.x, y: last.y, val: last.val });
+    }
+    return { s, col, pts };
+  });
+
+  const minLY = plot.y + 7;
+  const maxLY = plot.y + plot.h - 7;
+  endLabels.sort((a, b) => a.y - b.y);
+  for (let i = 0; i < endLabels.length; i += 1) {
+    endLabels[i].y = Math.max(minLY, Math.min(maxLY, endLabels[i].y));
+    if (i > 0 && endLabels[i].y - endLabels[i - 1].y < 14) endLabels[i].y = endLabels[i - 1].y + 14;
+  }
+  if (endLabels.length && endLabels[endLabels.length - 1].y > maxLY) {
+    endLabels[endLabels.length - 1].y = maxLY;
+    for (let i = endLabels.length - 2; i >= 0; i -= 1) {
+      if (endLabels[i + 1].y - endLabels[i].y < 14) endLabels[i].y = Math.max(minLY, endLabels[i + 1].y - 14);
+    }
+  }
+  for (const lb of endLabels) {
+    drawPixelAvatarOnCanvas(ctx, extractAvatarRows(lb.s.avatar), lb.x + 5, lb.y - 7, 13, {
+      primary: lb.col, light: cFg, dark: lb.col, ink: cFg, white: cFg, accent: cWarn,
+    });
+    ctx.fillStyle = lb.col;
+    ctx.font = '10.5px sans-serif';
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(`${String(lb.s.agent_name).slice(0, 4)} ${lb.val >= 0 ? '+' : ''}${lb.val.toFixed(1)}%`, lb.x + 20, lb.y);
+  }
+
+  const hIdx = Number(opts.hoverIdx ?? -1);
+  if (Number.isInteger(hIdx) && hIdx >= 0 && hIdx < n) {
+    const hx = toX(hIdx);
+    ctx.save();
+    ctx.strokeStyle = cDim;
+    ctx.lineWidth = 1;
+    ctx.setLineDash([3, 3]);
+    ctx.beginPath();
+    ctx.moveTo(hx, plot.y);
+    ctx.lineTo(hx, plot.y + plot.h);
+    ctx.stroke();
+    ctx.restore();
+    for (const ds of drawnSeries) {
+      const hit = ds.pts.find((p) => p.idx === hIdx);
+      if (hit) {
+        ctx.beginPath();
+        ctx.arc(hit.x, hit.y, 4.5, 0, Math.PI * 2);
+        ctx.fillStyle = ds.col;
+        ctx.fill();
+        ctx.lineWidth = 1.5;
+        ctx.strokeStyle = cFg;
+        ctx.stroke();
+      }
+    }
+  }
+
+  drawXAxisLabels(ctx, plot, tr.labels, toX, cDim);
+  ctx.restore();
+  return { plot, points, track: tr };
 }

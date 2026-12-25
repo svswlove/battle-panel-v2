@@ -296,3 +296,169 @@ def test_campaign_detail_cancel_dedupe_missing_exec_and_event_scan_cap(tmp_path:
     assert d2["data_completeness"]["events_truncated"] is True
     assert d2["data_completeness"]["level"] == "partial"
     assert "超出扫描上限" in d2["data_completeness"]["notice"]
+
+
+def test_campaign_detail_siblings_cohort_exact_and_fallback_started_at(tmp_path: Path) -> None:
+    client, arena_dir, sim_dir = _make_client(tmp_path)
+    store = ArenaPluginStore(base_dir=arena_dir)
+    s_cat, _, _ = store.create_seat("cat_a", "游资猫", theme_color="coral", chibi_skin="claude", sim_base_dir=sim_dir)
+    s_fox, _, _ = store.create_seat("fox_b", "量化狐", theme_color="cyan", chibi_skin="glm", sim_base_dir=sim_dir)
+    s_owl, _, _ = store.create_seat("owl_c", "价投枭", theme_color="violet", chibi_skin="qwen", sim_base_dir=sim_dir)
+    assert s_cat["agent_id"] == "cat_a" and s_fox["agent_id"] == "fox_b" and s_owl["agent_id"] == "owl_c"
+
+    def _seed_universe(uid: str, eq_end: float, exec_rows: list[dict[str, Any]]) -> None:
+        ud = sim_dir / "universes" / uid
+        ud.mkdir(parents=True, exist_ok=True)
+        (ud / "state.json").write_text(json.dumps({
+            "uid": uid, "initial_cash": 500000.0, "cash": eq_end, "trade_date": "20261130", "positions": {},
+            "equity_curve": [
+                {"date": "20261127", "time": "09:30:00", "equity": 500000.0, "cash": 500000.0, "market_value": 0.0},
+                {"date": "20261130", "time": "15:00:00", "equity": eq_end, "cash": eq_end, "market_value": 0.0},
+            ],
+        }, ensure_ascii=False), encoding="utf-8")
+        if exec_rows:
+            (ud / "executions.jsonl").write_text("\n".join(json.dumps(r) for r in exec_rows) + "\n", encoding="utf-8")
+
+    # 场景 1：精确匹配非空 cohort_id（owl_c 虽同起点但不同 cohort_id，不应混入）
+    _seed_universe("tm_coh_cat", 510000.0, [
+        {"exec_id": "e1", "order_id": "o1", "ts": "2026-11-27 10:00:00", "trade_date": "20261127", "ts_code": "000938.SZ", "side": "BUY", "qty": 1000, "price": 22.0, "stop_loss_1r": 21.0},
+        {"exec_id": "e2", "order_id": "o2", "ts": "2026-11-30 14:00:00", "trade_date": "20261130", "ts_code": "000938.SZ", "side": "SELL", "qty": 1000, "price": 32.0, "realized_pnl": 10000.0, "realized_pnl_pct": 45.45},
+    ])
+    _seed_universe("tm_coh_fox", 495000.0, [
+        {"exec_id": "e3", "order_id": "o3", "ts": "2026-11-27 11:00:00", "trade_date": "20261127", "ts_code": "000938.SZ", "side": "BUY", "qty": 1000, "price": 22.5, "stop_loss_1r": 21.5},
+        {"exec_id": "e4", "order_id": "o4", "ts": "2026-11-30 10:30:00", "trade_date": "20261130", "ts_code": "000938.SZ", "side": "SELL", "qty": 1000, "price": 17.5, "realized_pnl": -5000.0, "realized_pnl_pct": -22.22},
+    ])
+    _seed_universe("tm_solo_owl", 502000.0, [])
+
+    # 场景 2：无 cohort_id 回退匹配 start_date + campaign_days + blind_mode，且同席位多条取 started_at 最接近的一条
+    _seed_universe("tm_fb_cat", 504000.0, [])
+    _seed_universe("tm_fb_fox_old", 480000.0, [])
+    _seed_universe("tm_fb_fox_near", 512000.0, [])
+
+    store.replay_campaigns_path("cat_a").write_text(json.dumps({
+        "schema_version": 1, "agent_id": "cat_a",
+        "campaigns": {
+            "tm_coh_cat": {
+                "replay_uid": "tm_coh_cat", "name": "组队同题赛", "cohort_id": "coh_match_01",
+                "start_date": "20261127", "campaign_days": 5, "blind_mode": False, "status": "FINISHED",
+                "started_at": "2026-12-25 10:00:00",
+                "final_summary": {"final_equity": 510000.0, "return_pct": 2.0, "pass_count": 1, "violation_count": 0, "end_date": "20261130"},
+            },
+            "tm_fb_cat": {
+                "replay_uid": "tm_fb_cat", "name": "自定义同开局", "cohort_id": "",
+                "start_date": "20261127", "campaign_days": 5, "blind_mode": True, "status": "FINISHED",
+                "started_at": "2026-12-25 21:00:10",
+                "final_summary": {"final_equity": 504000.0, "return_pct": 0.8, "pass_count": 2, "violation_count": 0, "end_date": "20261130"},
+            },
+        },
+    }, ensure_ascii=False), encoding="utf-8")
+
+    store.replay_campaigns_path("fox_b").write_text(json.dumps({
+        "schema_version": 1, "agent_id": "fox_b",
+        "campaigns": {
+            "tm_coh_fox": {
+                "replay_uid": "tm_coh_fox", "name": "组队同题赛", "cohort_id": "coh_match_01",
+                "start_date": "20261127", "campaign_days": 5, "blind_mode": False, "status": "FINISHED",
+                "started_at": "2026-12-25 10:00:05",
+                "final_summary": {"final_equity": 495000.0, "return_pct": -1.0, "pass_count": 3, "violation_count": 1, "end_date": "20261130"},
+            },
+            "tm_fb_fox_old": {
+                "replay_uid": "tm_fb_fox_old", "name": "三天前旧盲测", "cohort_id": "",
+                "start_date": "20261127", "campaign_days": 5, "blind_mode": True, "status": "FINISHED",
+                "started_at": "2026-12-22 09:00:00",
+                "final_summary": {"final_equity": 480000.0, "return_pct": -4.0, "end_date": "20261130"},
+            },
+            "tm_fb_fox_near": {
+                "replay_uid": "tm_fb_fox_near", "name": "同晚盲测开局", "cohort_id": "",
+                "start_date": "20261127", "campaign_days": 5, "blind_mode": True, "status": "FINISHED",
+                "started_at": "2026-12-25 21:00:28",
+                "final_summary": {"final_equity": 512000.0, "return_pct": 2.4, "pass_count": 4, "violation_count": 0, "end_date": "20261130"},
+            },
+            "tm_fb_fox_wrong_days": {
+                "replay_uid": "tm_fb_fox_wrong_days", "name": "天数不同干扰项", "cohort_id": "",
+                "start_date": "20261127", "campaign_days": 3, "blind_mode": True, "status": "FINISHED",
+                "started_at": "2026-12-25 21:00:11",
+                "final_summary": {"final_equity": 530000.0, "return_pct": 6.0, "end_date": "20261130"},
+            },
+        },
+    }, ensure_ascii=False), encoding="utf-8")
+
+    store.replay_campaigns_path("owl_c").write_text(json.dumps({
+        "schema_version": 1, "agent_id": "owl_c",
+        "campaigns": {
+            "tm_solo_owl": {
+                "replay_uid": "tm_solo_owl", "name": "独闯同日窗口", "cohort_id": "solo_999",
+                "start_date": "20261127", "campaign_days": 5, "blind_mode": False, "status": "FINISHED",
+                "started_at": "2026-12-25 10:00:02",
+                "final_summary": {"final_equity": 502000.0, "return_pct": 0.4, "end_date": "20261130"},
+            },
+            "tm_solo_blind_owl": {
+                "replay_uid": "tm_solo_blind_owl", "name": "带cohort_id的盲测独闯干扰项", "cohort_id": "solo_blind_888",
+                "start_date": "20261127", "campaign_days": 5, "blind_mode": True, "status": "FINISHED",
+                "started_at": "2026-12-25 21:00:11",
+                "final_summary": {"final_equity": 518000.0, "return_pct": 3.6, "end_date": "20261130"},
+            },
+        },
+    }, ensure_ascii=False), encoding="utf-8")
+
+    # 校验 1：cohort_id 精确匹配仅包含 cat_a 与 fox_b，且 21 个契约字段完整齐备
+    d_coh = client.get("/api/p/agent_arena/seats/cat_a/campaigns/tm_coh_cat/detail").json()
+    sibs = d_coh["siblings"]
+    assert [s["agent_id"] for s in sibs] == ["cat_a", "fox_b"]
+    required_keys = {
+        "agent_id", "agent_name", "chibi_skin", "theme_color", "theme_color_var", "avatar",
+        "replay_uid", "is_current", "status", "status_label", "return_pct", "final_equity",
+        "initial_cash", "max_drawdown_pct", "win_rate_pct", "profit_factor",
+        "discipline_1r_rate_pct", "trade_count", "pass_count", "violation_count", "equity_curve",
+    }
+    for item in sibs:
+        assert required_keys.issubset(item.keys())
+        assert len(item["equity_curve"]) >= 2
+
+    assert sibs[0]["is_current"] is True and sibs[0]["return_pct"] == 2.0 and sibs[0]["trade_count"] == 2
+    assert sibs[1]["is_current"] is False and sibs[1]["return_pct"] == -1.0 and sibs[1]["violation_count"] == 1
+    assert sibs[1]["win_rate_pct"] == 0.0 and sibs[1]["discipline_1r_rate_pct"] == 100.0
+
+    # 从 fox_b 视角查询：伙伴顺序保持稳定，is_current 翻转至 fox_b
+    d_fox = client.get("/api/p/agent_arena/seats/fox_b/campaigns/tm_coh_fox/detail").json()
+    assert [s["agent_id"] for s in d_fox["siblings"]] == ["cat_a", "fox_b"]
+    assert d_fox["siblings"][0]["is_current"] is False and d_fox["siblings"][1]["is_current"] is True
+    assert sibs[1]["final_equity"] == d_fox["summary"]["final_equity"]
+
+    # 校验 2：solo_999 单独查询时仅返回自身 1 条，不误吸其他同起点记录
+    d_owl = client.get("/api/p/agent_arena/seats/owl_c/campaigns/tm_solo_owl/detail").json()
+    assert len(d_owl["siblings"]) == 1 and d_owl["siblings"][0]["agent_id"] == "owl_c"
+
+    # 校验 3：无 cohort_id 回退匹配，同席位多条同起点记录精准命中 started_at 最接近的 tm_fb_fox_near，且排除带非空 cohort_id 的 owl_c
+    d_fb = client.get("/api/p/agent_arena/seats/cat_a/campaigns/tm_fb_cat/detail").json()
+    assert [(s["agent_id"], s["replay_uid"]) for s in d_fb["siblings"]] == [
+        ("cat_a", "tm_fb_cat"),
+        ("fox_b", "tm_fb_fox_near"),
+    ]
+    assert d_fb["siblings"][1]["return_pct"] == 2.4
+
+    # 校验 4：include_siblings=0 仅返回当前席位自身（避免二次热切/对比预取 O(N^2) 重复全席位扫描）
+    d_nosib = client.get("/api/p/agent_arena/seats/cat_a/campaigns/tm_coh_cat/detail?include_siblings=0").json()
+    assert [s["agent_id"] for s in d_nosib["siblings"]] == ["cat_a"]
+
+    # 校验 5：无采样点早期记录兜底曲线不伪造 0.0 基准（sh_ret_pct/alla_ret_pct 为 None），且 ORDER_PASS 事件与 state.meta.blind_mode 兜底口径一致
+    ud_legacy = sim_dir / "universes" / "tm_legacy_cat"
+    ud_legacy.mkdir(parents=True, exist_ok=True)
+    (ud_legacy / "state.json").write_text(json.dumps({
+        "uid": "tm_legacy_cat", "initial_cash": 500000.0, "cash": 505000.0, "trade_date": "20261130",
+        "meta": {"blind_mode": True, "replay": {"start_date": "20261127", "campaign_days": 5}},
+        "equity_curve": [],
+    }), encoding="utf-8")
+    store.append_event(s_cat, "ORDER_PASS", {"reason": "耐心空仓等待"}, mode="replay_campaign", sim_uid="tm_legacy_cat")
+    camp_cat = json.loads(store.replay_campaigns_path("cat_a").read_text(encoding="utf-8"))
+    camp_cat["campaigns"]["tm_legacy_cat"] = {
+        "replay_uid": "tm_legacy_cat", "name": "早期无曲线盲测局", "status": "FINISHED",
+        "started_at": "2026-12-25 21:00:25",
+    }
+    store.replay_campaigns_path("cat_a").write_text(json.dumps(camp_cat, ensure_ascii=False), encoding="utf-8")
+    d_leg = client.get("/api/p/agent_arena/seats/cat_a/campaigns/tm_legacy_cat/detail").json()
+    assert d_leg["summary"]["blind_mode"] is True
+    assert d_leg["summary"]["pass_count"] == 1
+    assert d_leg["siblings"][0]["pass_count"] == 1
+    assert all(pt["sh_ret_pct"] is None and pt["alla_ret_pct"] is None for pt in d_leg["siblings"][0]["equity_curve"])
+    assert ("fox_b", "tm_fb_fox_near") in [(s["agent_id"], s["replay_uid"]) for s in d_leg["siblings"]]

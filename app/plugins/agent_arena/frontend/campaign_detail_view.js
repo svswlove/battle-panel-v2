@@ -1,6 +1,9 @@
-// app/plugins/agent_arena/frontend/campaign_detail_view.js · 副本战役历史战报重构与零消耗本地回放工作台
+// app/plugins/agent_arena/frontend/campaign_detail_view.js · 副本战役历史战报重构、同场多宠秒切与零消耗本地回放工作台
 import { esc, fmtNum, pct, clsSign } from '../../../web/shared/format.js';
 import { formatEquityHoverText, formatKlineHoverText } from './campaign_replay_chart.js?v=0.9.2';
+import { renderPetAvatarImg, resolveChibiSkinId } from './companion_sprites.js?v=0.9.2';
+import { themeColorClass } from './pixel_avatar.js?v=0.9.2';
+import { renderCampaignCompareBody } from './campaign_compare_view.js?v=0.9.2';
 
 const CAT_FILTERS = [
   ['all', '全部'],
@@ -14,11 +17,53 @@ const CAT_FILTERS = [
 
 const SPEEDS = [0.5, 1, 2, 4];
 
-function matchCatFilter(row, cat) {
+export function matchCatFilter(row, cat) {
   if (!cat || cat === 'all') return true;
   if (cat === 'thought') return row.category === 'milestone' || Boolean(row.thought);
   if (cat === 'pass') return row.category === 'pass' || row.category === 'reject';
   return row.category === cat;
+}
+
+export function resolveReplaySiblings(rp) {
+  const fromSession = Array.isArray(rp?.cohortSiblings) && rp.cohortSiblings.length ? rp.cohortSiblings : null;
+  const fromDetail = Array.isArray(rp?.detail?.siblings) && rp.detail.siblings.length ? rp.detail.siblings : null;
+  const raw = fromSession || fromDetail || [];
+  const curAid = rp?.detail?.agent_id || rp?.agentId || '';
+  const curUid = rp?.detail?.replay_uid || rp?.replayUid || '';
+  return raw.map((s, idx) => ({
+    ...s,
+    slot_idx: Number(s.slot_idx ?? idx),
+    is_current: Boolean(curAid && s.agent_id === curAid && (!curUid || s.replay_uid === curUid)),
+  }));
+}
+
+function renderSiblingHeaderRight(rp, d, siblings) {
+  if (siblings.length < 2) {
+    return `<span class="aa-sub">参战伙伴：<strong>${esc(d.agent_name || d.agent_id)}</strong></span>`;
+  }
+  const isCompare = rp.viewMode === 'compare';
+  const pills = siblings.map((sib, idx) => {
+    const slotIdx = Number(sib.slot_idx ?? idx);
+    const tcCls = themeColorClass(sib.theme_color, slotIdx);
+    const isCur = Boolean(sib.is_current);
+    const swKey = `${sib.agent_id}::${sib.replay_uid}`;
+    const isSwitching = rp.switchingKey === swKey;
+    const av = renderPetAvatarImg(resolveChibiSkinId(sib.chibi_skin, sib, slotIdx), { size: 17, themeColor: sib.theme_color, avatar: sib.avatar });
+    const rCls = clsSign(sib.return_pct, 'aa-up', 'aa-down');
+    const rTxt = sib.return_pct != null ? pct(sib.return_pct) : '—';
+    const stCls = isCur ? (isCompare ? ' is-cur-seat' : ' is-active') : '';
+    return `<button type="button" class="aa-sib-pill ${tcCls}${stCls}" data-aa-act="rep-switch-sibling" data-aa-agent="${esc(sib.agent_id)}" data-aa-replay-uid="${esc(sib.replay_uid)}" aria-current="${isCur && !isCompare ? 'true' : 'false'}" title="切换至「${esc(sib.agent_name || sib.agent_id)}」本场战报">${av}<span>${esc(sib.agent_name || sib.agent_id)}</span><span class="aa-num ${rCls}">${isSwitching ? '⏳' : rTxt}</span></button>`;
+  }).join('');
+
+  return `
+    <div class="aa-sib-wrap">
+      <div class="aa-sib-bar" role="group" aria-label="同场参战伙伴切换">${pills}</div>
+      <div class="aa-mode-seg" role="group" aria-label="单宠与横向对比模式切换">
+        <button type="button" class="aa-btn mini${!isCompare ? ' primary' : ''}" data-aa-act="rep-set-mode" data-aa-mode="single">👤 单宠细看</button>
+        <button type="button" class="aa-btn mini${isCompare ? ' primary' : ''}" data-aa-act="rep-set-mode" data-aa-mode="compare">⚔️ 横向对比</button>
+      </div>
+    </div>
+  `;
 }
 
 function renderGrowthSection(growth) {
@@ -89,6 +134,28 @@ export function renderCampaignDetailWorkspace(rp) {
 
   const d = rp.detail;
   const s = d.summary || {};
+  const siblings = resolveReplaySiblings(rp);
+  const headerRightHtml = renderSiblingHeaderRight(rp, d, siblings);
+  if (rp.viewMode === 'compare' && siblings.length >= 2) {
+    return `
+      <div class="aa-col">
+        <section class="aa-card">
+          <div class="aa-card-hd">
+            <div class="aa-form-row">
+              <button type="button" class="aa-btn mini" data-aa-act="close-campaign-detail">← 返回战役历史列表</button>
+              <h3 class="aa-card-t">📼 ${esc(s.name || '历史全景战役')}</h3>
+              <span class="aa-badge ${s.blind_mode ? 'is-sleeping' : ''}">${s.blind_mode ? '🕶️ 防背题盲测' : '👁️ 全要素明牌'}</span>
+              <span class="aa-badge">${esc(s.status_label || '已结束')}</span>
+              <span class="aa-sub aa-mono">${esc(s.start_date || '—')} ~ ${esc(s.end_date || '—')}（${esc(s.days_completed)}/${esc(s.campaign_days)}日）</span>
+            </div>
+            ${headerRightHtml}
+          </div>
+        </section>
+        ${renderCampaignCompareBody(rp, siblings)}
+      </div>
+    `;
+  }
+
   const sl = s.stop_loss_1r || {};
   const comp = d.data_completeness || {};
   const tl = Array.isArray(d.timeline) ? d.timeline : [];
@@ -156,11 +223,12 @@ export function renderCampaignDetailWorkspace(rp) {
     </div>
   ` : '';
 
-  const filteredTl = tl.filter((r) => matchCatFilter(r, rp.filterCat) && (rp.filterCode === 'all' || r.ts_code === rp.filterCode));
-  const filteredTrades = trades.filter((r) => matchCatFilter(r, rp.filterCat) && (rp.filterCode === 'all' || r.ts_code === rp.filterCode));
+  const effFilterCode = (rp.filterCode && rp.filterCode !== 'all' && stocks.some((st) => st.ts_code === rp.filterCode)) ? rp.filterCode : 'all';
+  const filteredTl = tl.filter((r) => matchCatFilter(r, rp.filterCat) && (effFilterCode === 'all' || r.ts_code === effFilterCode));
+  const filteredTrades = trades.filter((r) => matchCatFilter(r, rp.filterCat) && (effFilterCode === 'all' || r.ts_code === effFilterCode));
 
-  const stockFilterOpts = `<option value="all"${rp.filterCode === 'all' ? ' selected' : ''}>全部标的</option>`
-    + stocks.map((st) => `<option value="${esc(st.ts_code)}"${rp.filterCode === st.ts_code ? ' selected' : ''}>${esc(st.name || st.ts_code)} ${esc(st.ts_code)}</option>`).join('');
+  const stockFilterOpts = `<option value="all"${effFilterCode === 'all' ? ' selected' : ''}>全部标的</option>`
+    + stocks.map((st) => `<option value="${esc(st.ts_code)}"${effFilterCode === st.ts_code ? ' selected' : ''}>${esc(st.name || st.ts_code)} ${esc(st.ts_code)}</option>`).join('');
 
   const timelineListHtml = filteredTl.length
     ? filteredTl.map((r) => {
@@ -229,7 +297,7 @@ export function renderCampaignDetailWorkspace(rp) {
             <span class="aa-badge">${esc(s.status_label || '已结束')}</span>
             <span class="aa-sub aa-mono">${esc(s.start_date || '—')} ~ ${esc(s.end_date || '—')}（${esc(s.days_completed)}/${esc(s.campaign_days)}日）</span>
           </div>
-          <span class="aa-sub">参战伙伴：<strong>${esc(d.agent_name || d.agent_id)}</strong></span>
+          ${headerRightHtml}
         </div>
 
         ${degradeBanner}

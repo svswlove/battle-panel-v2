@@ -1,8 +1,14 @@
-// app/plugins/agent_arena/frontend/campaign_replay_player.js · 零消耗纯本地战役回放状态机与图/表双向联动控制器
-import { drawCampaignEquityChart, drawCampaignKlineChart, formatEquityHoverText, formatKlineHoverText, hitTestSeriesX } from './campaign_replay_chart.js?v=0.9.2';
+// app/plugins/agent_arena/frontend/campaign_replay_player.js · 零消耗纯本地战役回放状态机、同场多宠热切缓存与横向对比联动控制器
+import {
+  drawCampaignCompareEquityChart, drawCampaignEquityChart, drawCampaignKlineChart,
+  formatEquityHoverText, formatKlineHoverText, hitTestSeriesX,
+} from './campaign_replay_chart.js?v=0.9.2';
+import { buildCompareEquityTrack, formatCompareEquityHoverText } from './campaign_compare_view.js?v=0.9.2';
+import { matchCatFilter, resolveReplaySiblings } from './campaign_detail_view.js?v=0.9.2';
 import { emitArenaToast } from './spectate_handshake.js?v=0.9.2';
 
 const SPEEDS = [0.5, 1, 2, 4];
+const detailKeyOf = (aid, uid) => `${String(aid || '').trim()}::${String(uid || '').trim()}`;
 
 export function stopReplayTimer(card) {
   const rp = card._campReplay;
@@ -16,7 +22,82 @@ export function stopReplayTimer(card) {
 export function closeCampaignDetail(card) {
   stopReplayTimer(card);
   card._campReplay = null;
+  if (card._activeId && card._state?.active_agent_id && card._activeId !== card._state.active_agent_id && typeof card._loadAll === 'function') {
+    card._render?.();
+    void card._loadAll(true);
+    return;
+  }
   card._render?.();
+}
+
+function mergeCohortSiblings(existing, incoming, curAid, curUid) {
+  const inc = Array.isArray(incoming) ? incoming : [];
+  if (Array.isArray(existing) && existing.length > 0) {
+    const incByKey = new Map(inc.map((s) => [detailKeyOf(s.agent_id, s.replay_uid), s]));
+    return existing.map((s, idx) => {
+      const fresh = incByKey.get(detailKeyOf(s.agent_id, s.replay_uid));
+      const row = fresh ? { ...s, ...fresh } : { ...s };
+      row.slot_idx = Number(s.slot_idx ?? idx);
+      row.is_current = row.agent_id === curAid && row.replay_uid === curUid;
+      return row;
+    });
+  }
+  const seenAid = new Set();
+  const locked = [];
+  for (const s of inc) {
+    const aid = String(s?.agent_id || '').trim();
+    if (!aid || seenAid.has(aid)) continue;
+    seenAid.add(aid);
+    locked.push({
+      ...s,
+      slot_idx: Number(s.slot_idx ?? locked.length),
+      is_current: aid === curAid && s.replay_uid === curUid,
+    });
+  }
+  return locked;
+}
+
+function pickSelectedStock(detail, preferredCode = '') {
+  const stocks = Array.isArray(detail?.stocks) ? detail.stocks : [];
+  const tl = Array.isArray(detail?.timeline) ? detail.timeline : [];
+  const pref = String(preferredCode || '').trim().toUpperCase();
+  if (pref && (stocks.some((s) => s.ts_code === pref) || tl.some((r) => r.is_trade && r.ts_code === pref))) {
+    return pref;
+  }
+  const firstTrade = tl.find((r) => r.is_trade);
+  return stocks[0]?.ts_code || firstTrade?.ts_code || '';
+}
+
+function applyLoadedDetailToState(card, detail, aid, uid, opts = {}) {
+  const rp = card._campReplay;
+  if (!rp) return;
+  const tl = Array.isArray(detail?.timeline) ? detail.timeline : [];
+  const stocks = Array.isArray(detail?.stocks) ? detail.stocks : [];
+  rp.agentId = aid;
+  rp.replayUid = uid;
+  rp.loading = false;
+  rp.error = '';
+  rp.switchingKey = '';
+  rp.detail = detail;
+  rp.detailCache.set(detailKeyOf(aid, uid), detail);
+  rp.cohortSiblings = mergeCohortSiblings(rp.cohortSiblings, detail?.siblings, aid, uid);
+  rp.selectedCode = pickSelectedStock(detail, opts.preferredCode ?? rp.selectedCode);
+  rp.klineHoverIdx = -1;
+  rp.eqHoverIdx = -1;
+  if (card._activeId !== aid) card._activeId = aid;
+  if (rp.filterCode && rp.filterCode !== 'all' && !stocks.some((s) => s.ts_code === rp.filterCode)) {
+    rp.filterCode = 'all';
+  }
+  if (Number.isInteger(opts.jumpIdx) && tl.length) {
+    const clamped = Math.max(0, Math.min(tl.length - 1, opts.jumpIdx));
+    rp.cursorIdx = clamped;
+    rp.ledgerTab = 'timeline';
+    const hitEv = tl[clamped];
+    if (hitEv && !matchCatFilter(hitEv, rp.filterCat)) rp.filterCat = 'all';
+    if (hitEv?.ts_code && stocks.some((s) => s.ts_code === hitEv.ts_code)) rp.selectedCode = hitEv.ts_code;
+  } else {
+    rp.cursorIdx = tl.length ? tl.length - 1 : -1;
+  }
 }
 
 export async function openCampaignDetail(card, agentId, replayUid) {
@@ -26,12 +107,26 @@ export async function openCampaignDetail(card, agentId, replayUid) {
   stopReplayTimer(card);
   card._tab = 'campaign';
   if (card._activeId !== aid) card._activeId = aid;
-  card._campReplay = {
+  const reqSeq = 1;
+  const rp = {
     agentId: aid,
     replayUid: uid,
+    reqSeq,
     loading: true,
     error: '',
+    switchingKey: '',
     detail: null,
+    detailCache: new Map(),
+    inflightMap: new Map(),
+    cohortSiblings: [],
+    viewMode: 'single',
+    cmpBenchMode: 'sh',
+    cmpFilterCat: 'all',
+    cmpHoverIdx: -1,
+    cmpModel: null,
+    cmpLoadingPeers: false,
+    cmpFailedCount: 0,
+    cmpPrefetchPromise: null,
     cursorIdx: -1,
     playing: false,
     speed: 1,
@@ -46,30 +141,122 @@ export async function openCampaignDetail(card, agentId, replayUid) {
     klineModel: null,
     eqModel: null,
   };
+  card._campReplay = rp;
   card._render?.();
   try {
-    const detail = await card._ctx.api.get(`/seats/${encodeURIComponent(aid)}/campaigns/${encodeURIComponent(uid)}/detail`);
-    if (card._unmounted || card._campReplay?.replayUid !== uid) return;
-    const tl = Array.isArray(detail?.timeline) ? detail.timeline : [];
-    const stocks = Array.isArray(detail?.stocks) ? detail.stocks : [];
-    const firstTrade = tl.find((r) => r.is_trade);
-    card._campReplay.loading = false;
-    card._campReplay.detail = detail;
-    card._campReplay.cursorIdx = tl.length ? tl.length - 1 : -1;
-    card._campReplay.selectedCode = stocks[0]?.ts_code || firstTrade?.ts_code || '';
+    const detail = await fetchDetailDedup(card, rp, aid, uid, true);
+    if (card._unmounted || card._campReplay !== rp || rp.reqSeq !== reqSeq) return;
+    applyLoadedDetailToState(card, detail, aid, uid);
     card._render?.();
   } catch (err) {
-    if (card._unmounted || card._campReplay?.replayUid !== uid) return;
-    card._campReplay.loading = false;
-    card._campReplay.error = `加载战役详情失败：${err?.message || err}`;
+    if (card._unmounted || card._campReplay !== rp || rp.reqSeq !== reqSeq) return;
+    rp.loading = false;
+    rp.error = `加载战役详情失败：${err?.message || err}`;
     card._render?.();
-    emitArenaToast(card._campReplay.error);
+    emitArenaToast(rp.error);
   }
+}
+
+function fetchDetailDedup(card, rp, aid, uid, includeSiblings = false) {
+  const key = detailKeyOf(aid, uid);
+  if (rp.detailCache?.has(key)) return Promise.resolve(rp.detailCache.get(key));
+  if (!rp.inflightMap) rp.inflightMap = new Map();
+  if (rp.inflightMap.has(key)) return rp.inflightMap.get(key);
+  const qs = includeSiblings ? '' : '?include_siblings=0';
+  const p = card._ctx.api.get(`/seats/${encodeURIComponent(aid)}/campaigns/${encodeURIComponent(uid)}/detail${qs}`)
+    .then((det) => {
+      if (!card._unmounted && card._campReplay === rp && det) rp.detailCache.set(key, det);
+      return det;
+    })
+    .finally(() => { rp.inflightMap?.delete(key); });
+  rp.inflightMap.set(key, p);
+  return p;
+}
+
+export async function switchReplaySibling(card, targetAgentId, targetReplayUid, opts = {}) {
+  const rp = card._campReplay;
+  const aid = String(targetAgentId || '').trim();
+  const uid = String(targetReplayUid || '').trim();
+  if (!rp || !aid || !uid) return;
+  stopReplayTimer(card);
+  const key = detailKeyOf(aid, uid);
+  const prevCode = opts.preferredCode || rp.selectedCode || '';
+  rp.viewMode = 'single';
+  const nextSeq = Number(rp.reqSeq || 0) + 1;
+  rp.reqSeq = nextSeq;
+
+  const cached = rp.detailCache?.get?.(key);
+  if (cached) {
+    applyLoadedDetailToState(card, cached, aid, uid, { preferredCode: prevCode, jumpIdx: opts.jumpIdx });
+    card._render?.();
+    if (Number.isInteger(opts.jumpIdx)) {
+      const rowEl = card._view?.querySelector?.(`[data-aa-tl-idx="${rp.cursorIdx}"]`);
+      rowEl?.scrollIntoView?.({ block: 'nearest', behavior: 'smooth' });
+    }
+    return;
+  }
+
+  rp.switchingKey = key;
+  card._render?.();
+  try {
+    const detail = await fetchDetailDedup(card, rp, aid, uid, !rp.cohortSiblings?.length);
+    if (card._unmounted || card._campReplay !== rp || rp.reqSeq !== nextSeq) return;
+    applyLoadedDetailToState(card, detail, aid, uid, { preferredCode: prevCode, jumpIdx: opts.jumpIdx });
+    card._render?.();
+    if (Number.isInteger(opts.jumpIdx)) {
+      const rowEl = card._view?.querySelector?.(`[data-aa-tl-idx="${rp.cursorIdx}"]`);
+      rowEl?.scrollIntoView?.({ block: 'nearest', behavior: 'smooth' });
+    }
+  } catch (err) {
+    if (card._unmounted || card._campReplay !== rp || rp.reqSeq !== nextSeq) return;
+    rp.switchingKey = '';
+    card._render?.();
+    emitArenaToast(`切换伙伴战报失败：${err?.message || err}`);
+  }
+}
+
+export async function ensureCompareDetailsLoaded(card) {
+  const rp = card._campReplay;
+  if (!rp || !rp.detail) return;
+  if (!rp.detailCache) rp.detailCache = new Map();
+  if (rp.detail.agent_id && rp.detail.replay_uid) {
+    rp.detailCache.set(detailKeyOf(rp.detail.agent_id, rp.detail.replay_uid), rp.detail);
+  }
+  const sibs = resolveReplaySiblings(rp);
+  const missing = sibs.filter((s) => s.agent_id && s.replay_uid && !rp.detailCache.has(detailKeyOf(s.agent_id, s.replay_uid)));
+  if (!missing.length) {
+    rp.cmpLoadingPeers = false;
+    rp.cmpFailedCount = 0;
+    return;
+  }
+  rp.cmpFailedCount = 0;
+  if (!rp.cmpLoadingPeers) {
+    rp.cmpLoadingPeers = true;
+    card._render?.();
+  }
+  const results = await Promise.allSettled(missing.map((s) => fetchDetailDedup(card, rp, s.agent_id, s.replay_uid, false)));
+  if (card._unmounted || card._campReplay !== rp) return;
+  const failed = results.filter((r) => r.status === 'rejected').length;
+  rp.cmpFailedCount = failed;
+  rp.cmpLoadingPeers = Boolean(rp.inflightMap?.size);
+  card._render?.();
+  if (failed > 0) emitArenaToast(`⚠️ 有 ${failed} 只同场伙伴逐笔明细加载失败，可点击「重试补齐」`);
 }
 
 export function drawReplayCharts(card) {
   const rp = card._campReplay;
   if (!rp || !rp.detail || card._unmounted) return;
+  const cmpCanvas = card._view?.querySelector?.('[data-aa-rep-cmp-chart]');
+  if (cmpCanvas) {
+    const sibs = resolveReplaySiblings(rp);
+    const track = buildCompareEquityTrack(sibs);
+    rp.cmpModel = drawCampaignCompareEquityChart(cmpCanvas, track, {
+      benchMode: rp.cmpBenchMode || 'sh',
+      hoverIdx: rp.cmpHoverIdx,
+      activeAgentId: rp.detail.agent_id || rp.agentId,
+    });
+    return;
+  }
   const tl = rp.detail.timeline || [];
   const curEv = (rp.cursorIdx >= 0 && rp.cursorIdx < tl.length) ? tl[rp.cursorIdx] : null;
   const eqPts = rp.detail.equity_curve || [];
@@ -181,6 +368,23 @@ export function setReplaySpeed(card, speed) {
 export function handleReplayCanvasHover(card, ev) {
   const rp = card._campReplay;
   if (!rp || !rp.detail) return false;
+  const cmpCanvas = ev.target?.closest?.('[data-aa-rep-cmp-chart]');
+  if (cmpCanvas && rp.cmpModel?.points?.length) {
+    const idx = hitTestSeriesX(rp.cmpModel.points, ev.clientX - cmpCanvas.getBoundingClientRect().left);
+    if (idx !== rp.cmpHoverIdx) {
+      rp.cmpHoverIdx = idx;
+      drawReplayCharts(card);
+      const lbl = card._view?.querySelector?.('[data-aa-rep-cmp-hover]');
+      if (lbl) lbl.textContent = formatCompareEquityHoverText(rp.cmpModel.track, idx, rp.cmpBenchMode || 'sh');
+    }
+    return true;
+  }
+  if (rp.viewMode === 'compare' && rp.cmpHoverIdx !== -1) {
+    rp.cmpHoverIdx = -1;
+    drawReplayCharts(card);
+    const lbl = card._view?.querySelector?.('[data-aa-rep-cmp-hover]');
+    if (lbl && rp.cmpModel?.track) lbl.textContent = formatCompareEquityHoverText(rp.cmpModel.track, -1, rp.cmpBenchMode || 'sh');
+  }
   const kCanvas = ev.target?.closest?.('[data-aa-rep-kline-chart]');
   if (kCanvas && rp.klineModel?.bars?.length) {
     const idx = hitTestSeriesX(rp.klineModel.bars, ev.clientX - kCanvas.getBoundingClientRect().left);
@@ -211,6 +415,15 @@ export function handleReplayCanvasHover(card, ev) {
 export function handleReplayCanvasClick(card, ev) {
   const rp = card._campReplay;
   if (!rp || !rp.detail) return false;
+  const cmpCanvas = ev.target?.closest?.('[data-aa-rep-cmp-chart]');
+  if (cmpCanvas && rp.cmpModel?.points?.length) {
+    const idx = hitTestSeriesX(rp.cmpModel.points, ev.clientX - cmpCanvas.getBoundingClientRect().left);
+    rp.cmpHoverIdx = idx;
+    drawReplayCharts(card);
+    const lbl = card._view?.querySelector?.('[data-aa-rep-cmp-hover]');
+    if (lbl) lbl.textContent = formatCompareEquityHoverText(rp.cmpModel.track, idx, rp.cmpBenchMode || 'sh');
+    return true;
+  }
   const kCanvas = ev.target?.closest?.('[data-aa-rep-kline-chart]');
   if (kCanvas && rp.klineModel?.markers?.length) {
     const rect = kCanvas.getBoundingClientRect();
@@ -261,5 +474,40 @@ export async function handleReplayAction(card, act, actBtn) {
   if (act === 'rep-cat-filter') { rp.filterCat = actBtn.getAttribute('data-aa-cat') || 'all'; card._render?.(); return true; }
   if (act === 'rep-ledger-tab') { rp.ledgerTab = actBtn.getAttribute('data-aa-ltab') === 'ledger' ? 'ledger' : 'timeline'; card._render?.(); return true; }
   if (act === 'rep-toggle-bench') { rp.benchMode = rp.benchMode === 'off' ? 'sh' : 'off'; card._render?.(); return true; }
+  if (act === 'rep-switch-sibling') {
+    await switchReplaySibling(card, actBtn.getAttribute('data-aa-agent') || '', actBtn.getAttribute('data-aa-replay-uid') || '');
+    return true;
+  }
+  if (act === 'rep-set-mode') {
+    const nextMode = actBtn.getAttribute('data-aa-mode') === 'compare' ? 'compare' : 'single';
+    if (nextMode === 'compare') stopReplayTimer(card);
+    else if (rp.filterCode === '__shared__') rp.filterCode = 'all';
+    rp.viewMode = nextMode;
+    rp.cmpHoverIdx = -1;
+    card._render?.();
+    if (nextMode === 'compare') rp.cmpPrefetchPromise = ensureCompareDetailsLoaded(card);
+    return true;
+  }
+  if (act === 'rep-cmp-retry') {
+    rp.cmpPrefetchPromise = ensureCompareDetailsLoaded(card);
+    await rp.cmpPrefetchPromise;
+    return true;
+  }
+  if (act === 'rep-cmp-bench') {
+    const b = actBtn.getAttribute('data-aa-bench') || 'sh';
+    rp.cmpBenchMode = ['both', 'sh', 'alla', 'off'].includes(b) ? b : 'sh';
+    card._render?.();
+    return true;
+  }
+  if (act === 'rep-cmp-cat') { rp.cmpFilterCat = actBtn.getAttribute('data-aa-cat') || 'all'; card._render?.(); return true; }
+  if (act === 'rep-cmp-code') { rp.filterCode = actBtn.getAttribute('data-aa-code') || 'all'; card._render?.(); return true; }
+  if (act === 'rep-cmp-jump') {
+    const aid = actBtn.getAttribute('data-aa-agent') || '';
+    const uid = actBtn.getAttribute('data-aa-replay-uid') || '';
+    const idx = Number(actBtn.getAttribute('data-aa-idx') || 0);
+    const code = actBtn.getAttribute('data-aa-code') || '';
+    await switchReplaySibling(card, aid, uid, { jumpIdx: idx, preferredCode: code });
+    return true;
+  }
   return false;
 }

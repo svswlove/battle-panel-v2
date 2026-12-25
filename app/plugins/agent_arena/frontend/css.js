@@ -297,6 +297,15 @@ export const CSS = `
 .aa-rep-row.is-cur{border-color:var(--accent);background:color-mix(in srgb,var(--accent-bg) 42%,var(--card));box-shadow:inset 3px 0 0 var(--accent-solid)}
 .aa-rep-tr{cursor:pointer;transition:background var(--fx-fast) var(--ease-standard)}
 .aa-rep-tr.is-cur td{background:color-mix(in srgb,var(--accent-bg) 42%,var(--card));color:var(--fg-strong)}
+.aa-sib-wrap{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.aa-sib-bar{display:inline-flex;align-items:center;gap:5px;flex-wrap:wrap}
+.aa-sib-pill{display:inline-flex;align-items:center;gap:5px;height:26px;padding:0 9px 0 6px;border-radius:var(--radius-pill);border:1px solid color-mix(in srgb,var(--aa-pet-c,var(--accent)) 36%,var(--line));background:var(--card2);color:var(--fg);font-size:0.72rem;font-weight:600;font-family:inherit;cursor:pointer;white-space:nowrap;transition:border-color var(--fx-fast) var(--ease-standard),background var(--fx-fast) var(--ease-standard),color var(--fx-fast) var(--ease-standard),transform var(--fx-fast) var(--ease-press)}
+.aa-sib-pill:hover:not(:disabled){border-color:var(--aa-pet-c,var(--accent));background:color-mix(in srgb,var(--aa-pet-c,var(--accent)) 14%,var(--card2));color:var(--fg-strong)}
+.aa-sib-pill:active:not(:disabled){transform:scale(.97)}
+.aa-sib-pill:focus-visible{outline:2px solid var(--accent);outline-offset:1px;box-shadow:var(--focus-ring)}
+.aa-sib-pill.is-active{border-color:var(--aa-pet-c,var(--accent));background:color-mix(in srgb,var(--aa-pet-c,var(--accent)) 20%,var(--card));color:var(--fg-strong);box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--aa-pet-c,var(--accent)) 38%,transparent)}
+.aa-sib-pill.is-cur-seat{border-color:color-mix(in srgb,var(--aa-pet-c,var(--accent)) 68%,var(--line));background:color-mix(in srgb,var(--aa-pet-c,var(--accent)) 10%,var(--card2))}
+.aa-mode-seg{display:inline-flex;align-items:center;gap:3px;padding:2px;border-radius:var(--radius-sm);background:var(--card2);border:1px solid var(--line-soft)}
 .aa-evo-reg-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px}
 @media (max-width:780px){.aa-evo-reg-grid{grid-template-columns:1fr}}
 .aa-evo-reg{display:flex;flex-direction:column;gap:4px;padding:8px 10px;border-radius:var(--radius-sm);background:var(--card2);border:1px solid var(--line-soft)}
