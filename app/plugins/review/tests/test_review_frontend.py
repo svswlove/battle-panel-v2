@@ -279,8 +279,32 @@ def test_scoped_css_mirrors_legacy() -> None:
             p = " ".join(part.split())
             if not p:
                 continue
-            assert p.startswith((".rv-", "#panel-review", ":root", "html[data-theme", "tr.todo-done",
-                                 "@media")), "非作用域选择器会污染其它卡：%s" % p[:80]
+            assert p.startswith((".rv-", "#panel-review", ":root", "html[data-theme",
+                                 'html[data-userfx="off"] .rv-', 'html[data-userfx="off"] #panel-review',
+                                 "tr.todo-done", "@media", "@container")), \
+                "非作用域选择器会污染其它卡：%s" % p[:80]
+
+
+# T2B-Review：清零 css.js 裸 rgba（T2）、硬编码动效时长/width 过渡（T4）与超微字号，
+# 选择器头仍与旧页 1:1 对齐，其余未升级旧页规则（含 frontend.js 内联颜色选择器）继续逐字锁死。
+T2B_MODERNIZED_LEGACY_RULES = frozenset({
+    ("", "#panel-review .rv-md blockquote:not(.warning):not(.highlight)"),
+    ("", "#panel-review .rv-md code"),
+    ("", "#panel-review .rv-md th"),
+    ("", "#panel-review .rv-md blockquote"),
+    ("", "#panel-review .rv-md .warning"),
+    ("", "#panel-review .rv-md .highlight"),
+    ("", ".rv-fold > summary::before"),
+    ("", ".rv-bar-seg"),
+    ("", ".rv-temp-mark"),
+    ("", ".rv-step .k"),
+    ("", ".rv-stage-cell .dt"),
+    ("", ".rv-stage-cell .lb"),
+    ("", ".rv-anchor-anc::after"),
+    ("", ".rv-judge, .rv-hero"),
+    ("", ".rv-hero-next"),
+    ("", ".rv-hero-one .rv-tag"),
+})
 
 
 def test_scoped_css_rule_headers_match_legacy() -> None:
@@ -315,7 +339,10 @@ def test_scoped_css_rule_headers_match_legacy() -> None:
     missing = sorted(k for k in want if k not in got)
     assert not missing, "旧页规则未搬入卡内（%d 条）：%s" % (len(missing), missing[:6])
 
-    differ = sorted(k for k in want if got.get(k) and got[k][0] != want[k])
+    differ = sorted(
+        k for k in want
+        if k not in T2B_MODERNIZED_LEGACY_RULES and got.get(k) and got[k][0] != want[k]
+    )
     assert not differ, "规则声明与旧页不一致（%d 条）：%s" % (len(differ), differ[:6])
 
     # 三条窄屏 @media 显式锁死（本次缺陷的直接症状）
@@ -456,3 +483,27 @@ def test_craft_css_uses_only_semantic_tokens_and_scoped_selectors() -> None:
         "#panel-review.rv-card-root .rv-btn.rv-btn-raw",
     ):
         assert pager_tok in txt, f"craft_css.js 缺少翻页器或原稿按钮样式: {pager_tok}"
+
+
+def test_css_js_zero_rgba_hardcoded_motion_and_container_queries() -> None:
+    """T2B-Review：css.js 零裸 rgba/硬编码动效、字阶底线提升、安全容器开启 @container 查询与双通道动效归零。"""
+    from app.core.theme_guard import load_official_tokens, scan_plugin_dir
+
+    root = PLUGIN_DIR.parents[2]
+    hits = [
+        h for h in scan_plugin_dir(PLUGIN_DIR, root, load_official_tokens(root))
+        if h[0].endswith(("css.js", "craft_css.js", "views.js"))
+    ]
+    assert not hits, f"review frontend/* 存在主题规范违规: {hits}"
+
+    css_txt = (PLUGIN_DIR / "frontend" / "css.js").read_text(encoding="utf-8")
+    assert not re.search(r"\brgba?\s*\(", css_txt, re.I), "css.js 禁止残留裸 rgb/rgba"
+    assert "transition:width" not in css_txt.replace(" ", ""), ".rv-bar-seg 须废除 width 布局重排过渡"
+    assert "var(--fx-fast) var(--ease-out)" in css_txt
+    assert not re.search(r"font-size:\s*0\.5(?:625)?rem\b", css_txt), "超微字号 0.5rem/0.5625rem 须升级至可读字阶"
+    assert "#panel-review .rv-card-body{container-type:inline-size" in css_txt
+    assert "@container (max-width: 920px)" in css_txt
+    assert "@container (max-width: 680px)" in css_txt
+    assert 'html[data-userfx="off"] .rv-fold > summary::before' in css_txt
+    assert "@media (prefers-reduced-motion: reduce){.rv-fold > summary::before,.rv-judge,.rv-hero" in css_txt
+
