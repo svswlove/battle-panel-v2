@@ -31,7 +31,9 @@
       "amv_live_sector_track",
       "etf_snapshot_latest"
     ],
-    "json": [],
+    "json": [
+      "stock_names"
+    ],
     "lib": [],
     "quotes": true,
     "write": []

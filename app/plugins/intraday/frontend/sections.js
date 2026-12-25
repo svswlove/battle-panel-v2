@@ -3,7 +3,7 @@ import { esc, num, pct, clsIt as cls, code6, fmtAmount } from './format.js';
 
 export const srcNoteText = (refreshMs) =>
   '数据源：/api/p/kline/intraday/* & /api/p/kline/bars/*（A股核心指数分时与日K，零重算）· /api/p/intraday/global-indices（美日韩外盘联动）· /api/panic（冰点·恐慌广度）'
-  + ' · /api/p/amv/live（实时活跃市值）· /api/p/thermometer/breadth_880（涨跌家数）· /api/p/intraday/summary（板块轨迹摘要）· /api/p/sector/track & /api/p/amv/research（日内演化与研究）'
+  + ' · /api/p/amv/live（实时活跃市值）· /api/p/thermometer/breadth_880 & /api/p/intraday/breadth-dist（涨跌家数与4档分布）· /api/p/intraday/summary（板块轨迹摘要）· /api/p/sector/track & /api/p/amv/research（日内演化与研究）'
   + ` · /api/p/intraday/penetration（多指数龙队穿透率）· /api/intraday.json（两市成交额与行情列表）· /api/p/sector/spark?level=INDEX。 全卡只读：不写生产文件、不下单。 刷新 ${refreshMs / 1000}s（页面不可见时暂停）。`;
 
 const BADGE_TONE = { ice: 'danger', cold: 'danger', hot: 'warn', warm: 'ok' };

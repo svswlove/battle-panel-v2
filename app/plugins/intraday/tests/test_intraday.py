@@ -179,7 +179,8 @@ def test_manifest_read_only() -> None:
     m = validate_manifest(_manifest(), PLUGIN_DIR)
     assert m.data_write == (), "v1 插件 data.write 必须为空"
     assert m.state_write == () and m.misc_write == ()
-    assert m.data_read == () and m.json_read == () and m.lib_read == ()
+    assert m.data_read == () and m.json_read == ("stock_names",) and m.lib_read == ()
+    assert "stock_names" in core_paths.READABLE_JSON
     # 0.1.5（标注 58）：冰点卡要叠全A 880008 日涨跌背景层，quotes 由 False 改 True。
     #   取数仍走 core 持有的 eltdx 单例（ctx.quotes.daily_bars），插件自己不连行情源、
     #   不落盘、不做全市场循环；feed / paper / ops_run 保持关闭。
@@ -192,7 +193,7 @@ def test_manifest_read_only() -> None:
 def test_register_returns_router() -> None:
     router = backend.register(FakeCtx())
     assert isinstance(router, APIRouter)
-    assert sorted(r.path for r in router.routes) == ["/global-indices", "/health", "/index-series", "/penetration", "/penetration-intraday", "/summary"]
+    assert sorted(r.path for r in router.routes) == ["/breadth-dist", "/global-indices", "/health", "/index-series", "/penetration", "/penetration-intraday", "/summary"]
 
 
 def test_health_shape() -> None:

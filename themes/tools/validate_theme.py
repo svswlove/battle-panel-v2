@@ -46,6 +46,14 @@ _load_json = lambda path: json.loads(path.read_text(encoding="utf-8"))
 _round_half_up = lambda x: int(math.floor(x + 0.5))
 _clamp_rgb = lambda rgb: tuple(max(0, min(255, _round_half_up(c))) for c in rgb)
 _mix_rgb = lambda a, b, t: tuple(max(0, min(255, _round_half_up(a[i] + (b[i] - a[i]) * t))) for i in range(3))
+_dist_sq = lambda a, b: (a[0] - b[0]) ** 2 + (a[1] - b[1]) ** 2 + (a[2] - b[2]) ** 2
+
+
+def _pick_distinct_rgb(pool: tuple[tuple[int, int, int], ...], taken: tuple[tuple[int, int, int], ...]) -> tuple[int, int, int]:
+    for c in pool:
+        if all(_dist_sq(c, t) >= 8100 for t in taken):
+            return c
+    return max(pool, key=lambda c: min(_dist_sq(c, t) for t in taken))
 
 
 def _parse_hex(val: str) -> tuple[int, int, int] | None:
@@ -110,7 +118,21 @@ def derive_tokens_from_colors(base: str, colors: dict[str, str] | None) -> dict[
     ):
         c_hex = _fmt_hex(c_rgb)
         tokens.update({f"--{name}": c_hex, f"--{name}-solid": c_hex, f"--{name}-on": _pick_on_color(c_hex), f"--{name}-bg": _fmt_rgba(c_rgb, bg_alpha), f"--{name}-ink": ink_hex})
+    is_dark = b == "dark"
+    c2_pool = (
+        (warn, (79, 216, 200), (248, 204, 88), (232, 121, 249), (138, 180, 248))
+        if is_dark
+        else (warn, (217, 119, 6), (33, 90, 120), (15, 122, 117), (147, 51, 234))
+    )
+    c3_pool = (
+        ((232, 121, 249), (79, 216, 200), (248, 204, 88), (138, 180, 248))
+        if is_dark
+        else ((147, 51, 234), (33, 90, 120), (15, 122, 117), (217, 119, 6))
+    )
+    chart2 = _pick_distinct_rgb(c2_pool, (acc,))
+    chart3 = _pick_distinct_rgb(c3_pool, (acc, chart2))
     tokens.update({
+        "--chart-1": _fmt_hex(acc), "--chart-2": _fmt_hex(chart2), "--chart-3": _fmt_hex(chart3), "--chart-ref": _fmt_hex(dim),
         "--page-glow": f"radial-gradient(ellipse 76% 42% at 50% -6%,{_fmt_rgba(acc, w['pageGlowAlpha'])},transparent 72%)",
         "--row-hover": f"linear-gradient(90deg,{_fmt_rgba(acc, w['rowHoverAlpha'])},{_fmt_rgba(acc, w['rowHoverMidAlpha'])} 48%,transparent)",
         "--row-active": _fmt_rgba(acc, w["rowActiveAlpha"]), "--table-head-bg": _fmt_hex(card2),
@@ -316,6 +338,13 @@ def validate_pack_dir(
         errors.append(f"[WCAG_CARD] 正文 --fg ({effective.get('--fg')}) 在 --card ({effective.get('--card')}) 对比度仅 {fg_card:.2f}:1 (< 4.5:1)")
     if fg_bg < 4.5:
         errors.append(f"[WCAG_BG] 正文 --fg ({effective.get('--fg')}) 在 --bg ({effective.get('--bg')}) 对比度仅 {fg_bg:.2f}:1 (< 4.5:1)")
+    acc_rgb, warn_rgb = _parse_hex(effective.get("--accent", "")), _parse_hex(effective.get("--warn", ""))
+    if acc_rgb and warn_rgb and _dist_sq(acc_rgb, warn_rgb) < 4225:
+        errors.append(f"[COLOR_COLLISION] --accent ({effective.get('--accent')}) 与 --warn ({effective.get('--warn')}) 色差过近 (< 65)，易致双折线撞色")
+    for ka, kb in (("--chart-1", "--chart-2"), ("--chart-1", "--chart-3"), ("--chart-2", "--chart-3")):
+        ra, rb = _parse_hex(effective.get(ka, "")), _parse_hex(effective.get(kb, ""))
+        if ra and rb and _dist_sq(ra, rb) < 6400:
+            errors.append(f"[CHART_COLLISION] {ka} ({effective.get(ka)}) 与 {kb} ({effective.get(kb)}) 色差过近 (< 80)")
 
     scripts, js_files = (manifest.get("scripts") if isinstance(manifest.get("scripts"), dict) else {}), []
     for key, fname, exp in (("fx", "fx.js", "createThemeFx"), ("kline", "kline.js", "createKlineFx")):

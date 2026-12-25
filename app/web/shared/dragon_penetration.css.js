@@ -3,7 +3,7 @@ import { ensureCss } from './dom.js';
 export const DP_STYLE_ID = 'shared-dragon-penetration-css';
 
 export const DP_CSS = `
-.dp-root { --dp-gap: 10px; --dp-pad: 12px; --dp-surface: var(--card); --dp-surface-2: var(--card2); --dp-surface-3: var(--card3); --dp-border: var(--line); --dp-border-soft: var(--line-soft); --dp-sh-accent: var(--cyan-300); --dp-alt-accent: var(--purple-300); --dp-idx-accent: var(--mf-orange); --dp-quad-1: var(--accent); --dp-quad-2: var(--cyan-300); --dp-quad-3: var(--purple-300); --dp-quad-4: var(--mf-orange); --dp-brush-fill: color-mix(in srgb, var(--accent) 20%, transparent); display: flex; flex-direction: column; gap: var(--dp-gap); color: var(--fg); font-family: var(--font-ui); }
+.dp-root { --dp-gap: 10px; --dp-pad: 12px; --dp-surface: var(--card); --dp-surface-2: var(--card2); --dp-surface-3: var(--card3); --dp-border: var(--line); --dp-border-soft: var(--line-soft); --dp-sh-accent: var(--cyan-300); --dp-alt-accent: var(--chart-3, var(--purple-300)); --dp-idx-accent: var(--chart-2, var(--mf-orange)); --dp-quad-1: var(--chart-1, var(--accent)); --dp-quad-2: var(--cyan-300); --dp-quad-3: var(--chart-3, var(--purple-300)); --dp-quad-4: var(--chart-2, var(--mf-orange)); --dp-brush-fill: color-mix(in srgb, var(--accent) 20%, transparent); display: flex; flex-direction: column; gap: var(--dp-gap); color: var(--fg); font-family: var(--font-ui); }
 .dp-root [hidden] { display: none; }
 .dp-idx-strip { display: grid; grid-template-columns: repeat(7, minmax(112px, 1fr)); gap: 8px; }
 .dp-idx-pill { position: relative; display: flex; flex-direction: column; gap: 4px; padding: 9px 10px; border-radius: var(--radius-md); border: 1px solid var(--dp-border); background: var(--dp-surface); color: var(--fg); text-align: left; cursor: pointer; transition: border-color var(--fx-fast) var(--ease-standard), background-color var(--fx-fast) var(--ease-standard), transform var(--fx-fast) var(--ease-standard), box-shadow var(--fx-fast) var(--ease-standard); }
@@ -173,8 +173,8 @@ export const DP_CSS = `
 .dp-grid-line { stroke: var(--line-soft); stroke-width: 1; stroke-dasharray: 2 3; }
 .dp-axis-lbl { fill: var(--dim); font-size: 9.5px; font-family: var(--font-num); }
 .dp-cross-x { stroke: var(--dim); stroke-width: 1; stroke-dasharray: 3 3; pointer-events: none; }
-.dp-cross-dot-l { fill: var(--accent); stroke: var(--card); stroke-width: 1.4; pointer-events: none; }
-.dp-cross-dot-r { fill: var(--dp-idx-accent, var(--warn)); stroke: var(--card); stroke-width: 1.2; pointer-events: none; }
+.dp-cross-dot-l { fill: var(--chart-1, var(--accent)); stroke: var(--card); stroke-width: 1.4; pointer-events: none; }
+.dp-cross-dot-r { fill: var(--dp-idx-accent, var(--chart-2)); stroke: var(--card); stroke-width: 1.2; pointer-events: none; }
 .dp-intra-ev-name { flex-shrink: 0; font-weight: 700; color: var(--fg-strong); }
 .dp-intra-banner { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 7px 12px; border-radius: var(--radius-md); border: 1px solid color-mix(in srgb, var(--warn) 48%, var(--dp-border)); background: color-mix(in srgb, var(--warn) 11%, var(--dp-surface)); box-shadow: var(--shadow-card); font-size: 12px; font-family: var(--font-num); transition: border-color var(--fx-fast) var(--ease-standard), background-color var(--fx-fast) var(--ease-standard); }
 .dp-intra-banner.is-protect { border-color: color-mix(in srgb, var(--up) 52%, var(--dp-border)); background: color-mix(in srgb, var(--up) 11%, var(--dp-surface)); }
@@ -188,8 +188,8 @@ export const DP_CSS = `
 .dp-intra-bar.is-surge { fill: color-mix(in srgb, var(--warn) 78%, transparent); }
 .dp-intra-bar.is-protect { fill: color-mix(in srgb, var(--up) 82%, transparent); }
 .dp-intra-base { fill: none; stroke: var(--dim); stroke-width: 1; stroke-dasharray: 2 2; opacity: 0.72; pointer-events: none; }
-.dp-intra-idx { fill: none; stroke: var(--warn); stroke-width: 1.7; stroke-linejoin: round; stroke-linecap: round; pointer-events: none; }
-.dp-intra-prem { fill: none; stroke: var(--accent); stroke-width: 1.35; stroke-linejoin: round; stroke-linecap: round; opacity: 0.9; pointer-events: none; }
+.dp-intra-idx { fill: none; stroke: var(--chart-2, var(--warn)); stroke-width: 1.75; stroke-linejoin: round; stroke-linecap: round; pointer-events: none; }
+.dp-intra-prem { fill: none; stroke: var(--chart-1, var(--accent)); stroke-width: 1.5; stroke-linejoin: round; stroke-linecap: round; opacity: 0.94; pointer-events: none; }
 .dp-intra-pill { display: inline-flex; align-items: center; padding: 0 5px; border-radius: var(--radius-sm); background: var(--warn-bg); color: var(--warn-ink); font-size: 10px; font-weight: 700; white-space: nowrap; }
 .dp-intra-etf-card { width: 100%; }
 .dp-intra-set-btn { padding: 3px 7px; font-size: 11px; }

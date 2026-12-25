@@ -216,8 +216,8 @@ export function createDragonPenetration(host, opts = {}) {
     const set = st.intraSettings, built = buildIntradayChart({ idxId, idxObj, times, settings: set, compact: false });
     const legItems = [
       '<span class="dp-leg-item"><span class="dp-leg-dot" style="background:var(--up)"></span>脉冲/弱势放量柱</span>',
-      `<span class="dp-leg-item"><span class="dp-leg-line" style="background:var(--warn)"></span>${esc(idxObj?.short_name || '指数')}分时涨跌(右轴)</span>`,
-      ...(set.showPremium ? ['<span class="dp-leg-item"><span class="dp-leg-line" style="background:var(--accent)"></span>ETF−指数溢价差(bp,左轴)</span>'] : []),
+      `<span class="dp-leg-item"><span class="dp-leg-line" style="background:var(--chart-2,var(--warn))"></span>${esc(idxObj?.short_name || '指数')}分时涨跌(右轴)</span>`,
+      ...(set.showPremium ? ['<span class="dp-leg-item"><span class="dp-leg-line" style="background:var(--chart-1,var(--accent))"></span>ETF−指数溢价差(bp,左轴)</span>'] : []),
       ...(set.showBaseline ? ['<span class="dp-leg-item"><span class="dp-leg-dashed"></span>5日同分均额基线</span>'] : []),
     ];
     return { html: `<div class="dp-card dp-modal-chart"><div class="dp-card-hd"${ctxAttrsForIndex(idxObj, idxId)}><span class="dp-card-title">${esc(idxObj?.name || idxId)} · 盘中宽基 ETF 放量脉冲与溢价追踪</span><div class="dp-legend">${legItems.join('')}</div></div>${built.svgHtml}</div>`, contexts: [built.ctx] };

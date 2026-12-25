@@ -107,7 +107,7 @@ export const CSS = [
   '.thm-tip{position:absolute;width:214px;padding:8px 11px;border:1px solid color-mix(in srgb,var(--accent) 34%,var(--line));background-color:color-mix(in srgb,var(--card2) 94%,var(--bg));backdrop-filter:var(--pop-blur);-webkit-backdrop-filter:var(--pop-blur);box-shadow:var(--shadow-pop),var(--card-hairline);font-size:0.69rem;line-height:1.55;pointer-events:none;z-index:6;transition:opacity var(--fx-fast) var(--ease-out)}',
   '.thm-tip-h{gap:6px;padding-bottom:4px;margin-bottom:4px;border-bottom:1px solid var(--line-soft)}.thm-tip-h b{color:var(--fg-strong);font-size:0.74rem}.thm-tip-h span{color:var(--dim);font-size:0.65rem}',
   '.thm-tip-r{display:flex}.thm-tip-r i{font-style:normal;color:var(--dim)}.thm-tip-r b{color:var(--fg-strong)}',
-  '.thm-tip-score{color:var(--accent-ink,var(--accent)) !important}.thm-tip-panic{color:var(--warn-ink,var(--warn)) !important}.thm-tip-in{color:var(--up) !important}.thm-tip-out{color:var(--down) !important}',
+  '.thm-tip-score{color:var(--chart-1,var(--accent)) !important}.thm-tip-panic{color:var(--chart-2,var(--warn)) !important}.thm-tip-in{color:var(--up) !important}.thm-tip-out{color:var(--down) !important}',
   '.thm-alerts{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px 16px;padding:10px 14px}',
   '.thm-a{display:flex;font-size:0.71rem;line-height:1.45;align-items:flex-start}.thm-a em{flex:0 0 auto;font-style:normal;font-size:0.62rem;font-weight:600;padding:0 6px;border:1px solid currentColor;line-height:1.55;margin-top:1px}',
   '.thm-a.info em{color:var(--dim);background-color:var(--card2)}.thm-a span{color:var(--fg)}.thm-sig-card{flex:1 1 auto}.thm-sig-card .thm-sec-h{padding:7px 12px}',

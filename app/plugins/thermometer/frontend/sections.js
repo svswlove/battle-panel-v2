@@ -231,8 +231,8 @@ export function renderThermometer({ root, bar, stamp, hint, d, calm }) {
 
   const chartBox = sec(`近 ${histN} 个交易日趋势图`, '玻璃面积填充 · 冰点(<25) / 过热(≥70) 参考带 · 悬浮十字详情'), legend = el('div', 'thm-legend'), chartHost = el('div', 'thm-chart-box');
   legend.append(
-    makeLegendItem('i', null, { borderTopColor: 'var(--accent)' }, '情绪指数', '左轴 0–100，越高越热'),
-    makeLegendItem('i', null, { borderTopColor: 'var(--warn)', borderTopStyle: 'dashed' }, '恐慌广度', 'panic_score 同向：越高越热、低值=恐慌'),
+    makeLegendItem('i', null, { borderTopColor: 'var(--chart-1)' }, '情绪指数', '左轴 0–100，越高越热'),
+    makeLegendItem('i', null, { borderTopColor: 'var(--chart-2)', borderTopStyle: 'dashed' }, '恐慌广度', 'panic_score 同向：越高越热、低值=恐慌'),
     makeLegendItem('span', 'thm-lg-b thm-lg-flow', null, '主力占成交', '880008 净额/成交额 %'),
     makeLegendItem('span', 'thm-lg-b', { background: 'var(--accent)', opacity: '0.35' }, '上涨家数', '右轴 0–' + (upSeries.length ? Math.max(...upSeries.map((x) => num(x) || 0)) : 0) + ' 家'),
     makeLegendItem('span', 'thm-lg-band', { background: 'var(--temp-cool)', opacity: '0.32' }, '冰点 <25', '', false),

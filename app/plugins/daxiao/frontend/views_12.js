@@ -38,7 +38,7 @@ export function renderTab1(self) {
     <div class="dx-mp-main"><div class="dx-mp-score"><div class="dx-mp-big"><b style="color:${levelColor(b.temp)}">${num(b.temp, 1)}</b><span>分 / 100</span></div><div class="dx-mp-zone-row"><span class="dx-pill ${pillClsOf(b.temp)}">${esc(zone)}</span><span class="dx-mp-act">${esc(act)}</span></div><div class="dx-delta-list">${deltas.map(([l, c, v]) => `<div class="dx-delta-item"><span>${l}</span><b class="${c}">${v}</b></div>`).join('')}</div></div>
       <div class="dx-mp-right">${thermoBarHtml(b.temp, `当前位置 ${num(b.temp, 1)} 分`, false)}<div class="dx-callout"><span><b>策略结论：</b>${esc(act)} —— ${esc(oneLiner(b.temp))}。</span><span class="dx-muted">越冷越低估 · 越热越谨慎</span></div></div></div>
     <div class="dx-facs">${factorsHtml}</div>
-    <div class="dx-chart-hd"><div class="dx-card-title"><b>市场位置温度 与 沪深300 走势对照</b><div class="dx-chart-legend"><span class="dx-lg-item"><i class="dx-lg-swatch" style="background:var(--accent)"></i>温度（左轴 0–100）</span><span class="dx-lg-item"><i class="dx-lg-swatch" style="background:var(--dim)"></i>沪深300（右轴）</span></div></div>
+    <div class="dx-chart-hd"><div class="dx-card-title"><b>市场位置温度 与 沪深300 走势对照</b><div class="dx-chart-legend"><span class="dx-lg-item"><i class="dx-lg-swatch" style="background:var(--chart-1)"></i>温度（左轴 0–100）</span><span class="dx-lg-item"><i class="dx-lg-swatch" style="background:var(--chart-2)"></i>沪深300（右轴）</span></div></div>
       <div class="dx-span-seg" data-pv-glide="pill" data-spans="1">${[1, 2, 3].map((y) => `<button type="button" data-span="${y}"${self._spanYears === y ? ' class="on"' : ''}>近${y}年</button>`).join('')}</div></div>
     <div class="dx-chart" data-chart="1"></div>
     ${detailsBox('算法口径与数据来源说明（点击展开）', [

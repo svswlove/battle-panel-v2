@@ -136,7 +136,7 @@ export function drawChart(host, opt) {
     host.textContent = ''; flowRects.length = 0; lastIdx = -1;
     const m = curModel = buildChartModel({ hist, pdates, breakDate, flow, width });
     const svg = svgEl('svg', { class: 'thm-chart', viewBox: `0 0 ${m.width} ${m.height}`, height: m.height }), defs = svgEl('defs', {});
-    addGrad(defs, areaGradId, [['0%', '--accent', 0.32], ['75%', '--accent', 0.06], ['100%', '--accent', 0.01]]);
+    addGrad(defs, areaGradId, [['0%', '--chart-1', 0.30], ['75%', '--chart-1', 0.06], ['100%', '--chart-1', 0.01]]);
     addGrad(defs, hotGradId, [['0%', '--temp-very-hot', 0.16], ['100%', '--temp-very-hot', 0.03]]);
     addGrad(defs, iceGradId, [['0%', '--temp-cool', 0.03], ['100%', '--temp-cool', 0.16]]);
     svg.append(defs,
@@ -156,11 +156,11 @@ export function drawChart(host, opt) {
     m.upBars.forEach((b) => { if (b) svg.append(svgEl('rect', { x: b.x, y: b.y, width: b.w, height: b.h, rx: 1.2, fill: 'var(--accent)', 'fill-opacity': 0.25 })); });
     for (const seg of m.scoreSegs) {
       if (seg.areaD) svg.append(svgEl('path', { class: 'thm-score-area', d: seg.areaD, fill: `url(#${areaGradId})` }));
-      if (seg.coords.length >= 2) svg.append(svgEl('polyline', { points: seg.pointsAttr, fill: 'none', stroke: 'var(--accent)', 'stroke-width': 2, 'stroke-linejoin': 'round', 'stroke-linecap': 'round' }));
+      if (seg.coords.length >= 2) svg.append(svgEl('polyline', { points: seg.pointsAttr, fill: 'none', stroke: 'var(--chart-1)', 'stroke-width': 2, 'stroke-linejoin': 'round', 'stroke-linecap': 'round' }));
     }
-    m.scorePts.forEach((p, i) => { if (p.value === null) return; const last = i === m.n - 1; svg.append(svgEl('circle', { cx: m.xAt(i), cy: m.yAt(p.value), r: last ? 3.8 : 1.7, fill: last ? 'var(--accent)' : 'var(--bg)', stroke: 'var(--accent)', 'stroke-width': last ? 1.5 : 1.1 })); });
-    for (const seg of m.panicSegs) if (seg.coords.length >= 2) svg.append(svgEl('polyline', { points: seg.pointsAttr, fill: 'none', stroke: 'var(--warn)', 'stroke-width': 1.5, 'stroke-dasharray': seg.dashed ? '4 2.5' : '', 'stroke-linejoin': 'round', 'stroke-linecap': 'round' }));
-    m.panicPts.forEach((p, i) => { if (p.value === null) return; const isBreak = p.date === breakDate; svg.append(svgEl('circle', { cx: m.xAt(i), cy: m.yAt(p.value), r: isBreak ? 3.5 : 1.7, fill: isBreak ? 'var(--warn)' : 'var(--bg)', stroke: 'var(--warn)', 'stroke-width': 1.1 })); });
+    m.scorePts.forEach((p, i) => { if (p.value === null) return; const last = i === m.n - 1; svg.append(svgEl('circle', { cx: m.xAt(i), cy: m.yAt(p.value), r: last ? 3.8 : 1.7, fill: last ? 'var(--chart-1)' : 'var(--bg)', stroke: 'var(--chart-1)', 'stroke-width': last ? 1.5 : 1.1 })); });
+    for (const seg of m.panicSegs) if (seg.coords.length >= 2) svg.append(svgEl('polyline', { points: seg.pointsAttr, fill: 'none', stroke: 'var(--chart-2)', 'stroke-width': 1.55, 'stroke-dasharray': seg.dashed ? '4 2.5' : '', 'stroke-linejoin': 'round', 'stroke-linecap': 'round' }));
+    m.panicPts.forEach((p, i) => { if (p.value === null) return; const isBreak = p.date === breakDate; svg.append(svgEl('circle', { cx: m.xAt(i), cy: m.yAt(p.value), r: isBreak ? 3.5 : 1.7, fill: isBreak ? 'var(--chart-2)' : 'var(--bg)', stroke: 'var(--chart-2)', 'stroke-width': 1.1 })); });
 
     const bt = svgText('口径切换 ' + md(breakDate), { x: m.breakNearLeft ? m.breakX + 6 : m.breakX - 6, y: m.padT + 12, 'text-anchor': m.breakNearLeft ? 'start' : 'end', 'font-size': 9.5, fill: 'var(--danger)' });
     const btTip = svgEl('title', {}), lastPv = pdates[hist[m.n - 1].date] ? num(pdates[hist[m.n - 1].date].value) : null;
@@ -172,9 +172,9 @@ export function drawChart(host, opt) {
     xTicks.forEach((i, k) => svg.append(svgText(md(hist[i].date), { x: m.xAt(i), y: m.height - 5, 'text-anchor': k === 0 ? 'start' : (k === xTicks.length - 1 ? 'end' : 'middle'), 'font-size': 9.5, fill: 'var(--dim)' })));
 
     crossV = svgEl('line', { class: 'thm-cross-v', x1: 0, x2: 0, y1: m.padT, y2: m.barTop + m.H_BAR, stroke: 'var(--fg)', 'stroke-width': 1, 'stroke-dasharray': '3 3', opacity: 0.42 });
-    crossH = svgEl('line', { class: 'thm-cross-h', x1: m.padL, x2: m.padL + m.plotW, y1: 0, y2: 0, stroke: 'var(--accent)', 'stroke-width': 0.9, 'stroke-dasharray': '3 3', opacity: 0.36 });
-    snapScore = svgEl('circle', { class: 'thm-snap-score', cx: 0, cy: 0, r: 5.5, fill: 'var(--accent)', 'fill-opacity': 0.24, stroke: 'var(--accent)', 'stroke-width': 2 });
-    snapPanic = svgEl('circle', { class: 'thm-snap-panic', cx: 0, cy: 0, r: 4.5, fill: 'var(--warn)', 'fill-opacity': 0.22, stroke: 'var(--warn)', 'stroke-width': 1.8 });
+    crossH = svgEl('line', { class: 'thm-cross-h', x1: m.padL, x2: m.padL + m.plotW, y1: 0, y2: 0, stroke: 'var(--chart-1)', 'stroke-width': 0.9, 'stroke-dasharray': '3 3', opacity: 0.36 });
+    snapScore = svgEl('circle', { class: 'thm-snap-score', cx: 0, cy: 0, r: 5.5, fill: 'var(--chart-1)', 'fill-opacity': 0.24, stroke: 'var(--chart-1)', 'stroke-width': 2 });
+    snapPanic = svgEl('circle', { class: 'thm-snap-panic', cx: 0, cy: 0, r: 4.5, fill: 'var(--chart-2)', 'fill-opacity': 0.22, stroke: 'var(--chart-2)', 'stroke-width': 1.8 });
     pillG = svgEl('g', { class: 'thm-x-pill' });
     pillRect = svgEl('rect', { y: m.barTop + m.H_BAR + 4, height: 15, rx: 7, fill: 'var(--fg-strong)' });
     pillText = svgEl('text', { y: m.barTop + m.H_BAR + 14.5, 'font-size': 10, 'text-anchor': 'middle', fill: 'var(--bg)' });

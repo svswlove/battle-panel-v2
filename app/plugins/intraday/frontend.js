@@ -51,7 +51,7 @@ export default {
       root.textContent = '';
       const api = ctx.api;
       const S = {
-        ctx, root, api, alive: true, loading: false, amv: null, panic: null, breadth: null, track: null, trackRaw: null,
+        ctx, root, api, alive: true, loading: false, amv: null, panic: null, breadth: null, breadthDist: null, track: null, trackRaw: null,
         intraday: null, allA: null, spark: null, sparkAt: 0, trackAt: 0, hero: null, grid: null, wb: null, penetration: null,
         offTheme: null, simBusy: false, simPending: null, penDirty: false, penDirtyDate: false, penDirtyReveal: false,
         lastSimKey: '', lastSimDate: '', lastSimReveal: false, html: Object.create(null), el: {},
@@ -115,7 +115,7 @@ export default {
       mountSec(secResearch, '板块与个股研究', '左栏板块排名 / 中栏成分股（/api/p/amv/research）', '', researchBody);
       S.research = research.createState(wrap, researchBody, api); research.bind(S.research);
 
-      mountSec(secTurnover, '两市成交额', '', '', turnoverBody);
+      mountSec(secTurnover, '两市量能 · 市场广度', '', '', turnoverBody);
       secSector.append(sectorBody);
       S.sector = sector.createState(wrap, sectorBody, { pickBoard, onHoverBoard: (code) => S.evo && evo.setExternalHover(S.evo, code) }); sector.bind(S.sector); sector.paint(S.sector);
       const macroTop = div('it-macro-top'); macroTop.append(secPanic, secTurnover);
@@ -127,7 +127,10 @@ export default {
       const renderHold = () => setHtml(holdBody, '<div class="it-split-hd">持仓（/api/p/amv/live · 只读）</div>' + holdHtml(S.amv), 'hold');
       const renderTurnover = () => {
         const to = (S.intraday && S.intraday.market_turnover) || {};
-        setHtml(turnoverBody, turnoverHtml(to, S.breadth, { chart: turnoverChart(to), breadth: breadthHtml(S.breadth) }), 'turnover');
+        const dist = (isReplayNow() && (!S.breadthDist || !S.breadthDist.sim_replay))
+          ? { ok: true, available: false, sim_replay: true }
+          : S.breadthDist;
+        setHtml(turnoverBody, turnoverHtml(to, S.breadth, { chart: turnoverChart(to), breadth: breadthHtml(S.breadth), dist }), 'turnover');
       };
       const renderIndexPanel = () => {
         setHtml(secPanic, panicHtml(S.panic, S.allA), 'panic');
@@ -218,10 +221,11 @@ export default {
         if (!S.alive || S.loading) return;
         const simTick = !!opts.simTick, sameDayTick = simTick && !opts.dateChanged && !opts.revealChanged;
         if (opts.dateChanged || opts.revealChanged) {
-          S.sparkAt = S.trackAt = 0; S.trackRaw = null; S.track = null;
+          S.sparkAt = S.trackAt = 0; S.trackRaw = null; S.track = null; S.breadthDist = null;
           if (S.grid) indexgrid.resetForClockChange(S.grid, true);
           if (S.hero) { S.hero.loadSeq = (S.hero.loadSeq || 0) + 1; S.hero.aSeries = Object.create(null); S.hero.aBase = Object.create(null); S.hero.aDate = S.hero.baseDate = S.hero.sigs.L = ''; hero.setAmvSummary(S.hero, null); }
         }
+        if (isReplayNow() && S.breadthDist && !S.breadthDist.sim_replay) S.breadthDist = null;
         S.loading = true;
         if (force) S.html = Object.create(null);
         const errs = [];
@@ -229,11 +233,12 @@ export default {
           const res = await Promise.all([
             safeGet('/api/p/amv/live'), safeGet('/api/panic'), safeGet('/api/p/thermometer/breadth_880'),
             safeGet('/api/intraday.json'), sameDayTick ? Promise.resolve(undefined) : safeGet('/index-series?n=80'),
+            safeGet('/api/p/intraday/breadth-dist'),
           ]);
           if (!S.alive) return;
-          [['amv', 'AMV'], ['panic', '恐慌广度'], ['breadth', '广度880'], ['intraday', '盘中流水'], ['allA', '全A涨跌']].forEach(([k, l], i) => {
+          [['amv', 'AMV'], ['panic', '恐慌广度'], ['breadth', '广度880'], ['intraday', '盘中流水'], ['allA', '全A涨跌'], ['breadthDist', '涨跌分布']].forEach(([k, l], i) => {
             if (res[i] === undefined) return;
-            if (res[i]?.__error) errs.push(`${l}：${res[i].__error}`); else S[k] = res[i];
+            if (res[i]?.__error) { errs.push(`${l}：${res[i].__error}`); if (k === 'breadthDist') S.breadthDist = null; } else S[k] = res[i];
           });
           if (!sameDayTick) await loadSpark(S.intraday?.market_quotes);
           if (!S.alive) return;

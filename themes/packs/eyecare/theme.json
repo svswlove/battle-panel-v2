@@ -10,8 +10,8 @@
   "version": "2.0.0",
   "badge": "低蓝光护眼",
   "fxLabel": "静谧微墨晕",
-  "description": "长时间复盘专用：温润宣纸米黄底色、琥珀松烟强调，极克制水墨轻圈不扰眼。",
-  "swatches": ["#f2ece0", "#faf6ed", "#9a6324", "#bf362c", "#247348"],
+  "description": "长时间复盘专用：温润宣纸米黄底色、花青黛蓝与赭石双色分明，极克制水墨轻圈不扰眼。",
+  "swatches": ["#f2ece0", "#faf6ed", "#215a78", "#bf362c", "#247348"],
   "kline": {
     "preset": "ink",
     "canvas": { "bg": "none" }

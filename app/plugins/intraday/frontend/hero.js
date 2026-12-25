@@ -72,7 +72,7 @@ function renderLeftChart(st) {
   const amvSer = st.aSeries[AMV_ALL_CODE];
   const amvArea = amvSer?.ok ? slotAreaPath(amvSer.pct, range, HERO_ML, PLOT_W, HERO_MT, LEFT_PRICE_H, HERO_MT + LEFT_PRICE_H) : '';
   const amvFill = amvArea
-    ? `<defs><linearGradient id="it-hero-amv-grad" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="var(--mf-yellow)" stop-opacity="0.22"/><stop offset="100%" stop-color="var(--mf-yellow)" stop-opacity="0.02"/></linearGradient></defs><path class="it-hero-amv-area" d="${amvArea}" fill="url(#it-hero-amv-grad)"/>`
+    ? `<defs><linearGradient id="it-hero-amv-grad" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="var(--chart-2)" stop-opacity="0.22"/><stop offset="100%" stop-color="var(--chart-2)" stop-opacity="0.02"/></linearGradient></defs><path class="it-hero-amv-area" d="${amvArea}" fill="url(#it-hero-amv-grad)"/>`
     : '';
   const rankTop = (ts) => (ts === '880008.SH' ? 2 : (ts === AMV_ALL_CODE ? 1 : 0));
   const pathLens = [], ordered = active.slice().sort((a, b) => rankTop(a.ts) - rankTop(b.ts));

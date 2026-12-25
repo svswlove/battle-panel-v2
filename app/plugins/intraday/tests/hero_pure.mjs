@@ -33,7 +33,7 @@ import {
 import { normalizeCodes, HERO_PROMOTED } from '../frontend/indexgrid_calc.js';
 import { prepareKlineBars, buildKlineSvgPaths } from '../frontend/indexgrid_kline.js';
 import { summaryStripHtml, WORKBENCH_TABS } from '../frontend/workbench.js';
-import { turnoverHtml, turnoverChart, isClosed } from '../frontend/turnover.js';
+import { turnoverHtml, turnoverChart, turnoverBreadthVisualHtml, isClosed } from '../frontend/turnover.js';
 
 const out = {};
 const PLOT_W = HERO_W - HERO_ML - HERO_MR;
@@ -169,6 +169,32 @@ const toHtml = turnoverHtml({
   prev_same_time_diff_pct: 6.67, series_today: [{ t: '09:30', a: 1e11 }, { t: '10:30', a: 4e11 }],
   series_prev: [{ t: '09:30', a: 9e10 }, { t: '10:30', a: 3.8e11 }],
 }, { today: { amount: 8e11 } }, { chart: turnoverChart({ series_today: [{ t: '09:30', a: 1e11 }, { t: '10:30', a: 4e11 }] }), breadth: '<table></table>' });
+const toLiveHtml = turnoverHtml({
+  progress: 0.72, estimated: true, estimate_method: 'profile', total_amount: 1.348e12,
+  forecast_full_day_amount: 1.526e12, prev_time_source: 'qmt-1m', prev_same_time_amount: 1.186e12,
+  prev_same_time_diff_pct: 13.66, series_today: [{ t: '09:30', a: 1e11 }, { t: '14:35', a: 1.348e12 }],
+  series_prev: [{ t: '09:30', a: 9e10 }, { t: '14:35', a: 1.186e12 }],
+}, {
+  today: { date: '20261225', amount: 1.348e12, up: 3120, flat: 180, down: 2283, limit_up: 62, limit_down: 14, total: 5583 },
+  prev: { date: '20261224', amount: 1.25e12, up: 2943, flat: 258, down: 2383, limit_up: 42, limit_down: 24 },
+}, {
+  chart: turnoverChart({ series_today: [{ t: '09:30', a: 1e11 }, { t: '14:35', a: 1.348e12 }], series_prev: [{ t: '09:30', a: 9e10 }, { t: '14:35', a: 1.186e12 }] }),
+  dist: {
+    ok: true, available: true, sim_replay: false, trade_date: '20261225', asof: '2026-12-25 14:35:00',
+    total: 5583, up: 3120, flat: 180, down: 2283, median_pct: 0.46,
+    tiers: [
+      { key: '0_3', label: '0–3%', up: 2450, down: 2040 },
+      { key: '3_5', label: '3–5%', up: 380, down: 145 },
+      { key: '5_7', label: '5–7%', up: 140, down: 52 },
+      { key: '7p', label: '≥7%', up: 150, down: 46 },
+    ],
+    limit_up: 62, limit_down: 14, zt_ever: 84, broken: 22, broken_rate: 26.2, seal_rate: 73.8, st_limit_up: 5, st_limit_down: 3,
+  },
+});
+const toReplayHtml = turnoverBreadthVisualHtml({
+  today: { date: '20261023', up: 2800, down: 2400, flat: 200, limit_up: 48, limit_down: null, total: 5400 },
+  prev: { date: '20261022', up: 2600, down: 2600, flat: 200, limit_up: 40, limit_down: 12 },
+}, { ok: true, available: false, sim_replay: true });
 out.workbench = {
   tabs: WORKBENCH_TABS.map((t) => t.id),
   stripHasPanic: strip.includes('42.3'),
@@ -182,6 +208,13 @@ out.workbench = {
   stripNoHex: !/#[0-9a-fA-F]{3,8}\b/.test(strip) && !/rgba?\(/.test(strip),
   turnoverClosed: isClosed({ progress: 1.0 }) && !isClosed({ progress: 0.5 }),
   turnoverHas3Cards: (toHtml.match(/class="it-to-card/g) || []).length === 3,
+  schemeA3Cards: (toLiveHtml.match(/class="it-to-card/g) || []).length === 3,
+  schemeAButterflyRows: (toLiveHtml.match(/class="to-bf-row"/g) || []).length === 4,
+  schemeAScaleX: toLiveHtml.includes('--bf:') && !toLiveHtml.includes('涨停名单'),
+  schemeAGatePass: toLiveHtml.includes('≥3,000纪律线 (+120家)') && toLiveHtml.includes('全A中位'),
+  schemeABrokenPill: toLiveHtml.includes('炸板 · 炸板率') && toLiveHtml.includes('26%') && toLiveHtml.includes('封板率 74%'),
+  schemeANoHex: !/#[0-9a-fA-F]{3,8}\b/.test(toLiveHtml) && !/rgba?\(/.test(toLiveHtml),
+  schemeAReplaySafe: toReplayHtml.includes('回放防未来态') && toReplayHtml.includes('1m 契约留空') && toReplayHtml.includes('回放防未来留空'),
 };
 
 console.log(JSON.stringify(out));

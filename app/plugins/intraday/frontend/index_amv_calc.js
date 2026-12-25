@@ -297,7 +297,7 @@ export function buildDetailChart(seriesDoc, klineDoc) {
   const botSvg = validClose.length >= 2
     ? `<line class="iamv-div-line" x1="${ML}" y1="${(botT - 10).toFixed(1)}" x2="${W - MR}" y2="${(botT - 10).toFixed(1)}"/>`
       + `<text class="iamv-panel-lbl" x="${ML}" y="${(botT - 3).toFixed(1)}">指数收盘价</text>${botGrid}`
-      + (cArea ? `<defs><linearGradient id="iamv-cl-grad" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="var(--accent)" stop-opacity="0.16"/><stop offset="100%" stop-color="var(--accent)" stop-opacity="0.01"/></linearGradient></defs><path class="iamv-cl-area" d="${cArea}" fill="url(#iamv-cl-grad)"/>` : '')
+      + (cArea ? `<defs><linearGradient id="iamv-cl-grad" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="var(--chart-1)" stop-opacity="0.18"/><stop offset="100%" stop-color="var(--chart-1)" stop-opacity="0.01"/></linearGradient></defs><path class="iamv-cl-area" d="${cArea}" fill="url(#iamv-cl-grad)"/>` : '')
       + `<path class="iamv-ln-close" d="${pClose}"/>`
     : '';
 

@@ -84,7 +84,20 @@ async function boot(cardArgs, cardId) {
     async get(p) {
       calls.push(p);
       if (p.indexOf('/api/intraday.json') === 0) return JSON.parse(JSON.stringify(payload));
-      if (p.indexOf('/api/p/thermometer/breadth_880') === 0) return { today: { amount: 1972854849536, up: 3200, down: 1800, date: '2026-10-23' }, prev: {} };
+      if (p.indexOf('/api/p/thermometer/breadth_880') === 0) return { today: { amount: 1972854849536, up: 3200, down: 1800, flat: 200, limit_up: 75, limit_down: 8, total: 5200, date: '2026-10-23' }, prev: { up: 2800, down: 2200, flat: 200, limit_up: 55, limit_down: 14, amount: 1800000000000 } };
+      if (p.indexOf('/api/p/intraday/breadth-dist') === 0) {
+        return {
+          ok: true, available: true, sim_replay: false, trade_date: '20261023', asof: '2026-10-23 14:40:00',
+          total: 5200, up: 3200, flat: 200, down: 1800, median_pct: 0.62,
+          tiers: [
+            { key: '0_3', label: '0–3%', up: 2420, down: 1580 },
+            { key: '3_5', label: '3–5%', up: 460, down: 140 },
+            { key: '5_7', label: '5–7%', up: 180, down: 52 },
+            { key: '7p', label: '≥7%', up: 140, down: 28 },
+          ],
+          limit_up: 75, limit_down: 8, zt_ever: 96, broken: 21, broken_rate: 21.9, seal_rate: 78.1, st_limit_up: 4, st_limit_down: 2,
+        };
+      }
       if (p.indexOf('/api/p/amv/live') === 0) return { all: { amv: 1, amv_pct: 1 }, indices: [], sectors: {}, holdings: [] };
       if (p.indexOf('/api/panic') === 0) return { ok: false, error: 'stub' };
       if (p === '/summary') return { ok: false, reason: 'stub' };
@@ -243,6 +256,9 @@ export async function run() {
       tabs: Array.from(wrap.querySelectorAll('[data-wb-tab]')).map((b) => b.getAttribute('data-wb-tab')),
       turnoverKV: turnover ? turnover.querySelectorAll('.to-kv').length : 0,
       turnoverCurAmt: turnover ? (turnover.querySelector('.to-val') || {}).textContent : '',
+      turnoverButterflyRows: turnover ? turnover.querySelectorAll('.to-bf-row').length : 0,
+      turnoverPills: turnover ? turnover.querySelectorAll('.to-pill').length : 0,
+      turnoverGateTick: !!(turnover && turnover.querySelector('.to-gate-tick')),
       styles: ['intraday-card-css', 'intraday-evo-css', 'intraday-legacy-css', 'intraday-research-css',
         'intraday-turnover-css', 'intraday-quotes-css', 'intraday-indexgrid-css'].filter((id) => !!doc.getElementById(id)),
       heroCssInjected: !!doc.getElementById('intraday-hero-css'),

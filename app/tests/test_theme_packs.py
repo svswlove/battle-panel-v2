@@ -55,6 +55,12 @@ def _contrast_ratio(c1: str, c2: str) -> float:
     return (hi + 0.05) / (lo + 0.05)
 
 
+def _rgb_dist(c1: str, c2: str) -> float:
+    r1, g1, b1 = _parse_hex(c1)
+    r2, g2, b2 = _parse_hex(c2)
+    return ((r1 - r2) ** 2 + (g1 - g2) ** 2 + (b1 - b2) ** 2) ** 0.5
+
+
 def _extract_theme_block(css: str, code: str) -> dict[str, str]:
     m = re.search(rf'\[data-theme="{re.escape(code)}"\]\s*\{{([^}}]*)\}}', css, re.S)
     assert m, f'缺少 [data-theme="{code}"] 区块'
@@ -185,7 +191,7 @@ def test_ashare_semantics_wcag_and_light_base_inheritance() -> None:
     assert '[data-theme-base="light"]' in css, "themes.css 缺少 [data-theme-base='light'] 继承选择器"
     for code in ("dark", "light", "eyecare"):
         toks = _extract_theme_block(css, code)
-        for req in ("--bg", "--card", "--fg", "--up", "--down", "--page-glow", "--row-hover", "--card-hairline", "--sb-thumb", "--focus-ring"):
+        for req in ("--bg", "--card", "--fg", "--up", "--down", "--page-glow", "--row-hover", "--card-hairline", "--sb-thumb", "--focus-ring", "--chart-1", "--chart-2", "--chart-3", "--chart-ref"):
             assert req in toks, f"{code} 缺少关键 token: {req}"
         ur, ug, ub = _parse_hex(toks["--up"])
         dr, dg, db = _parse_hex(toks["--down"])
@@ -193,6 +199,14 @@ def test_ashare_semantics_wcag_and_light_base_inheritance() -> None:
         assert dg > dr + 20, f"{code} --down 不是偏绿色: {toks['--down']}"
         ratio = _contrast_ratio(toks["--fg"], toks["--card"])
         assert ratio >= 4.5, f"{code} 正文对比度不足 4.5:1 ({ratio:.2f})"
+        aw_dist = _rgb_dist(toks["--accent"], toks["--warn"])
+        assert aw_dist >= 95.0, f"{code} --accent 与 --warn 色差过近 ({aw_dist:.1f})"
+        for a_k, b_k in (("--chart-1", "--chart-2"), ("--chart-1", "--chart-3"), ("--chart-2", "--chart-3")):
+            cd = _rgb_dist(toks[a_k], toks[b_k])
+            assert cd >= 95.0, f"{code} {a_k} 与 {b_k} 多折线撞色 ({cd:.1f})"
+        for ck in ("--chart-1", "--chart-2"):
+            c_ratio = _contrast_ratio(toks[ck], toks["--card"])
+            assert c_ratio >= 3.0, f"{code} {ck} 在卡片底色上对比度不足 3:1 ({c_ratio:.2f})"
 
     engine_src = (THEMES_WEB_DIR / "engine.js").read_text(encoding="utf-8")
     assert "addEventListener('load'" in engine_src or "onload" in engine_src, "engine.js 应等待 tokens.css onload"
@@ -209,8 +223,12 @@ def test_derive_tokens_js_python_parity() -> None:
     for base, colors in (
         ("dark", _valid_l1_theme("p_dark", "dark")["colors"]),
         ("light", _valid_l1_theme("p_light", "light")["colors"]),
+        ("light", {**_valid_l1_theme("p_amber", "light")["colors"], "accent": "#9A6324", "warn": "#94600C"}),
+        ("light", {**_valid_l1_theme("p_purple", "light")["colors"], "accent": "#9333EA", "warn": "#D26EE1"}),
     ):
         py_tokens = validator.derive_tokens_from_colors(base, colors)
+        for ka, kb in (("--chart-1", "--chart-2"), ("--chart-1", "--chart-3"), ("--chart-2", "--chart-3")):
+            assert _rgb_dist(py_tokens[ka], py_tokens[kb]) >= 90.0
         derive_url = (THEMES_WEB_DIR / "derive.js").as_uri()
         script = (
             f"import {{ deriveThemeTokens }} from {json.dumps(derive_url)};"

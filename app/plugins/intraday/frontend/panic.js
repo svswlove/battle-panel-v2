@@ -57,10 +57,10 @@ function panicChart(p, allA) {
   return `<div class="it-pc-wrap"><svg class="it-pchart" viewBox="0 0 ${W} ${H}" role="img" aria-label="恐慌广度与跌停家数分位（已反向）近 ${n} 个交易日趋势（单轴 0–100，低值=恐慌），叠全A 880008 日涨跌幅">`
     + axisSvg(L, R, [[L, '', esc(dShort(pts[0].date))], [W - R, 'end', esc(dShort(last.date))]])
     + refLine(L, R, 10, 'var(--dim)', '0.5', true) + refLine(L, R, 90, 'var(--dim)', '0.5', true) + allALayer
-    + `<path d="${line(LDC)}" fill="none" stroke="var(--accent)" stroke-opacity="0.9" stroke-width="1.2"/><path d="${line((x) => x.value)}" fill="none" stroke="var(--dim)" stroke-width="1.7"/>${iceDots}`
-    + (lastLdc != null ? `<circle cx="${X(n - 1).toFixed(1)}" cy="${yPct(lastLdc).toFixed(1)}" r="2.4" fill="var(--accent)"><title>${esc(last.date)} 跌停家数分位 ${num(last.q_limit_down_count, 1)}（反向画为 ${num(lastLdc, 1)}）</title></circle>` : '')
-    + `<circle cx="${X(n - 1).toFixed(1)}" cy="${yPct(last.value).toFixed(1)}" r="2.6" fill="var(--dim)"><title>${esc(last.date)} 恐慌广度 ${num(last.value, 2)}</title></circle>`
-    + `<g class="it-pc-cur" style="display:none"><line x1="0" y1="${T}" x2="0" y2="${T + IH}" stroke="var(--fg)" stroke-opacity="0.5" stroke-width="1" stroke-dasharray="3 3"/><circle r="3.2" fill="var(--dim)" stroke="var(--card)" stroke-width="1"/><circle r="2.8" fill="var(--accent)"/><circle r="3" fill="var(--up)"/></g>`
+    + `<path d="${line(LDC)}" fill="none" stroke="var(--chart-2)" stroke-dasharray="4 2.5" stroke-opacity="0.92" stroke-width="1.35"/><path d="${line((x) => x.value)}" fill="none" stroke="var(--chart-1)" stroke-width="1.85"/>${iceDots}`
+    + (lastLdc != null ? `<circle cx="${X(n - 1).toFixed(1)}" cy="${yPct(lastLdc).toFixed(1)}" r="2.4" fill="var(--chart-2)"><title>${esc(last.date)} 跌停家数分位 ${num(last.q_limit_down_count, 1)}（反向画为 ${num(lastLdc, 1)}）</title></circle>` : '')
+    + `<circle cx="${X(n - 1).toFixed(1)}" cy="${yPct(last.value).toFixed(1)}" r="2.6" fill="var(--chart-1)"><title>${esc(last.date)} 恐慌广度 ${num(last.value, 2)}</title></circle>`
+    + `<g class="it-pc-cur" style="display:none"><line x1="0" y1="${T}" x2="0" y2="${T + IH}" stroke="var(--fg)" stroke-opacity="0.5" stroke-width="1" stroke-dasharray="3 3"/><circle r="3.2" fill="var(--chart-1)" stroke="var(--card)" stroke-width="1"/><circle r="2.8" fill="var(--chart-2)"/><circle r="3" fill="var(--up)"/></g>`
     + `</svg><div class="it-pc-tip" hidden></div></div>`;
 }
 
@@ -192,7 +192,7 @@ function panicTodayChart(p) {
     + `<div class="it-pd-wrap"><svg class="it-pchart it-pdchart" viewBox="0 0 ${W} ${H}" role="img" aria-label="当日恐慌广度走势与当日全A中位（面积）——每分钟一点，低值=恐慌">`
     + allALayer + axisSvg(L, R, [[L, 'start', '09:30'], [X('11:30').toFixed(1), 'middle', '11:30/13:00'], [W - R, 'end', '15:00']])
     + refLine(L, R, ICE_THRESHOLD, 'var(--danger)', '0.55', false) + refLine(L, R, ICE_COLD_MAX, 'var(--warn)', '0.55', false) + refLine(L, R, 90, 'var(--dim)', '0.55', false)
-    + `<path d="${path}" fill="none" stroke="var(--dim)" stroke-width="1.7"/>${last ? `<circle cx="${last.px}" cy="${last.py}" r="2.8" fill="var(--danger)"><title>${esc(last.t)} 恐慌 ${num(last.v, 1)}</title></circle>` : ''}${pctAxis}`
+    + `<path d="${path}" fill="none" stroke="var(--chart-1)" stroke-width="1.85"/>${last ? `<circle cx="${last.px}" cy="${last.py}" r="2.8" fill="var(--danger)"><title>${esc(last.t)} 恐慌 ${num(last.v, 1)}</title></circle>` : ''}${pctAxis}`
     + `<g class="it-pd-cur" style="display:none"><line x1="0" y1="${T}" x2="0" y2="${H - B}" stroke="var(--fg)" stroke-opacity="0.35" stroke-width="1" stroke-dasharray="3 3"/><circle cx="0" cy="0" r="3" fill="var(--fg)" stroke="var(--card)" stroke-width="1.2"/></g></svg><div class="it-pc-tip" hidden></div></div>`
     + `<div class="it-pday-foot">开盘 ${read(valid[0] || null)} ｜ 最高 ${read(hiPt)} ｜ 最低 ${read(loPt)} ｜ 全A中位 ${allATxt} ｜ 参考线：极冰 &lt;${ICE_THRESHOLD}、冰点 ${ICE_COLD_MAX}、过热 90</div></div>`;
 }

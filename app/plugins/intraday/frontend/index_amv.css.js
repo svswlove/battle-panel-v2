@@ -52,9 +52,9 @@ export const INDEX_AMV_CSS = `
 .it-card .iamv-ln-amv.is-bear { stroke:var(--down); }
 .it-card .iamv-end-dot.is-bull { fill:var(--up); }
 .it-card .iamv-end-dot.is-bear { fill:var(--down); }
-.it-card .iamv-ln-ma { fill:none; stroke:var(--dim); stroke-width:1.05; stroke-dasharray:3 2; stroke-opacity:0.75; vector-effect:non-scaling-stroke; }
+.it-card .iamv-ln-ma { fill:none; stroke:var(--chart-2,var(--warn)); stroke-width:1.2; stroke-dasharray:3 2; stroke-opacity:0.88; vector-effect:non-scaling-stroke; }
 .it-card .iamv-cl-area { pointer-events:none; }
-.it-card .iamv-ln-close { fill:none; stroke:var(--accent); stroke-width:1.45; vector-effect:non-scaling-stroke; stroke-linejoin:round; stroke-linecap:round; }
+.it-card .iamv-ln-close { fill:none; stroke:var(--chart-1,var(--accent)); stroke-width:1.5; vector-effect:non-scaling-stroke; stroke-linejoin:round; stroke-linecap:round; }
 .it-card .iamv-cross-v { stroke:var(--fg); stroke-opacity:0.55; stroke-width:1; stroke-dasharray:3 3; vector-effect:non-scaling-stroke; }
 .it-card .iamv-tip { position:absolute; top:8px; left:52px; z-index:8; pointer-events:none; padding:5px 8px; border-radius:var(--radius-sm); border:1px solid var(--line); background:color-mix(in srgb,var(--card) 94%,transparent); box-shadow:var(--shadow-pop); font-size:0.68rem; line-height:1.45; color:var(--fg); font-variant-numeric:tabular-nums; white-space:nowrap; }
 .it-card .iamv-tip[hidden] { display:none; }
@@ -62,8 +62,8 @@ export const INDEX_AMV_CSS = `
 .it-card .iamv-leg i { display:inline-block; width:10px; height:2px; vertical-align:middle; margin-right:3px; background:var(--accent); }
 .it-card .iamv-leg i.up { background:var(--up); }
 .it-card .iamv-leg i.dn { background:var(--down); }
-.it-card .iamv-leg i.ma { background:var(--dim); opacity:0.65; }
-.it-card .iamv-leg i.cl { background:var(--accent); }
+.it-card .iamv-leg i.ma { background:var(--chart-2,var(--warn)); opacity:0.9; }
+.it-card .iamv-leg i.cl { background:var(--chart-1,var(--accent)); }
 .it-card .iamv-ctb { display:flex; flex-direction:column; gap:4px; margin-bottom:8px; }
 .it-card .iamv-ctb-row { display:grid; grid-template-columns:68px minmax(0,1fr) 58px; align-items:center; gap:8px; font-size:0.71rem; }
 .it-card .iamv-ctb-k { color:var(--dim); white-space:nowrap; }

@@ -36,6 +36,18 @@ const fmtAlpha = (rgb, alpha) => {
   return `${RGBA_FN}(${clampByte(rgb[0])},${clampByte(rgb[1])},${clampByte(rgb[2])},${as})`;
 };
 const mixRgb = (a, b, t) => [0, 1, 2].map((i) => clampByte(a[i] + (b[i] - a[i]) * t));
+const distSq = (a, b) => ((a[0] - b[0]) ** 2) + ((a[1] - b[1]) ** 2) + ((a[2] - b[2]) ** 2);
+function pickDistinctRgb(pool, taken) {
+  for (let i = 0; i < pool.length; i += 1) {
+    if (taken.every((t) => distSq(pool[i], t) >= 8100)) return pool[i];
+  }
+  let best = pool[0], bestMin = -1;
+  for (let i = 0; i < pool.length; i += 1) {
+    const md = Math.min(...taken.map((t) => distSq(pool[i], t)));
+    if (md > bestMin) { bestMin = md; best = pool[i]; }
+  }
+  return best;
+}
 
 function parseHexRgb(val, fallback) {
   const s = String(val || '').trim();
@@ -73,6 +85,14 @@ export function deriveThemeTokens(base, colors) {
   const dangerInk = mixRgb(danger, inkRef, isDark ? w.dangerInkToWhite : w.dangerInkToBlack);
   const dim = mixRgb(fg, card, w.dimToCard);
   const [cAcc, cUp, cDn, cWarn, cDanger] = [acc, up, dn, warn, danger].map(fmtHex);
+  const c2Pool = isDark
+    ? [warn, [79, 216, 200], [248, 204, 88], [232, 121, 249], [138, 180, 248]]
+    : [warn, [217, 119, 6], [33, 90, 120], [15, 122, 117], [147, 51, 234]];
+  const c3Pool = isDark
+    ? [[232, 121, 249], [79, 216, 200], [248, 204, 88], [138, 180, 248]]
+    : [[147, 51, 234], [33, 90, 120], [15, 122, 117], [217, 119, 6]];
+  const chart2 = pickDistinctRgb(c2Pool, [acc]);
+  const chart3 = pickDistinctRgb(c3Pool, [acc, chart2]);
 
   return {
     '--bg': fmtHex(bg), '--card': fmtHex(card), '--card2': fmtHex(card2), '--card3': fmtHex(card3),
@@ -83,6 +103,7 @@ export function deriveThemeTokens(base, colors) {
     '--down': cDn, '--down-solid': cDn, '--down-on': pickOnHex(dn), '--down-bg': fmtAlpha(dn, w.downBgAlpha), '--down-ink': fmtHex(dnInk),
     '--warn': cWarn, '--warn-solid': cWarn, '--warn-on': pickOnHex(warn), '--warn-bg': fmtAlpha(warn, w.accentBgAlpha), '--warn-ink': fmtHex(warnInk),
     '--danger': cDanger, '--danger-solid': cDanger, '--danger-on': pickOnHex(danger), '--danger-bg': fmtAlpha(danger, w.upBgAlpha), '--danger-ink': fmtHex(dangerInk),
+    '--chart-1': cAcc, '--chart-2': fmtHex(chart2), '--chart-3': fmtHex(chart3), '--chart-ref': fmtHex(dim),
     '--page-glow': `radial-gradient(ellipse 76% 42% at 50% -6%,${fmtAlpha(acc, w.pageGlowAlpha)},transparent 72%)`,
     '--row-hover': `linear-gradient(90deg,${fmtAlpha(acc, w.rowHoverAlpha)},${fmtAlpha(acc, w.rowHoverMidAlpha)} 48%,transparent)`,
     '--row-active': fmtAlpha(acc, w.rowActiveAlpha), '--table-head-bg': fmtHex(card2),

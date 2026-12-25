@@ -8,11 +8,11 @@ export const ASIAN_START_MIN = 480, ASIAN_END_MIN = 900, ASIAN_SPAN_MIN = 420, A
 
 export const AMV_ALL_CODE = 'AMV_ALL';
 export const HERO_ASHARE_SPECS = [
-  ['880008.SH', '全A', 'var(--accent)', true],
-  ['AMV_ALL', '全A活跃', 'var(--mf-yellow)', true],
+  ['880008.SH', '全A', 'var(--chart-1)', true],
+  ['AMV_ALL', '全A活跃', 'var(--chart-2)', true],
 ].map(([ts, name, tone, defaultOn]) => ({ ts, name, tone, defaultOn, virtual: ts === AMV_ALL_CODE }));
-export const ASIAN_SPECS = [['^N225', '日本', 'var(--up)'], ['^KS11', '韩国', 'var(--cyan-300)'], ['NQ=F', '纳指期货', 'var(--mf-orange)']].map(([code, name, tone]) => ({ code, name, tone }));
-export const US_SPECS = [['^IXIC', '纳斯达克', 'var(--accent)'], ['^GSPC', '标普500', 'var(--cyan-300)'], ['^DJI', '道琼斯', 'var(--purple-300)']].map(([code, name, tone]) => ({ code, name, tone }));
+export const ASIAN_SPECS = [['^N225', '日本', 'var(--up)'], ['^KS11', '韩国', 'var(--cyan-300)'], ['NQ=F', '纳指期货', 'var(--chart-2)']].map(([code, name, tone]) => ({ code, name, tone }));
+export const US_SPECS = [['^IXIC', '纳斯达克', 'var(--chart-1)'], ['^GSPC', '标普500', 'var(--cyan-300)'], ['^DJI', '道琼斯', 'var(--chart-3)']].map(([code, name, tone]) => ({ code, name, tone }));
 
 const clamp01 = (v) => Math.max(0, Math.min(1, v));
 const pad2 = (n) => (n < 10 ? '0' : '') + n;
