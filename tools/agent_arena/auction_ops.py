@@ -305,7 +305,7 @@ def evaluate_stock_wake_rule(
         return False, "", {}
 
     if rtype == "volume_spike":
-        if not is_fresh and q_last is None:
+        if not is_fresh or q_last is None:
             return False, "", {}
         if (vr := vol_ratio_fn(stock_brief)) is not None and vr >= thr:
             snap = {

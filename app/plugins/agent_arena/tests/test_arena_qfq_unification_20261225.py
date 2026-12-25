@@ -234,3 +234,50 @@ def test_backtest_bars_enforces_qfq_only(tmp_path: Path) -> None:
         with pytest.raises(ArenaValidationError) as exc:
             get_backtest_bars_op(st, pc, tracer, seat, ts_codes=["600256.SH"], adjust=bad_adj)
         assert exc.value.error_code == "invalid_adjust"
+
+
+def test_grade_due_calls_historical_post_exdiv_uses_tnow_qfq_frame() -> None:
+    """历史预判跨后续除权日复评时，written_d8 原始阈值应直接映射到 T_now 前复权坐标系，与 day_bar / 成交同框。"""
+    from app.shared.arena_call_grader import grade_due_calls
+
+    # 12-23 写下 12-24 预判（当时原价 ~10.00，证伪位 9.80，触发 <= 9.95）；
+    # 12-26 发生每股派息 1.00 元除权，使得 T_now=12-26 锚定下 12-23/12-24 的 QFQ offset 均为 -1.00（scale=1.0）。
+    journal_rows = [
+        {
+            "trade_date": "20261223",
+            "ts": "2026-12-23 21:00:00",
+            "tomorrow_calls": [
+                {
+                    "target_trade_date": "2026-12-24",
+                    "target_trade_date8": "20261224",
+                    "symbol": "600256.SH",
+                    "playbook_id": "EXPLORE",
+                    "trigger_cond": {"price_lte": 9.95},
+                    "planned_action": "BUY",
+                    "invalidation_price": 9.80,
+                }
+            ],
+        }
+    ]
+    bars_by_code = {
+        "600256.SH": [
+            {"trade_date": "20261223", "open": 9.00, "high": 9.10, "low": 8.95, "close": 9.00, "raw_close": 10.00, "vol": 1000, "qfq_scale": 1.0, "qfq_offset": -1.0},
+            {"trade_date": "20261224", "open": 8.98, "high": 9.15, "low": 8.90, "close": 9.10, "raw_close": 10.10, "vol": 1200, "qfq_scale": 1.0, "qfq_offset": -1.0},
+            {"trade_date": "20261226", "open": 9.10, "high": 9.20, "low": 9.05, "close": 9.15, "raw_close": 9.15, "vol": 1100, "qfq_scale": 1.0, "qfq_offset": 0.0},
+        ]
+    }
+    res = grade_due_calls(
+        journal_rows,
+        bars_by_code=bars_by_code,
+        today_date8="20261224",
+        day_executions=[{"trade_date": "20261224", "ts_code": "600256.SH", "side": "BUY", "qty": 1000, "price": 9.92}],
+    )
+    assert len(res) == 1
+    g = res[0]
+    assert g["ex_div_adjusted"] is True
+    # 9.80 - 1.00 = 8.80, 9.95 - 1.00 = 8.95 — 与 day_bar (low=8.90, close=9.10) 和投影后成交 (8.92) 同处 T_now QFQ 坐标系
+    assert g["effective_invalidation_price"] == pytest.approx(8.80)
+    assert g["effective_trigger_cond"]["price_lte"] == pytest.approx(8.95)
+    assert g["verdict"] != "INVALIDATED_BUT_FORCED"
+    assert "证伪位 9.80 已折算为 8.80" in g["detail"]
+    assert "触达计划条件且在有效价格窗口内执行 BUY" in g["detail"]

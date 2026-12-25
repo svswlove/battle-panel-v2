@@ -293,3 +293,38 @@ def test_p21_get_auction_snapshot_and_replay_anti_lookahead() -> None:
     assert it_925["auction_vol_lots"] == 3500.0
     assert it_925["turnover_float_pct"] == 0.1
     assert it_925["tail_tick_dir"] == -1
+
+
+def test_volume_spike_rejects_stale_quote_with_cached_last() -> None:
+    from tools.agent_arena.auction_ops import evaluate_stock_wake_rule
+
+    stale_brief = {
+        "quote": {"fresh": False, "last": 10.50, "change_pct": 2.0, "quote_time": "14:55:00"},
+        "latest": {"quote_time": "14:55:00"},
+    }
+    hit, _, _ = evaluate_stock_wake_rule(
+        {"rule_id": "r_vs", "type": "volume_spike", "ts_code": "600256.SH", "threshold": 1.5},
+        ts="600256.SH",
+        rtype="volume_spike",
+        thr=1.5,
+        now_dt=datetime(2026, 12, 25, 14, 56, 0, tzinfo=TZ_SH),
+        stock_brief=stale_brief,
+        vol_ratio_fn=lambda _: 2.5,
+    )
+    assert hit is False
+
+    fresh_brief = {
+        "quote": {"fresh": True, "last": 10.50, "change_pct": 2.0, "quote_time": "14:56:00"},
+        "latest": {"quote_time": "14:56:00"},
+    }
+    hit_ok, msg_ok, _ = evaluate_stock_wake_rule(
+        {"rule_id": "r_vs", "type": "volume_spike", "ts_code": "600256.SH", "threshold": 1.5},
+        ts="600256.SH",
+        rtype="volume_spike",
+        thr=1.5,
+        now_dt=datetime(2026, 12, 25, 14, 56, 5, tzinfo=TZ_SH),
+        stock_brief=fresh_brief,
+        vol_ratio_fn=lambda _: 2.5,
+    )
+    assert hit_ok is True
+    assert "2.50x" in msg_ok

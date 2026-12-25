@@ -498,10 +498,10 @@ def grade_due_calls(
             if isinstance(day_bar, dict):
                 st_day = float(_sf(day_bar.get("qfq_scale")) or 1.0)
                 bt_day = float(_sf(day_bar.get("qfq_offset")) or 0.0)
-                if isinstance(written_bar, dict) and ("qfq_scale" in written_bar or "qfq_offset" in written_bar) and st_day > 0:
+                if isinstance(written_bar, dict) and ("qfq_scale" in written_bar or "qfq_offset" in written_bar):
                     sw = float(_sf(written_bar.get("qfq_scale")) or 1.0)
                     bw = float(_sf(written_bar.get("qfq_offset")) or 0.0)
-                    s_rel, b_rel = sw / st_day, (bw - bt_day) / st_day
+                    s_rel, b_rel = sw, bw
             avg_vol_5d = None
             if bar_idx is not None and bar_idx >= 1:
                 pvols = [v for b in series[max(0, bar_idx - 5):bar_idx] if (v := _sf(b.get("vol") if b.get("vol") is not None else b.get("volume"))) and v > 0]
