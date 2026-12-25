@@ -51,7 +51,7 @@ def _merge_float_points(ss_rows: List[Tuple[str, float]], ev_rows: List[Tuple[st
 def float_shares_timeline(ctx: Any, code: str) -> Tuple[Callable[[str], Optional[float]], Optional[float]]:
     if not code or _is_non_stock(ctx, code):
         return (lambda _d: None), None
-    key = (id(ctx), str(code))
+    key = (id(ctx), str(code), _C._sim_scope(ctx, "daily"))
     if (pair := _C._ttl_get(_TL_MEMO, _TL_MEMO_LOCK, key, ctx, deepcopy=False)) is None:
         pair = _load_float_timeline(ctx, code)
         if pair[0]:

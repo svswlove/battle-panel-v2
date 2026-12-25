@@ -7,14 +7,14 @@ from typing import Any, Dict, Optional, Sequence, Tuple
 from fastapi import APIRouter, Query
 from app.shared.plugin_kit import load_sibling_module
 
-_C, _D, _SP, _I, _Q, _f10, _DNA, _TY, _root_routes = (load_sibling_module(__file__, __package__ or "", "kline", n) for n in ("common", "daily", "sparks", "intraday", "quote5", "f10", "dna", "tianyan", "root_routes"))
+_C, _D, _SP, _I, _Q, _f10, _OV, _DNA, _TY, _root_routes = (load_sibling_module(__file__, __package__ or "", "kline", n) for n in ("common", "daily", "sparks", "intraday", "quote5", "f10", "overview", "dna", "tianyan", "root_routes"))
 _sparks_cache: Dict[str, Tuple[float, Dict[str, Any]]] = {}
 AMV_DB, MAX_LIMIT, REGIME_LIB, NOTICE = _C.AMV_DB, _D.MAX_PLUGIN_LIMIT, _C.REGIME_LIB, _D.PLUGIN_NOTICE
 _yellow_white, _avg_price, _intraday_slots = _C._yellow_white, _I._avg_price, _C._slots
 _recent_ticks, _fmt_hhmmss, _elapsed_minutes = _Q._recent_ticks, _Q._fmt_hhmmss, _Q._elapsed_minutes
 _INTRADAY_CACHE_VER = 2
 build_bars, build_bg, build_intraday_multi = _D.build_bars, _D.build_bg, _I.build_intraday_multi_plugin
-build_dna, build_tianyan, register_root = _DNA.build_dna, _TY.build_tianyan, _root_routes.register_root
+build_dna, build_tianyan, build_overview, register_root = _DNA.build_dna, _TY.build_tianyan, _OV.build_overview, _root_routes.register_root
 
 build_intraday = lambda ctx, ts_code: _I.build_intraday_plugin(ctx, ts_code, cache_ver=_INTRADAY_CACHE_VER)
 build_quote5 = lambda ctx, ts_code: _Q.build_quote5(ctx, ts_code, include_ok=True)
@@ -26,6 +26,7 @@ def register(ctx: Any) -> APIRouter:
     if callable(reg := getattr(ctx, "register_hook", None)):
         reg("kline.f10_brief", _f10.f10_brief)
         reg("kline.f10_valuation_only", _f10.f10_valuation_only)
+        reg("kline.overview", _OV.build_overview)
         def _ai_snapshot(ts_code: str) -> Dict[str, Any]:
             bars_doc = build_bars(ctx, ts_code, 25, "qfq")
             try:
@@ -70,4 +71,7 @@ def register(ctx: Any) -> APIRouter:
     @router.get("/tianyan/{ts_code}")
     def tianyan(ts_code: str, records: int = Query(default=700), refresh: int = Query(default=0)) -> Dict[str, Any]:
         return build_tianyan(ctx, ts_code, records=records, refresh=bool(refresh))
+    @router.get("/overview/{ts_code}")
+    def overview(ts_code: str, force: int = Query(default=0)) -> Dict[str, Any]:
+        return build_overview(ctx, ts_code, force=bool(force))
     return router

@@ -73,7 +73,7 @@ export function computeVolDiff(todaySeries, baseInput) {
   return { valid: validCount > 0, unit, cum: todayArr, base: baseArr, diff, maxAbs, lastIdx: at, lastToday, lastBase, lastDiff: (lastToday !== null && lastBase !== null) ? (lastToday - lastBase) : null, ratio: (lastToday !== null && lastBase > 0) ? (lastToday / lastBase) : null, ratioText: ratioText(lastToday, lastBase) };
 }
 
-const TTL_STATIC = { vol_baseline: [43200000, 86400000], f10: [3600000, 7200000], xdxr: [3600000, 7200000], score: [300000, 900000], batch_scores: [300000, 900000], dna: [600000, 1800000] };
+const TTL_STATIC = { vol_baseline: [43200000, 86400000], f10: [3600000, 7200000], f10_ov: [3600000, 7200000], val_cross: [600000, 1800000], xdxr: [3600000, 7200000], score: [300000, 900000], batch_scores: [300000, 900000], dna: [600000, 1800000] };
 const TTL_DYN = { tianyan: [[30000, 120000], [1800000, 3600000]], quote5: [[2000, 8000], [300000, 900000]], intraday: [[3000, 15000], [600000, 1800000]], batch_quotes: [[5000, 20000], [120000, 600000]], vp: [[10000, 30000], [600000, 1800000]], ticks: [[10000, 30000], [600000, 1800000]], trades: [[30000, 120000], [300000, 900000]], intraday_multi: [[60000, 300000], [1800000, 3600000]] };
 const ttlSpec = (kind, trading, immutable) => { const p = immutable ? [3600000, 7200000] : (TTL_STATIC[kind] || (TTL_DYN[kind] ? TTL_DYN[kind][trading ? 0 : 1] : (trading ? [15000, 120000] : [300000, 1800000]))); return { ttl: p[0], stale: p[1] }; };
 const abortErr = () => Object.assign(new Error('Aborted'), { name: 'AbortError' });
@@ -86,8 +86,8 @@ export function createDataCache(fetchFn, cfg) {
 
   const lruGet = (k) => { if (!lru.has(k)) return null; const e = lru.get(k); lru.delete(k); lru.set(k, e); return e; };
   const lruPut = (k, e) => { lru.delete(k); lru.set(k, e); while (lru.size > maxEntries) lru.delete(lru.keys().next().value); };
-  const trackScope = (scope, ctrl) => { if (!scope || !ctrl) return () => {}; if (!scopes.has(scope)) scopes.set(scope, new Set()); const s = scopes.get(scope); s.add(ctrl); return () => { s.delete(ctrl); if (!s.size) scopes.delete(scope); }; };
-  const abortScope = (scope) => { const s = scopes.get(scope); if (!s) return; scopes.delete(scope); s.forEach((ctrl) => { try { ctrl.abort(); } catch (e) {} }); };
+  const trackScope = (scope, entry) => { if (!entry) return () => {}; if (!scope) { entry.unscoped = (entry.unscoped || 0) + 1; return () => { entry.unscoped = Math.max(0, (entry.unscoped || 1) - 1); }; } entry.scopes.add(scope); if (!scopes.has(scope)) scopes.set(scope, new Set()); const s = scopes.get(scope); s.add(entry); return () => { entry.scopes.delete(scope); s.delete(entry); if (!s.size) scopes.delete(scope); }; };
+  const abortScope = (scope) => { const s = scopes.get(scope); if (!s) return; scopes.delete(scope); s.forEach((entry) => { entry.scopes.delete(scope); if (entry.scopes.size === 0 && !(entry.unscoped > 0) && entry.ctrl) { try { entry.ctrl.abort(); } catch (e) {} } }); };
   async function fetchJson(url, signal) {
     const f = getFetch(); if (!f) throw new Error('fetch unavailable');
     const r = await f(url, signal ? { cache: 'no-store', signal } : { cache: 'no-store' });
@@ -106,13 +106,14 @@ export function createDataCache(fetchFn, cfg) {
     const o = opts || {}; let rec = (!o.force && !o.softLive) ? inflight.get(key) : null;
     if (rec?.ctrl?.signal?.aborted) rec = null;
     if (!rec) {
-      const ctrl = typeof AbortController === 'function' ? new AbortController() : null, untrack = trackScope(o.scope, ctrl), entry = { ctrl, waiters: 0, promise: null };
+      const ctrl = typeof AbortController === 'function' ? new AbortController() : null, entry = { ctrl, waiters: 0, promise: null, scopes: new Set(), unscoped: 0 }, untrack = trackScope(o.scope, entry);
       let rawP; try { rawP = Promise.resolve(loader(ctrl?.signal)); } catch (e) { rawP = Promise.reject(e); }
       entry.promise = rawP.then((val) => { if (val !== undefined) lruPut(key, { value: val, at: nowFn(), ttl, stale: staleTtl, code: codeTag }); return val; }).finally(() => { untrack(); if (inflight.get(key) === entry) inflight.delete(key); });
       inflight.set(key, entry); rec = entry;
     }
+    const untrackWaiter = trackScope(o.scope, rec);
     rec.waiters += 1; let settled = false;
-    const dec = (abortUnderlying) => { if (settled) return; settled = true; rec.waiters -= 1; if (abortUnderlying && rec.waiters <= 0 && rec.ctrl) { try { rec.ctrl.abort(); } catch (e) {} } };
+    const dec = (abortUnderlying) => { if (settled) return; settled = true; untrackWaiter(); rec.waiters -= 1; if (abortUnderlying && rec.waiters <= 0 && rec.ctrl) { try { rec.ctrl.abort(); } catch (e) {} } };
     return attachSignal(rec.promise.then((v) => { dec(false); return v; }, (e) => { dec(false); throw e; }), o.signal, () => dec(true));
   }
   function runCached(key, codeTag, kind, loader, opts) {
@@ -195,6 +196,8 @@ export function createDataCache(fetchFn, cfg) {
     getVolumeProfile: simpleGet('vp', (c, o) => `/api/volume_profile/${enc(c)}${o?.until ? `?until=${enc(o.until)}` : ''}`, (c, o) => `vp|${c}|${o?.until || ''}`),
     getVolumeTicks: simpleGet('ticks', (c) => `/api/volume_ticks/${enc(c)}`),
     getF10: simpleGet('f10', (c, o) => `/api/f10_brief/${enc(c)}${o?.force ? '?force=1' : ''}`),
+    getOverview: (code, o) => { const c = normCodeKey(code), sc = o?.simScope ? String(o.simScope) : 'live'; return isStockCode(c) ? runCached(`f10_ov|${c}|${sc}`, c, 'f10_ov', (sig) => fetchJson(`/api/p/kline/overview/${enc(c)}${o?.force ? '?force=1' : ''}`, sig), o) : Promise.resolve(null); },
+    getValuationCross: (o) => runCached('val_cross|all', '', 'val_cross', async (sig) => { const [dx, val] = await Promise.all([fetchJson('/api/p/daxiao/latest', sig).catch(() => null), fetchJson('/api/p/valuation/data', sig).catch(() => null)]); return { daxiao: dx, valuation: val }; }, o),
     getXdxr: simpleGet('xdxr', (c) => `/api/kline/${enc(c)}/xdxr`),
     getDna: (code, o) => { const c = normCodeKey(code), inc5m = (o?.include5m || o?.include_5m) ? 1 : 0; return isStockCode(c) ? runCached(`dna|${c}|${inc5m}`, c, 'dna', (sig) => fetchJson(`/api/p/kline/dna/${enc(c)}?include_5m=${inc5m}`, sig), o) : Promise.resolve(null); },
     getTianyan: (code, o) => { const c = normCodeKey(code), rec = Math.max(700, Math.min(1400, Number(o?.records) || 700)); return runCached(`tianyan|${c}|${rec}`, c, 'tianyan', (sig) => fetchJson(`/api/p/kline/tianyan/${enc(c)}?records=${rec}${(o?.force && !o?.softLive) ? '&refresh=1' : ''}`, sig), o); },

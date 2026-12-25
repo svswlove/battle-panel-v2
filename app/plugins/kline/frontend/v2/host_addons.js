@@ -105,7 +105,7 @@ export function bindSimClockRefresh(opts) {
     }
     if (sameDay) dataCache.invalidateLive?.(st.code); else dataCache.invalidate?.(st.code);
     await loadCurrent({ soft: true, softLive: true });
-    if (st.rightDrawerOpen || st.viewMode === 'split') { if (st.rightDrawerTab === 'quote') drawers.quote.refresh(false); else if (st.rightDrawerTab === 'order') drawers.order.refresh(false); else if (st.rightDrawerTab === 'f10' && !sameDay) drawers.f10.refresh(false); }
+    if (st.rightDrawerOpen || st.viewMode === 'split') { if (st.rightDrawerTab === 'overview') drawers.overview.refresh(false); else if (st.rightDrawerTab === 'quote') drawers.quote.refresh(false); else if (st.rightDrawerTab === 'order') drawers.order.refresh(false); else if (st.rightDrawerTab === 'f10' && !sameDay) drawers.f10.refresh(false); }
   });
   const onSimClock = (ev) => { chrome.syncAll(); const st = stNow(); if (!isDestroyed() && st.open && st.viewMode !== 'compare') { const detail = ev?.detail || null; detail?._track?.(runner.trigger(detail)); } };
   win.addEventListener('panel:sim-clock-change', onSimClock);
