@@ -208,7 +208,7 @@ def _resolve_node_candidates(node_id: str) -> Optional[List[Path]]:
         "task:OH_GitSnapshot_Daily": [*_glob_latest(sched, "git_snapshot_*.log", 15), sched / "git_health.log", sched / "git_push.log"],
         "task:OH_LogRotate_Daily": _glob_latest(sched, "log_rotate_*.log", 15),
         "task:OH_WsLint_Daily": [sched / "ws_lint_daily.log"],
-        "task:OH-TempCleanup-Weekly": [hlogs / "temp_cleanup.log", *_glob_latest(sched, "temp_cleanup_*.log", 10)],
+        "task:OH-TempCleanup-Weekly": [sched / "temp_cleanup.log", hlogs / "temp_cleanup.log", *_glob_latest(sched, "temp_cleanup_*.log", 10)],
         "task:PanelV2_DailyCheck": [ologs / "_scheduled.log", *_glob_latest(ologs, "_scheduled_fail_*.log", 15)],
         "task:PanelV2_KeepAlive": [ologs / "_keepalive.log", ologs / "_restart.log"],
         "task:wb2api-watchdog": [wlogs / "watchdog.log"],
