@@ -160,7 +160,11 @@ export function bindWatchlistActions({ S, api, wrap, input, drop, search, groups
   };
   const canReorder = () => !S.filter && (!S.sort || S.sort.key === 'order');
 
-  let unlockedCard = null;
+  let unlockedCard = null, suppressClickUntil = 0;
+  const markDragClickGuard = () => { suppressClickUntil = Math.max(suppressClickUntil, Date.now() + 250); };
+  wrap.addEventListener('click', (ev) => {
+    if (Date.now() < suppressClickUntil) { suppressClickUntil = 0; ev.preventDefault(); ev.stopPropagation(); ev.stopImmediatePropagation?.(); }
+  }, true);
   const restoreCardDrag = () => { if (unlockedCard) { unlockedCard.setAttribute('draggable', 'true'); unlockedCard = null; } };
   wrap.addEventListener('pointerdown', (ev) => {
     restoreCardDrag();
@@ -199,9 +203,12 @@ export function bindWatchlistActions({ S, api, wrap, input, drop, search, groups
   wrap.addEventListener('drop', (ev) => {
     if (!S.drag) return;
     const pill = closest(ev, '.wl-group'); ev.preventDefault();
+    markDragClickGuard();
     if (pill && pill.dataset.gkind === S.drag.kind) { const code = S.drag.code, gid = pill.dataset.gid; S.drag = null; clearDropMarks(); moveCard(code, gid); }
   });
   wrap.addEventListener('dragend', (ev) => {
+    const hadDrag = Boolean(S.gdrag || S.drag);
+    if (hadDrag) markDragClickGuard();
     if (S.gdrag) { const g = S.gdrag; S.gdrag = null; if (g.el) g.el.classList.remove('is-drag'); saveGroupOrder(); return; }
     const cardEl = closest(ev, '.wl-wc,.wl-tr'); if (cardEl) cardEl.classList.remove('is-drag');
     clearDropMarks(); const drag = S.drag; S.drag = null;

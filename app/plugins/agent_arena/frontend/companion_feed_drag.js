@@ -353,7 +353,7 @@ export function createCompanionFeedDragController(cfg) {
     const cx = Number.isFinite(Number(ev?.clientX)) ? Number(ev.clientX) : ptrState.startX;
     const cy = Number.isFinite(Number(ev?.clientY)) ? Number(ev.clientY) : ptrState.startY;
     const hitPet = findHoveredPet(cx, cy);
-    suppressClickUntil = nowFn() + 260;
+    suppressClickUntil = Math.max(suppressClickUntil, nowFn() + 250);
     resetAll(true);
     if (hitPet && !isBlocked?.()) onFeedDrop?.(hitPet.agentId, payload);
   }
@@ -399,7 +399,9 @@ export function createCompanionFeedDragController(cfg) {
   }
 
   function onCancel() {
-    resetAll(Boolean(ptrState?.active || html5State));
+    const wasActive = Boolean(ptrState?.active || html5State);
+    if (wasActive) suppressClickUntil = Math.max(suppressClickUntil, nowFn() + 250);
+    resetAll(wasActive);
   }
 
   function onKeyDown(ev) {

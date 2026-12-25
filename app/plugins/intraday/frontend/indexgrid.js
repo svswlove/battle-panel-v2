@@ -283,7 +283,11 @@ export function bind(st) {
   }, sig);
   st.dom.grid.addEventListener('pointerleave', () => { if (st.cursors != null) { st.cursors = null; applyCursor(st); } }, sig);
 
-  let unlockedCell = null;
+  let unlockedCell = null, suppressClickUntil = 0;
+  const markDragClickGuard = () => { suppressClickUntil = Math.max(suppressClickUntil, Date.now() + 250); };
+  st.dom.grid.addEventListener('click', (ev) => {
+    if (Date.now() < suppressClickUntil) { suppressClickUntil = 0; ev.preventDefault(); ev.stopPropagation(); ev.stopImmediatePropagation?.(); }
+  }, { ...sig, capture: true });
   const restoreCellDrag = () => { if (unlockedCell) { unlockedCell.setAttribute('draggable', 'true'); unlockedCell = null; } };
   st.dom.grid.addEventListener('pointerdown', (ev) => {
     restoreCellDrag();
@@ -320,8 +324,9 @@ export function bind(st) {
       }
     }
     clearDrag(st);
+    markDragClickGuard();
   }, sig);
-  st.dom.grid.addEventListener('dragend', () => clearDrag(st), sig);
+  st.dom.grid.addEventListener('dragend', () => { const hadDrag = Boolean(st.dragTs); clearDrag(st); if (hadDrag) markDragClickGuard(); }, sig);
   applyMode(st);
 }
 
