@@ -67,7 +67,7 @@ export function toolbarHtml(S, filtered) {
 const cardShell = ({ cls, key, idx, slug, name, title, sub, badgeCls, badgeTxt, heatLbl, heatTip, fillCls, pct, extraPills, summaryHtml, footLeft, footRight, selected }) =>
   `<article class="cp-mcard pv-card card ${cls}${selected ? ' is-selected' : ''}" data-cpselect="${esc(key)}" data-cpidx="${idx}"${slug ? ` data-slug="${esc(slug)}"` : ''} data-name="${esc(name)}" tabindex="0" role="option" aria-selected="${selected}">`
   + `<div class="cp-mcard-top"><div class="cp-mcard-titlebox"><div class="cp-mcard-name">${esc(title)}</div>${sub ? `<div class="cp-mcard-sub" title="${esc(sub)}">${esc(sub)}</div>` : ''}</div><span class="cp-badge ${badgeCls}">${esc(badgeTxt)}</span></div>`
-  + `<div class="cp-heat-row"><span class="cp-heat-lbl">${esc(heatLbl)}</span><div class="cp-heat-track"${heatTip ? ` title="${esc(heatTip)}"` : ''}><div class="cp-heat-fill ${fillCls}" style="width:${pct}%"></div></div>${extraPills}</div>`
+  + `<div class="cp-heat-row"><span class="cp-heat-lbl">${esc(heatLbl)}</span><div class="cp-heat-track"${heatTip ? ` title="${esc(heatTip)}"` : ''}><div class="cp-heat-fill ${fillCls}" style="transform:scaleX(${Math.max(0, Math.min(1, Number(pct || 0) / 100)).toFixed(3)})"></div></div>${extraPills}</div>`
   + `<div class="cp-mcard-summary">${summaryHtml}</div><div class="cp-mcard-foot">${footLeft}<span>${footRight}</span></div></article>`;
 
 function activeCard(a, idx, data, selectedKey) {

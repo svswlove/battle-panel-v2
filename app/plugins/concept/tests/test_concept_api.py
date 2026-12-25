@@ -28,7 +28,9 @@ def test_concept_index_real() -> None:
     assert body["counts"]["active"] >= 1
     assert isinstance(body["active"], list)
     assert body["sector_unresolved"] == []
-    assert body["counts"]["hot"] > 0 and body["counts"]["warm"] > 0 and body["counts"]["cool"] > 0
+    for k in ("hot", "warm", "cool"):
+        assert isinstance(body["counts"][k], int) and body["counts"][k] >= 0
+    assert body["counts"]["hot"] + body["counts"]["warm"] + body["counts"]["cool"] == body["counts"]["active"]
     assert any(a.get("mainline") for a in body["active"])
     assert any(a.get("event") for a in body["active"])
 

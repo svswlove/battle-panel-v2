@@ -227,7 +227,11 @@ test('纯函数：代码归一化、热度分层、观察标题拆分、链位�
 
   const html = masterListHtml({ view: 'active', data: d }, d.active, conceptKeyOf('active', d.active[0], 0));
   assert.ok(html.includes('pv-card') && html.includes('cp-heat-track') && html.includes('4 成分股'));
+  assert.ok(html.includes('transform:scaleX(') && !html.includes('style="width:'), '热度条应使用合成层 scaleX 而非布局 width');
+  assert.equal(CONCEPT_CSS.includes('scrollbar-color'), false, '概念页应直接继承全站 base_craft 滚动条');
+  assert.ok(CONCEPT_CSS.includes('.cp-body{container-type:inline-size') && CONCEPT_CSS.includes('@container (max-width:960px)'));
   const detHtml = detailPaneHtml({ view: 'active', data: d }, d.active[0], { status: 'ok', html: '<p>正文</p>' });
+  assert.ok(detHtml.includes('transform:scaleX('));
   assert.ok(detHtml.includes('多股并列看盘 (4)') && detHtml.includes('cp-md') && detHtml.includes('data-k="chain-flow"'));
   assert.ok(detHtml.indexOf('data-k="chain-flow"') < detHtml.indexOf('data-cpact="open-kline-pool"'), '产业链映射应置于成分股之前便于直达同屏浏览');
   assert.equal(CONCEPT_HERO_TITLE, '题材图谱 · 产业链追踪');

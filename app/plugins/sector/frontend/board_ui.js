@@ -147,7 +147,7 @@ function decorateConceptJumps(c) {
     const trigger = (ev) => { ev.preventDefault(); ev.stopPropagation(); c._tipHide?.(); openConceptJump(makeJumpArgs(hit, code, name)); };
     nm.append(el('span', {
       class: 'sec-cp-pill', role: 'button', tabindex: '0', 'data-sec-concept': hit.slug,
-      style: 'padding:0 5px;font-size:10px;line-height:1.4', title: makeTip(hit),
+      style: 'padding:0 5px;font-size:0.6875rem;line-height:1.4', title: makeTip(hit),
       onclick: trigger, onkeydown: (ev) => { if (ev.key === 'Enter' || ev.key === ' ') trigger(ev); },
     }, '图谱 ›'));
   }
@@ -158,7 +158,7 @@ function decorateConceptJumps(c) {
     if (!hd) continue;
     const btn = el('button', {
       type: 'button', class: 'sec-cp-pill', 'data-sec-concept': hit.slug,
-      style: 'padding:0 6px;font-size:10px;line-height:1.45', title: makeTip(hit),
+      style: 'padding:0 6px;font-size:0.6875rem;line-height:1.45', title: makeTip(hit),
       onclick: (ev) => { ev.stopPropagation(); c._tipHide?.(); openConceptJump(makeJumpArgs(hit, code, name)); },
     }, '图谱·产业链 ›');
     const scWrap = hd.querySelector('.ml-sc-wrap');
@@ -195,7 +195,7 @@ export function onSearch(c) {
     .filter((m) => m && (String(m.name || '').includes(kw) || String(m.code || '').includes(kw))).slice(0, 12);
   c.searchDrop.innerHTML = hit.length ? hit.map((x) => {
     const cp = conceptMatchesFor(x.code, x.name)[0];
-    const cpTag = cp ? `<span class="sec-cp-pill" role="button" tabindex="0" data-sec-concept="${esc(cp.slug)}" style="padding:0 5px;font-size:10px" title="${esc(`直达题材图谱 · 产业链追踪：${cp.name}${cp.stage ? `（${cp.stage}）` : ''}`)}">图谱 ›</span>` : '';
+    const cpTag = cp ? `<span class="sec-cp-pill" role="button" tabindex="0" data-sec-concept="${esc(cp.slug)}" style="padding:0 5px;font-size:0.6875rem" title="${esc(`直达题材图谱 · 产业链追踪：${cp.name}${cp.stage ? `（${cp.stage}）` : ''}`)}">图谱 ›</span>` : '';
     return `<button class="sd-item" data-lv="${esc(x.level)}" data-code="${esc(x.code)}" data-name="${esc(x.name)}"><span class="sd-lv lv-${esc(String(x.level).toLowerCase())}">${LV_TAG[x.level] || x.level}</span><span class="sd-nm">${esc(x.name)}</span>${cpTag}<span class="sd-extra">${x.l1 ? esc(x.l1) : ''}${x.n_members != null ? ` · ${x.n_members}只` : ''}</span></button>`;
   }).join('') : '<div class="sd-empty">无匹配板块</div>';
   c.searchDrop.querySelectorAll('.sd-item').forEach((b) => {

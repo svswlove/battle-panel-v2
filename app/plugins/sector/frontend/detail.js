@@ -87,7 +87,7 @@ export function mountDetail(host, o) {
 }
 
 function contribHtml(ct) {
-  if (!ct || ct.__err || !ct.ok) return `<div class="rb-empty" style="font-size:11px">${esc((ct && (ct.reason || ct.__err)) || '无分项数据')}<br>（分项需 stock_state 近 31 日快照，仅支持最近约 30 个交易日）</div>`;
+  if (!ct || ct.__err || !ct.ok) return `<div class="rb-empty" style="font-size:0.6875rem">${esc((ct && (ct.reason || ct.__err)) || '无分项数据')}<br>（分项需 stock_state 近 31 日快照，仅支持最近约 30 个交易日）</div>`;
   const F_CT = (v) => (v == null || isNaN(v)) ? '—' : `${v > 0 ? '+' : ''}${Number(v).toFixed(3)}‰`, p = ct.parts || {};
   const items = [
     ['涨跌贡献', p.px, '价格变动：a1·(p1−p0)，按活跃市值加权（p=不复权价）。这一项大 = 涨幅驱动。\n注意：与上方「真实涨跌」（板块指数口径，偏等权）不同源；大小票分化时会背离'],
