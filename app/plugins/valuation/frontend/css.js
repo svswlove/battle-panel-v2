@@ -8,7 +8,7 @@ const tags = [['ok', 'down', 36], ['warn', 'warn', 38], ['bad', 'danger', 42], [
 const mbarTones = [['low', 'down', 26], ['warn', 'warn', 30], ['hi', 'up', 26]].map(([k, t, p]) => `.val-mbar.is-${k} .val-mbar-fill{background:color-mix(in srgb,var(--${t}) ${p}%,transparent)}.val-mbar.is-${k} .val-mbar-txt{color:var(--${t}-ink);font-weight:600}`).join('');
 const hbarTones = [['down', 'down'], ['warn', 'warn'], ['up', 'up'], ['purple', 'purple-300']].map(([k, t]) => `.val-hbar-fill.is-${k}{background:var(--${t})}`).join('');
 const tones = [['up', 'up'], ['down', 'down'], ['warn', 'warn'], ['accent', 'accent'], ['cyan', 'cyan-300'], ['purple', 'purple-300'], ['dim', 'dim']].map(([k, t]) => `.val-root .val-tone-${k}{color:var(--${t})}`).join('');
-const NO_FX_SELS = '.val-loading,.val-btn,.val-tab,.val-chip,.val-hbar-fill,.val-mbar-fill,.val-kpi,.val-pill-stat,.val-tier-seg,.val-input,.val-select,.val-corr-dot,.val-corr-row,.val-pool-tbl tbody tr';
+const NO_FX_SELS = '.val-tabs::before,.val-loading,.val-btn,.val-tab,.val-chip,.val-hbar-fill,.val-mbar-fill,.val-kpi,.val-pill-stat,.val-tier-seg,.val-input,.val-select,.val-corr-dot,.val-corr-row,.val-pool-tbl tbody tr';
 const USERFX_OFF = NO_FX_SELS.split(',').map((s) => `html[data-userfx="off"] ${s}`).join(',');
 
 export const VALUATION_CSS = `
@@ -26,7 +26,7 @@ ${pillState('fresh', 'down', 36) + pillState('stale', 'warn', 48) + pillState('m
 
 .val-tabs{display:inline-flex;align-items:center;gap:3px;padding:2px;border-radius:var(--radius-pill);background:var(--card2);border:1px solid var(--line-soft)}
 .val-tab{height:26px;padding:0 11px;border:0;border-radius:var(--radius-pill);background:transparent;color:var(--dim);font-family:inherit;font-size:0.73rem;font-weight:500;cursor:pointer;white-space:nowrap;transition:${T_BG},${T_CO},${T_TR}}
-.val-tab:hover{color:var(--fg-strong);background:color-mix(in srgb,var(--accent) 10%,transparent)} .val-tab.on{background:var(--accent-bg);color:var(--accent-ink);font-weight:700;box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--accent) 44%,transparent)}
+.val-tab:hover:not(.on){color:var(--fg-strong);background:color-mix(in srgb,var(--accent) 10%,transparent)} .val-tab.on{background:var(--accent-bg);color:var(--accent-ink);font-weight:700;box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--accent) 44%,transparent)} .val-tabs[data-pv-glide-ready="1"] > .val-tab.on{background:transparent;box-shadow:none}
 .val-tab:active,.val-btn:active,.val-chip:active,.val-kpi:active,.val-pill-stat:active,.val-icon-btn:active{transform:scale(.97)}
 .val-tab:focus-visible,.val-btn:focus-visible,.val-chip:focus-visible,.val-input:focus-visible,.val-select:focus-visible,.val-icon-btn:focus-visible{outline:2px solid var(--accent);outline-offset:1px;box-shadow:var(--focus-ring)}
 .val-btn{display:inline-flex;align-items:center;justify-content:center;gap:5px;height:26px;border:var(--border-w) var(--border-style) var(--border-color);background:var(--card2);color:var(--fg);border-radius:var(--radius-pill);padding:0 10px;font-size:0.72rem;font-family:inherit;cursor:pointer;white-space:nowrap;transition:${T_BG},${T_BC},${T_CO},${T_TR}}

@@ -138,6 +138,8 @@ export default {
       const wrap = div('rv-card-root');
       wrap.id = 'panel-review';
       const head = div('rv-card-hd'), vtabs = div('rv-vtabs'), dateNav = div('rv-date-nav'), gap = div('rv-sp-gap');
+      vtabs.setAttribute('role', 'tablist');
+      vtabs.setAttribute('data-pv-glide', 'pill');
       const rawBtn = Object.assign(document.createElement('button'), { type: 'button', className: 'rv-btn rv-btn-raw', textContent: '原稿' });
       rawBtn.setAttribute('data-rv-raw', '1');
       const syncDates = (arr) => { if (Array.isArray(arr)) S.dates = arr.map(normIsoDate).filter(Boolean); };

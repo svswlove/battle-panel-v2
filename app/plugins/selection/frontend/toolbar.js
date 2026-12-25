@@ -14,13 +14,14 @@ const isReplayNow = () => { try { return !!(typeof window !== 'undefined' && win
 
 export function buildCardShell(root, S, div, btn) {
   const wrap = div('sel-card'), top = div('sel-top'), title = div('sel-title', '选股'), modeWrap = div('sel-modewrap');
+  modeWrap.setAttribute('data-pv-glide', 'pill');
   const btnModeStock = btn('sel-modebtn', '规则选股', { 'data-mode': 'stock', title: '按选股公式快照与精纯规则筛选' });
   const btnModePc = btn('sel-modebtn', '完美图海选', { 'data-mode': 'pc', title: '全市场纯量价形态匹配度海选（共用多维筛选与选股池）' });
   const btnModeEtf = btn('sel-modebtn', 'ETF', { 'data-mode': 'etf', title: '股票型 ETF 动量与低位信号筛选' });
   modeWrap.append(btnModeStock, btnModePc, btnModeEtf);
   const { periodCtrl, btnPeriodPrev, btnPeriodMenu, btnPeriodNext, btnPeriodLat } = buildPeriodTopControl(div, btn);
   const badgeFresh = div('sel-badge', '盘后快照 —'), sub = div('sel-sub', ''), topActs = div('sel-top-acts'), viewWrap = div('sel-viewwrap');
-  viewWrap.setAttribute('role', 'group'); viewWrap.setAttribute('aria-label', '视图切换');
+  viewWrap.setAttribute('role', 'group'); viewWrap.setAttribute('aria-label', '视图切换'); viewWrap.setAttribute('data-pv-glide', 'pill');
   const btnViewCard = btn('sel-modebtn', '卡片', { 'data-viewmode': 'card', title: '玻璃 Bento 卡片网格视图' });
   const btnViewList = btn('sel-modebtn', '紧凑列表', { 'data-viewmode': 'list', title: '高密度虚拟滚动紧凑列表' });
   viewWrap.append(btnViewCard, btnViewList);
@@ -35,6 +36,7 @@ export function buildCardShell(root, S, div, btn) {
   top.append(title, modeWrap, periodCtrl, badgeFresh, sub, div('sel-grow'), topActs);
 
   const status = div('sel-err'), note = div('sel-warn'), pcBanner = div('sel-pc-banner'), toast = div('sel-toast', ''), tabs = div('sel-tabs'), ctrlbar = div('sel-ctrlbar');
+  tabs.setAttribute('data-pv-glide', 'pill');
   status.hidden = note.hidden = pcBanner.hidden = toast.hidden = true;
   const btnFilter = Object.assign(btn('sel-pill-drop sel-fbar-tog', '', { 'data-act': 'toggle-fbar', title: '展开或收起单层筛选抽屉（所有筛选项一展即见）', 'aria-expanded': 'false' }), { innerHTML: '筛选<span class="sel-caret">▾</span>' });
   const pcCtrl = div('sel-pc-ctrl');

@@ -10,7 +10,7 @@ const TAB_RENDERERS = { pool: renderPoolPage, industry: renderIndustryPage, revi
 const SHELL_HTML =
   '<div class="val-bar card pv-card"><div class="val-bar-left"><span class="val-title">估值雷达</span>'
   + '<span class="val-fresh-pill" data-fresh="loading"><span class="val-dot" aria-hidden="true"></span><b>产物状态</b><span> · 读取中…</span></span>'
-  + '<div class="val-tabs" role="tablist"></div></div><div class="val-bar-right">'
+  + '<div class="val-tabs" data-pv-glide="pill" role="tablist"></div></div><div class="val-bar-right">'
   + '<button type="button" class="val-btn val-refresh is-primary" title="调用 ELTDX 重新生成最新估值数据（约 30~50 秒）">刷新数据</button>'
   + '<button type="button" class="val-btn val-reload" title="重新读取最新估值快照">重新载入</button></div></div>'
   + '<div class="val-frame-box card pv-card"><div class="val-stage"><div class="val-market-bar" hidden></div><div class="val-view-host"></div></div>'

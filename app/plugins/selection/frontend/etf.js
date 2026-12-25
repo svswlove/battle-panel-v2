@@ -44,7 +44,7 @@ export function createEtfController({
     const sig = S.etfSigOnly || '', minNum = isFinite(Number(S.etfMin)) ? Number(S.etfMin) : 0;
     const minInp = fbar.querySelector('[data-etfmin]');
     if (!minInp) {
-      fbar.innerHTML = `<div class="sel-fgrp"><div class="sel-seg" role="group" aria-label="ETF 信号筛选"><span class="sel-seg-lbl">信号</span>`
+      fbar.innerHTML = `<div class="sel-fgrp"><div class="sel-seg" data-pv-glide="pill" role="group" aria-label="ETF 信号筛选"><span class="sel-seg-lbl">信号</span>`
         + `<button type="button" class="sel-seg-btn${sig === '' ? ' on' : ''}" data-etfsig="">全部ETF</button>`
         + `<button type="button" class="sel-seg-btn${sig === 'all' ? ' on' : ''}" data-etfsig="all" title="只看当日命中买点信号的 ETF（B1/B2/B3/单针/砖形图）">含买点 <b data-etf-sign>${sigN}</b></button>`
         + `<button type="button" class="sel-seg-btn${sig === 'b1' ? ' on' : ''}" data-etfsig="b1" title="只看 B1 低位买点（B1 黄/白 + 砖首转强）">仅B1低位 <b data-etf-b1n>${b1N}</b></button></div></div>`
