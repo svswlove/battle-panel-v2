@@ -174,13 +174,29 @@ def _check_no_write_code(rows: list[dict]) -> None:
                     )
                 except Exception:  # noqa: BLE001
                     plugin_meta[pdir.name] = ("domain", set())
+    # 显式单文件单 token 豁免：仅限已审计边界安全的受控操作，严禁全局放宽。
+    # agent_arena/skin_packs.py：桌宠皮肤扩展包导入/卸载，路径严格限定在
+    # skin_packs_dir(store) 内（已做 slug/zip 穿越/扩展名白名单/体积上限/CSRF 头校验）。
+    allowed_file_tokens: dict[str, frozenset[str]] = {
+        "agent_arena/skin_packs.py": frozenset({
+            ".mkdir(",
+            ".write_bytes(",
+            "os.replace(",
+            ".unlink(",
+            "shutil.rmtree(",
+        }),
+    }
     for path in files:
         pid = path.relative_to(plugins_root).parts[0]
+        rel_plugin_file = f"{pid}/{path.relative_to(plugins_root / pid).as_posix()}"
+        allowed_tokens = allowed_file_tokens.get(rel_plugin_file, frozenset())
         p_kind, p_provides = plugin_meta.get(pid, ("domain", set()))
         allow_urlopen = p_kind == "provider" and "quotes_f10" in p_provides
         text = path.read_text(encoding="utf-8", errors="replace")
         for token in banned:
             if allow_urlopen and token == "urllib.request.urlopen":
+                continue
+            if token in allowed_tokens:
                 continue
             if token in text:
                 hits.append(f"{pid}/{path.name}:{token.strip()}")
