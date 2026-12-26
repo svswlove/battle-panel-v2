@@ -128,10 +128,11 @@
     </div>
   </div>
   <div class="section">
-    <h3><span><span class="step-tag">第 3 步</span>AI Agent 技能一键自安装（每日复盘 &amp; 概念追踪 · 渐进式披露）</span><button class="btn btn-primary" id="btnCopySkill" type="button" onclick="copyAgentSkillPrompt()">📋 一键复制 AI 自动安装提示词</button></h3>
+    <h3><span><span class="step-tag">第 3 步</span>免配大模型 API Key · 直接复用你现有的订阅制 AI（可选）</span><button class="btn btn-primary" id="btnCopySkill" type="button" onclick="copyAgentSkillPrompt()">📌 复制极轻口头唤醒门牌提示词（可选）</button></h3>
     <div class="hint" style="margin-top:0">
-      已将复盘与概念追踪合并为单一渐进式披露技能包 <code>battle-panel</code>：<strong>直接点击右侧按钮复制专属提示词（已自动填入你的真实本地目录），粘贴发给 Claude Code / Cursor / Antigravity / Codex，AI 会自己把技能安装到本地并绑定面板数据！</strong>
-      <br>进入面板后，也可随时在「选股」或「复盘」页右上角点击 <code>✨ AI 复盘 / 提示词</code> 一键复制当日最新提示词与契约（给 Workbuddy 等任意 AI 使用），或在面板左侧边栏 <code>⚙ 设置 → AI 模型接口</code> 填入 API Key 一键直出复盘。
+      <strong>免配大模型 API Key · 直接复用你现有的订阅制 AI（HANA / Claude Code / Codex / Workbuddy / 豆包）</strong>：重技能（<code>battle-panel</code> 与 <code>agent-arena</code>）已作为只读权威源直接内置在 <code>app/examples/agent_skills/</code>（随 1.5MB 热更新自动升级），<strong>无需在开箱页强制安装重技能</strong>。
+      <br>进入面板后首次点击 AI 按钮即可按需选择：一键直连本机 <strong>HANA / CLI</strong>、复制 <strong>Workbuddy 3 行工单</strong>自动监听上屏，或复制紧凑数据包给<strong>豆包 / 网页端 AI</strong>后一键粘贴回填。
+      <br>右侧按钮为可选轻门牌（<strong>仅日常在聊天框口头喊 AI 查面板时需要</strong>）：只引导 AI 记录 <code>&lt;PortableRoot&gt;/state/launcher.json</code> 指针（≤30 行纯路由门牌，不拷贝 <code>references/</code> 重文件），确保面板日更 10 次永不漂移。
     </div>
     <div id="agentSkillStatus" class="status-line" style="margin-top:10px;margin-bottom:0"></div>
     <div style="margin-top:12px;padding:12px 14px;border-radius:10px;border:1px solid rgba(138,180,248,.28);background:rgba(138,180,248,.07);display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap">
@@ -145,13 +146,12 @@
     </div>
     <div id="skinPackStatus" class="status-line" style="margin-top:8px;margin-bottom:0"></div>
     <details class="disclosure">
-      <summary>查看渐进式披露目录结构与即将复制的提示词预览 ▾</summary>
+      <summary>查看内置只读技能源与极轻口头唤醒门牌提示词预览 ▾</summary>
       <div class="hint" style="margin-top:0;margin-bottom:8px">
-        渐进式披露设计：AI 平时只读极简入口 <code>SKILL.md</code>，命中具体任务时才按需加载对应分册，不浪费上下文：
-        <br>• <code>app/examples/agent_skills/battle-panel/SKILL.md</code>（自动安装 SOP + 任务路由 + 全局红线）
-        <br>• <code>references/daily-review.md</code>（每日复盘契约 + 30 秒无损接入自有复盘）
-        <br>• <code>references/concept-tracker.md</code>（概念追踪四分区总表 + AMV 多空规则 + 单概念概况）
-        <br>• <code>references/data-sources.md</code>（本地 <code>data/panel/*.json</code>、SQLite 与 HTTP API 速查）
+        只读权威源与私有数据物理隔离（<code>app/</code> 随 1.5MB 热更新原子替换，<code>data/</code> 与复盘文档永不触碰）：
+        <br>• <code>app/examples/agent_skills/battle-panel/SKILL.md</code>（复盘 / 概念追踪 / 数据速查 / 老数据迁移，含 <code>references/</code>）
+        <br>• <code>app/examples/agent_skills/agent-arena/SKILL.md</code>（伴侣竞技场 <code>:8819</code> 本地执行准入规范）
+        <br>• 门牌只记录 <code>state/launcher.json</code> 指针，所有本机路径统一正斜杠（<code>/</code>）兼容中文与空格路径。
       </div>
       <pre id="skillPromptPreview" class="logbox">正在读取当前工作区真实路径…</pre>
     </details>
@@ -301,13 +301,13 @@ const copyPromptTask = ({ btnId, idleText, body, statusId, okMsg, failMsg, fallb
 
 const copyMigrateDataPrompt = () => copyPromptTask({
   btnId: "btnMigrateAI", idleText: "🤖 复制提示词让 AI 自动找回绑定", body: { kind: "migrate_data", copy: true }, statusId: "globalStatus",
-  okMsg: "✅ 已复制『AI 自动找回老数据并绑定』提示词！直接粘贴给你的 Claude Code / Cursor / Antigravity / Codex，AI 完成迁移后本页面会自动检测并点亮绿色进入按钮。",
+  okMsg: "✅ 已复制『AI 自动找回老数据并绑定』提示词（含正斜杠路径与便携 Python）！粘贴给 HANA / Claude Code / Codex / Workbuddy / Cursor，完成后本页面会自动点亮绿色进入按钮。",
   failMsg: "生成迁移提示词失败",
 });
 const copyAgentSkillPrompt = () => copyPromptTask({
-  btnId: "btnCopySkill", idleText: "📋 一键复制 AI 自动安装提示词", body: { copy: true }, statusId: "agentSkillStatus",
-  okMsg: "✅ 已复制带真实本地路径的 AI 自动安装提示词！直接粘贴发给你的 Claude Code / Cursor / Antigravity / Codex，它就会自动安装好 battle-panel 技能。",
-  failMsg: "获取技能提示词失败，请查看 app/docs/AI_AGENT_SKILLS_GUIDE.md。", fallback: cachedSkillPrompt, updatePreview: true,
+  btnId: "btnCopySkill", idleText: "📌 复制极轻口头唤醒门牌提示词（可选）", body: { kind: "pointer", copy: true }, statusId: "agentSkillStatus",
+  okMsg: "✅ 已复制极轻口头唤醒门牌提示词（≤30 行纯路由指针，正斜杠路径、不拷贝重文件、热更永不漂移）！粘贴给 HANA / Claude Code / Codex / Workbuddy 即可。",
+  failMsg: "获取门牌提示词失败，请查看 app/docs/AI_AGENT_SKILLS_GUIDE.md。", fallback: cachedSkillPrompt, updatePreview: true,
 });
 
 const DEFAULT_SKIN_PACK = {
@@ -392,7 +392,7 @@ dz.addEventListener("drop", (e) => { e.preventDefault(); dz.classList.remove("dr
 
 async function loadSkillPromptPreview() {
   try {
-    const res = await post("/api/launcher/skill-prompt", { copy: false });
+    const res = await post("/api/launcher/skill-prompt", { kind: "pointer", copy: false });
     if (res.ok && res.prompt) { cachedSkillPrompt = res.prompt; if ($("skillPromptPreview")) $("skillPromptPreview").textContent = res.prompt; }
   } catch (_) {}
 }

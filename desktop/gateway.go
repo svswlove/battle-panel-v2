@@ -624,7 +624,28 @@ func (g *GatewayServer) handleOpenPanel(w http.ResponseWriter, r *http.Request) 
 	writeJSONResp(w, http.StatusOK, map[string]any{"ok": true, "url": fmt.Sprintf("http://127.0.0.1:%d/v2/", g.rt.GatewayPort)})
 }
 
-// handleSkillPrompt 生成带真实本地路径的渐进式 Skill 提示词（支持 kind="install" | "migrate_data"，仅限带 X-Launcher-Token 的本地 /setup 页面调用）。
+// toSlashPath 将本地路径统一转为正斜杠（/），兼容 Windows 中文用户名与空格路径。
+func toSlashPath(p string) string {
+	s := strings.TrimSpace(p)
+	if s == "" {
+		return ""
+	}
+	return strings.ReplaceAll(filepath.ToSlash(filepath.Clean(s)), "\\", "/")
+}
+
+// detectPortablePython 优先返回 <Root>/runtime/python.exe，其次回退配置中存在的 python_exe，不存在则返回空串。
+func detectPortablePython(root string, cfg LauncherConfig) string {
+	embedded := filepath.Join(root, "runtime", "python.exe")
+	if st, err := os.Stat(embedded); err == nil && !st.IsDir() {
+		return toSlashPath(embedded)
+	}
+	if p, err := ResolvePythonExe(root, cfg); err == nil && strings.TrimSpace(p) != "" {
+		return toSlashPath(p)
+	}
+	return ""
+}
+
+// handleSkillPrompt 生成带正斜杠本地路径的提示词（支持 kind="pointer"|"install"（默认极轻门牌） | "migrate_data"，仅限带 X-Launcher-Token 的本地 /setup 页面调用）。
 func (g *GatewayServer) handleSkillPrompt(w http.ResponseWriter, r *http.Request) {
 	if !g.requireLauncherToken(w, r) {
 		return
@@ -635,21 +656,28 @@ func (g *GatewayServer) handleSkillPrompt(w http.ResponseWriter, r *http.Request
 	}
 	_ = json.NewDecoder(io.LimitReader(r.Body, 4*1024)).Decode(&req)
 	kind := strings.TrimSpace(req.Kind)
-	if kind == "" {
-		kind = "install"
+	if kind == "" || kind == "install" {
+		kind = "pointer"
 	}
 
 	cfg, paths := g.rt.GetConfig()
-	skillDir := filepath.Join(paths.AppDir, "examples", "agent_skills", "battle-panel")
+	appBaseDir := paths.AppDir
+	skillDir := filepath.Join(appBaseDir, "examples", "agent_skills", "battle-panel")
 	skillPath := filepath.Join(skillDir, "SKILL.md")
 	if !fileExistsNonEmpty(skillPath) {
-		altDir := filepath.Join(g.rt.Root, "examples", "agent_skills", "battle-panel")
+		altBase := g.rt.Root
+		altDir := filepath.Join(altBase, "examples", "agent_skills", "battle-panel")
 		altSkill := filepath.Join(altDir, "SKILL.md")
 		if fileExistsNonEmpty(altSkill) {
+			appBaseDir = altBase
 			skillDir = altDir
 			skillPath = altSkill
 		}
 	}
+	arenaSkillPath := filepath.Join(appBaseDir, "examples", "agent_skills", "agent-arena", "SKILL.md")
+	migrateRefPath := filepath.Join(skillDir, "references", "migrate-old-data.md")
+	bootstrapPath := filepath.Join(appBaseDir, "tools", "bootstrap_standalone.py")
+
 	wsDir := paths.WorkspaceDir
 	dataDir := paths.DataDir
 	if strings.EqualFold(cfg.Mode, "DEMO") {
@@ -660,35 +688,68 @@ func (g *GatewayServer) handleSkillPrompt(w http.ResponseWriter, r *http.Request
 		dataDir = realPaths.DataDir
 	}
 
+	rootSlash := toSlashPath(g.rt.Root)
+	wsDirSlash := toSlashPath(wsDir)
+	dataDirSlash := toSlashPath(dataDir)
+	skillPathSlash := toSlashPath(skillPath)
+	arenaSkillPathSlash := toSlashPath(arenaSkillPath)
+	migrateRefSlash := toSlashPath(migrateRefPath)
+	bootstrapSlash := toSlashPath(bootstrapPath)
+	launcherCfgSlash := toSlashPath(ConfigFilePath(g.rt.Root))
+	targetDataSlash := toSlashPath(filepath.Join(g.rt.Root, "data"))
+	pythonSlash := detectPortablePython(g.rt.Root, cfg)
+
 	var prompt string
 	if kind == "migrate_data" {
-		migrateRefPath := filepath.Join(skillDir, "references", "migrate-old-data.md")
-		targetDataDir := filepath.Join(g.rt.Root, "data")
-		launcherCfgPath := ConfigFilePath(g.rt.Root)
-		prompt = strings.Join([]string{
+		lines := []string{
 			"我电脑里之前用 AI Agent 部署过旧版作战面板（panel-v2），但我找不到当时的数据包落在哪个文件夹了。",
-			"请先读取我当前新版 BattlePanel 桌面版内置的渐进式技能入口与老数据迁移规范：",
-			"1) " + skillPath,
-			"2) " + migrateRefPath,
+			"请先直接读取我当前新版 BattlePanel 桌面版内置的只读权威技能入口与老数据迁移规范（无需拷贝到全局 skills 目录）：",
+			"1) \"" + skillPathSlash + "\"",
+			"2) \"" + migrateRefSlash + "\"",
 			"",
-			"请按规范帮我在电脑常见目录中自动搜索旧版真实行情数据库（amv_board.db / track_pool.db，严格排除当前目录的 state\\demo_ws 演示小库），找到后按非破坏性方式安全迁移/绑定到我当前的新版便携目录，并运行一次 bootstrap_standalone.py --offline 完成底座自愈：",
-			"- 当前新版便携根目录：" + g.rt.Root,
-			"- 推荐目标数据目录：" + targetDataDir,
-			"- 桌面管家配置文件：" + launcherCfgPath,
+			"请按规范帮我在电脑常见目录中自动搜索旧版真实行情数据库（amv_board.db / track_pool.db，严格排除当前目录的 state/demo_ws 演示小库），找到后按非破坏性方式安全迁移或绑定到我当前的新版便携目录，并运行一次 bootstrap_standalone.py（必须显式传 --ws 与 --data-dir 及 --offline，避免落入 app/data）完成底座自愈：",
+			"- 当前新版便携根目录：\"" + rootSlash + "\"",
+			"- 推荐目标数据目录：\"" + targetDataSlash + "\"",
+			"- 桌面管家配置文件：\"" + launcherCfgSlash + "\"",
+		}
+		if pythonSlash != "" {
+			lines = append(lines,
+				"- 本机便携 Python 路径：\""+pythonSlash+"\"",
+				"- 底座自愈命令参考（迁移至便携目录时）：\""+pythonSlash+"\" -X utf8 \""+bootstrapSlash+"\" --ws \""+rootSlash+"\" --data-dir \""+targetDataSlash+"\" --offline（若采用零拷贝外部绑定，请将 --ws 与 --data-dir 替换为实际绑定的工作区和数据目录）",
+			)
+		} else {
+			lines = append(lines,
+				"- 底座自愈说明：请按规范优先查找便携 runtime/python.exe 或回退系统 python 运行 \""+bootstrapSlash+"\" --ws \""+rootSlash+"\" --data-dir \""+targetDataSlash+"\" --offline（若采用零拷贝外部绑定，请将 --ws 与 --data-dir 替换为实际绑定的工作区和数据目录）",
+			)
+		}
+		lines = append(lines,
 			"",
-			"顺便把 battle-panel 技能一并自动安装到你的本地技能库，完成后告诉我找到的旧数据路径、总大小和最新交易日即可！",
-		}, "\n")
+			"说明：无需拷贝重技能文件到全局 skills 目录；如需日后在聊天框口头唤醒查面板，仅记录一份指向 \""+launcherCfgSlash+"\" 的极轻路由门牌即可。完成后告诉我找到的旧数据路径、总大小和最新交易日。",
+		)
+		prompt = strings.Join(lines, "\n")
 	} else {
-		prompt = strings.Join([]string{
-			"请读取我本地 BattlePanel 作战面板内置的渐进式 Skill 入口文件：",
-			skillPath,
+		lines := []string{
+			"请为我的 BattlePanel 作战面板记录一份「极轻口头唤醒门牌」（≤30 行纯路由指针）：",
+			"- 唯一指针文件：\"" + launcherCfgSlash + "\"",
+			"- 当前便携根目录：\"" + rootSlash + "\"",
+			"- 当前工作区 / 数据目录：\"" + wsDirSlash + "\" / \"" + dataDirSlash + "\"",
+		}
+		if pythonSlash != "" {
+			lines = append(lines, "- 本机便携 Python：\""+pythonSlash+"\"")
+		}
+		lines = append(lines,
+			"- 内置只读权威技能源（随 1.5MB 热更自动升级）：",
+			"  1) 复盘/概念/数据：\"" + skillPathSlash + "\"",
+			"  2) 伴侣竞技场：\"" + arenaSkillPathSlash + "\"",
 			"",
-			"请按文件中的「自动安装与工作区绑定 SOP」，将该 battle-panel 技能目录（含 SKILL.md 与 references/）完整安装到你的本地技能库，并写入 workspace.json 绑定我的作战面板目录：",
-			"- 工作区目录：" + wsDir,
-			"- 数据目录：" + dataDir,
+			"执行纪律：",
+			"1) 仅在你的本地技能库或记忆中保存 ≤30 行纯路由门牌，只记录指针 \"" + launcherCfgSlash + "\"。",
+			"2) 严禁把 references/ 等重文件拷贝到全局 skills 目录，避免面板高频热更新后本地副本漂移。",
+			"3) 日常我口头喊你查面板、写复盘或看概念时，先读 \"" + launcherCfgSlash + "\" 解析当前 app_dir / workspace_dir / data_dir，再按需直读内置权威源（遵守 app/ 只读热更层与 data/ 私有数据层隔离）。",
 			"",
-			"安装完成后告诉我一声，并简要确认当前 data/panel/ 下最新交易日的数据状态即可（遵循渐进式披露，后续我说「写今天复盘」「接入我的复盘」或「更新概念追踪」时再按需读取对应 reference 执行）。",
-		}, "\n")
+			"记好门牌后简要回复确认即可，无需现在拷贝任何重文件。",
+		)
+		prompt = strings.Join(lines, "\n")
 	}
 
 	copied := false
@@ -698,13 +759,17 @@ func (g *GatewayServer) handleSkillPrompt(w http.ResponseWriter, r *http.Request
 		}
 	}
 	writeJSONResp(w, http.StatusOK, map[string]any{
-		"ok":            true,
-		"kind":          kind,
-		"prompt":        prompt,
-		"skill_path":    skillPath,
-		"workspace_dir": wsDir,
-		"data_dir":      dataDir,
-		"copied":        copied,
+		"ok":                   true,
+		"kind":                 kind,
+		"prompt":               prompt,
+		"skill_path":           skillPathSlash,
+		"arena_skill_path":     arenaSkillPathSlash,
+		"launcher_config_path": launcherCfgSlash,
+		"portable_root":        rootSlash,
+		"workspace_dir":        wsDirSlash,
+		"data_dir":             dataDirSlash,
+		"python_exe":           pythonSlash,
+		"copied":               copied,
 	})
 }
 

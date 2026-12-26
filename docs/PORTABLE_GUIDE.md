@@ -18,10 +18,10 @@
 ```text
 BattlePanel/
 ├── BattlePanel.exe     # 双击启动（独立窗口 + 托盘管家）
-├── app/                # 面板代码层（每次 1.5MB 热更新只替换这里）
+├── app/                # 只读代码与内置权威技能层（含 app/examples/agent_skills/，每次 1.5MB 热更新只替换这里）
 ├── runtime/            # 内置便携 Python 3.12 运行时（一般无需改动）
-├── data/               # 你的行情数据库与复盘数据（热更新绝不触碰）
-├── state/              # 窗口位置、偏好配置、DPAPI 加密密钥、上一版备份 app.prev
+├── data/               # 私有数据层（行情库、复盘、持仓账本、竞技场席位；与 app/ 物理隔离，热更新绝不触碰）
+├── state/              # 窗口位置、launcher.json 指针、同花顺行情 DPAPI 加密密钥、上一版备份 app.prev
 └── logs/               # 运行日志
 ```
 
@@ -72,14 +72,19 @@ BattlePanel/
 | 选项 | 适合谁 | 做什么 |
 |---|---|---|
 | **✨ 3 秒体验内置 DEMO** | 先看看界面长什么样 | 零外部依赖，自动在隔离目录 `state/demo_ws` 生成合成演示数据，3 秒点亮全部 19 个插件，不污染真实数据 |
-| **📂 选择已有数据包目录** | 已拿到基础数据包或之前用 Agent 部署过旧版 | 可直接点击 **「🤖 复制提示词让 AI 自动找回绑定」** 发给你的 AI 自动搜盘迁移并升级底座，也可手动选中 `data/` 目录秒开 |
+| **📂 选择已有数据包目录** | 已拿到基础数据包或之前用 Agent 部署过旧版 | 可直接点击 **「🤖 复制提示词让 AI 自动找回绑定」**（自动带上正斜杠路径与本机便携 Python 路径），发给 HANA / Claude Code / Codex / Workbuddy 自动搜盘迁移并升级底座，也可手动选中 `data/` 目录秒开 |
 | **🌐 联网初始化（`--init`）** | 从零自动拉取全链路公开数据 | 自动拉取个股中文名、板块、全 A 日线、AMV、主线雷达、选股、快讯、估值与六格，界面实时显示 19 步完整数据链进度条 |
 
-> **AI Agent 技能一键自安装**：在 `/setup` 引导页第 3 步点击 **「📋 一键复制 AI 自动安装提示词」** 发给你的 Claude Code / Cursor / Antigravity / Codex，AI 会自动读取 `app/examples/agent_skills/battle-panel/SKILL.md` 并完成本地技能安装，后续随时可让 AI 读面板真实数据写每日复盘或更新概念追踪（详见 `app/docs/AI_AGENT_SKILLS_GUIDE.md`）。
+> **免配大模型 API Key · 直接复用你现有的订阅制 AI（HANA / Claude Code / Codex / Workbuddy / 豆包）**：
+> - BattlePanel 已彻底退役内置大模型 API Key 模式，并将重技能（`battle-panel` 与 `agent-arena`）作为**只读权威源**内置在 `app/examples/agent_skills/`（随 1.5MB 热更新自动升级），**无需在开箱页强制拷贝重技能到全局 skills 目录**。
+> - 进入面板后首次点击 AI 按钮即可按需体验四档接入：**HANA / 本机 CLI 后台直驱**、**Workbuddy 3 行工单自动监听上屏**、**豆包 / 网页端数据包复制 + 一键粘贴回填**，以及 **竞技场 `:8819` 本地执行准入边界**。
+> - 仅在日常聊天框口头喊 AI 查面板时，才需在 `/setup` 第 3 步可选复制 **「极轻口头唤醒门牌（≤30 行，仅记录 `state/launcher.json` 指针，不拷贝 `references/` 重文件）」**（详见 `app/docs/AI_AGENT_SKILLS_GUIDE.md`）。
 
 ---
 
-## 5. 同花顺扶摇 API Key 注册与 90 / 128 口径说明
+## 5. 同花顺扶摇行情 API Key 注册与 90 / 128 口径说明
+
+> 注：本节仅针对**同花顺扶摇行情数据 API Key**。面板 AI 复盘与概念追踪**免配任何大模型 API Key**，直接复用你现有的订阅制 AI。
 
 ### 什么时候需要填 Key？
 - **体验 DEMO** 或 **仅只读查看已有数据包**：**不需要**先填 Key，直接进界面。

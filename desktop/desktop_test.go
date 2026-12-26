@@ -367,26 +367,70 @@ func TestSkillPromptEndpointAndSetupHTML(t *testing.T) {
 		t.Fatalf("expected 403 without token, got %d", rec.Code)
 	}
 
-	// 2. 携带合法 Token 应返回含 battle-panel/SKILL.md 与真实路径的提示词
+	// 2. 携带合法 Token 应返回极轻口头唤醒门牌提示词（指向 state/launcher.json，不拷贝 references/ 重文件，无反斜杠）
 	reqOK := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:8817/api/launcher/skill-prompt", strings.NewReader(`{"copy":false}`))
 	reqOK.Host = "127.0.0.1:8817"
 	reqOK.Header.Set("X-Launcher-Token", "tok-skill")
 	rec2 := httptest.NewRecorder()
 	gw.srv.Handler.ServeHTTP(rec2, reqOK)
-	body := rec2.Body.String()
-	if rec2.Code != http.StatusOK || !strings.Contains(body, "battle-panel") || !strings.Contains(body, "SKILL.md") {
-		t.Fatalf("skill-prompt failed: status=%d body=%s", rec2.Code, body)
+	if rec2.Code != http.StatusOK {
+		t.Fatalf("skill-prompt failed: status=%d body=%s", rec2.Code, rec2.Body.String())
+	}
+	var ptrResp struct {
+		OK                 bool   `json:"ok"`
+		Kind               string `json:"kind"`
+		Prompt             string `json:"prompt"`
+		SkillPath          string `json:"skill_path"`
+		ArenaSkillPath     string `json:"arena_skill_path"`
+		LauncherConfigPath string `json:"launcher_config_path"`
+		PortableRoot       string `json:"portable_root"`
+		WorkspaceDir       string `json:"workspace_dir"`
+		DataDir            string `json:"data_dir"`
+		PythonExe          string `json:"python_exe"`
+	}
+	if err := json.Unmarshal(rec2.Body.Bytes(), &ptrResp); err != nil {
+		t.Fatalf("unmarshal pointer resp failed: %v body=%s", err, rec2.Body.String())
+	}
+	if !ptrResp.OK || ptrResp.Kind != "pointer" {
+		t.Fatalf("expected ok pointer resp, got %+v", ptrResp)
+	}
+	for _, want := range []string{"state/launcher.json", "battle-panel/SKILL.md", "agent-arena/SKILL.md", "references/"} {
+		if !strings.Contains(ptrResp.Prompt, want) {
+			t.Fatalf("pointer prompt missing %q: %s", want, ptrResp.Prompt)
+		}
+	}
+	if strings.Contains(ptrResp.Prompt, "完整安装到你的本地技能库") || strings.Contains(ptrResp.Prompt, `\`) {
+		t.Fatalf("pointer prompt must not require full install or contain backslash: %s", ptrResp.Prompt)
 	}
 
-	// 2b. kind=migrate_data 应返回含 migrate-old-data.md 与 launcher.json 的老数据找回提示词
+	// 2b. kind=migrate_data 应返回含 migrate-old-data.md、launcher.json、state/demo_ws 且零反斜杠的老数据找回提示词
 	reqMig := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:8817/api/launcher/skill-prompt", strings.NewReader(`{"kind":"migrate_data","copy":false}`))
 	reqMig.Host = "127.0.0.1:8817"
 	reqMig.Header.Set("X-Launcher-Token", "tok-skill")
 	recMig := httptest.NewRecorder()
 	gw.srv.Handler.ServeHTTP(recMig, reqMig)
-	migBody := recMig.Body.String()
-	if recMig.Code != http.StatusOK || !strings.Contains(migBody, "migrate-old-data.md") || !strings.Contains(migBody, "launcher.json") {
-		t.Fatalf("migrate_data prompt failed: status=%d body=%s", recMig.Code, migBody)
+	if recMig.Code != http.StatusOK {
+		t.Fatalf("migrate_data prompt failed: status=%d body=%s", recMig.Code, recMig.Body.String())
+	}
+	var migResp struct {
+		OK        bool   `json:"ok"`
+		Kind      string `json:"kind"`
+		Prompt    string `json:"prompt"`
+		PythonExe string `json:"python_exe"`
+	}
+	if err := json.Unmarshal(recMig.Body.Bytes(), &migResp); err != nil {
+		t.Fatalf("unmarshal migrate resp failed: %v body=%s", err, recMig.Body.String())
+	}
+	for _, want := range []string{"examples/agent_skills/battle-panel/references/migrate-old-data.md", "launcher.json", "state/demo_ws", "--ws", "--data-dir", "--offline"} {
+		if !strings.Contains(migResp.Prompt, want) {
+			t.Fatalf("migrate_data prompt missing %q: %s", want, migResp.Prompt)
+		}
+	}
+	if strings.Contains(migResp.Prompt, `\`) {
+		t.Fatalf("migrate_data prompt must use forward slashes only: %s", migResp.Prompt)
+	}
+	if migResp.PythonExe != "" {
+		t.Fatalf("expected empty python_exe when runtime/python.exe absent, got %q", migResp.PythonExe)
 	}
 
 	// 3. 脱敏排障卡依然不能泄漏本机路径
@@ -398,7 +442,7 @@ func TestSkillPromptEndpointAndSetupHTML(t *testing.T) {
 		t.Fatalf("diag card must not leak local temp path: %s", rec3.Body.String())
 	}
 
-	// 4. /setup 页面不含未定义类名 .panel / var(--dim)，且包含 19 步与 skill-prompt / copyMigrateDataPrompt
+	// 4. /setup 页面不含未定义类名 .panel / var(--dim) / 旧 LLM API Key 文案，且包含 19 步与极轻门牌引导
 	reqSetup := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:8817/setup", nil)
 	reqSetup.Host = "127.0.0.1:8817"
 	rec4 := httptest.NewRecorder()
@@ -407,14 +451,99 @@ func TestSkillPromptEndpointAndSetupHTML(t *testing.T) {
 	if rec4.Code != http.StatusOK {
 		t.Fatalf("/setup status=%d", rec4.Code)
 	}
-	for _, bad := range []string{`class="panel"`, `var(--dim)`, `0 / 11`, `11 步`, `闲时自动休眠省内存（推荐默认开启）`} {
+	for _, bad := range []string{`class="panel"`, `var(--dim)`, `0 / 11`, `11 步`, `闲时自动休眠省内存（推荐默认开启）`, `AI 模型接口`, `填入 API Key 一键直出`, `一键复制 AI 自动安装提示词`, `完整安装到你的本地技能库`} {
 		if strings.Contains(html, bad) {
 			t.Fatalf("/setup HTML still contains legacy/broken token %q", bad)
 		}
 	}
-	for _, want := range []string{"0 / 19", "/api/launcher/skill-prompt", "copyMigrateDataPrompt", "prefIdleSleep", "prefAutoDaily", "闲时自动休眠省内存（默认关闭）", "btnOnlineUpdate", "applyOnlineHotfix", "/api/launcher/update/apply", "在线检查并一键热更"} {
+	for _, want := range []string{"0 / 19", "/api/launcher/skill-prompt", "copyMigrateDataPrompt", "prefIdleSleep", "prefAutoDaily", "闲时自动休眠省内存（默认关闭）", "btnOnlineUpdate", "applyOnlineHotfix", "/api/launcher/update/apply", "在线检查并一键热更", "免配大模型 API Key", "HANA / Claude Code / Codex / Workbuddy / 豆包", "复制极轻口头唤醒门牌提示词", "state/launcher.json", "fuyao.aicubes.cn"} {
 		if !strings.Contains(html, want) {
 			t.Fatalf("/setup HTML missing expected token %q", want)
+		}
+	}
+}
+
+func TestSkillPromptSlashPathsWithChineseSpacesAndPortablePython(t *testing.T) {
+	portableRoot := filepath.Join(t.TempDir(), "测试 用户", "Battle Panel 便携版")
+	pyPath := filepath.Join(portableRoot, "runtime", "python.exe")
+	skillPath := filepath.Join(portableRoot, "app", "examples", "agent_skills", "battle-panel", "SKILL.md")
+	if err := os.MkdirAll(filepath.Dir(pyPath), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(pyPath, []byte("MZ"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Dir(skillPath), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(skillPath, []byte("# battle-panel\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	cfg := DefaultLauncherConfig()
+	rt := NewAppRuntime(portableRoot, 8818, "tok-cn", cfg, nil)
+	gw := NewGatewayServer(rt)
+	expectedRootSlash := strings.ReplaceAll(filepath.ToSlash(filepath.Clean(portableRoot)), "\\", "/")
+	expectedPySlash := expectedRootSlash + "/runtime/python.exe"
+
+	for _, tc := range []struct {
+		name string
+		body string
+	}{
+		{name: "pointer", body: `{"kind":"pointer","copy":false}`},
+		{name: "migrate_data", body: `{"kind":"migrate_data","copy":false}`},
+	} {
+		req := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:8818/api/launcher/skill-prompt", strings.NewReader(tc.body))
+		req.Host = "127.0.0.1:8818"
+		req.Header.Set("X-Launcher-Token", "tok-cn")
+		rec := httptest.NewRecorder()
+		gw.srv.Handler.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("%s failed: status=%d body=%s", tc.name, rec.Code, rec.Body.String())
+		}
+		var resp struct {
+			OK                 bool   `json:"ok"`
+			Prompt             string `json:"prompt"`
+			SkillPath          string `json:"skill_path"`
+			ArenaSkillPath     string `json:"arena_skill_path"`
+			LauncherConfigPath string `json:"launcher_config_path"`
+			PortableRoot       string `json:"portable_root"`
+			WorkspaceDir       string `json:"workspace_dir"`
+			DataDir            string `json:"data_dir"`
+			PythonExe          string `json:"python_exe"`
+		}
+		if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+			t.Fatalf("%s unmarshal failed: %v", tc.name, err)
+		}
+		fields := map[string]string{
+			"prompt":               resp.Prompt,
+			"skill_path":           resp.SkillPath,
+			"arena_skill_path":     resp.ArenaSkillPath,
+			"launcher_config_path": resp.LauncherConfigPath,
+			"portable_root":        resp.PortableRoot,
+			"workspace_dir":        resp.WorkspaceDir,
+			"data_dir":             resp.DataDir,
+			"python_exe":           resp.PythonExe,
+		}
+		for k, v := range fields {
+			if strings.Contains(v, `\`) {
+				t.Fatalf("%s field %s must not contain backslash: %q", tc.name, k, v)
+			}
+			if !strings.Contains(v, "测试 用户/Battle Panel 便携版") {
+				t.Fatalf("%s field %s missing normalized Chinese/space path: %q", tc.name, k, v)
+			}
+		}
+		if resp.PythonExe != expectedPySlash {
+			t.Fatalf("%s python_exe mismatch: got %q want %q", tc.name, resp.PythonExe, expectedPySlash)
+		}
+		if tc.name == "migrate_data" {
+			if !strings.Contains(resp.Prompt, `"`+expectedPySlash+`"`) {
+				t.Fatalf("migrate_data prompt must explicitly include quoted portable python path %q, got:\n%s", expectedPySlash, resp.Prompt)
+			}
+			wantArgs := `--ws "` + expectedRootSlash + `" --data-dir "` + expectedRootSlash + `/data" --offline`
+			if !strings.Contains(resp.Prompt, wantArgs) {
+				t.Fatalf("migrate_data prompt must explicitly include %q, got:\n%s", wantArgs, resp.Prompt)
+			}
 		}
 	}
 }
