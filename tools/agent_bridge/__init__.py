@@ -1,0 +1,101 @@
+# -*- coding: utf-8 -*-
+"""tools/agent_bridge · 无 API 订阅制 AI 宿主桥接底座。"""
+from __future__ import annotations
+
+from tools.agent_bridge._common import (
+    AgentBridgeError,
+    resolve_python_exe,
+    resolve_runtime_port,
+    to_posix_path,
+)
+from tools.agent_bridge.commit import (
+    BP_ENVELOPE_RE,
+    clean_model_output,
+    commit_run_output,
+    compute_file_sha256,
+    format_bp_envelope,
+    parse_bp_envelope,
+    validate_task_output,
+)
+from tools.agent_bridge.hosts import (
+    HOST_PRIORITY,
+    HOST_SPECS,
+    detect_hosts,
+    load_host_preferences,
+    probe_host,
+    resolve_active_host,
+    resolve_host_config_path,
+    save_host_preferences,
+)
+from tools.agent_bridge.locator import (
+    inspect_thin_locators,
+    install_thin_locator,
+    remove_thin_locator,
+    resolve_locator_dir,
+)
+from tools.agent_bridge.policies import (
+    TASK_POLICIES,
+    TaskPolicy,
+    assert_commit_path_allowed,
+    check_host_admission,
+    get_task_policy,
+    resolve_task_target,
+)
+from tools.agent_bridge.runner import (
+    CliSubprocessAdapter,
+    ClipboardManualAdapter,
+    HanaAdapter,
+    LocalWatchAdapter,
+    build_cli_command,
+    build_task_markdown,
+    cancel_run,
+    create_and_dispatch_run,
+    gc_old_runs,
+    get_run_status,
+    list_runs,
+    resolve_runs_dir,
+)
+
+__all__ = [
+    "AgentBridgeError",
+    "BP_ENVELOPE_RE",
+    "CliSubprocessAdapter",
+    "ClipboardManualAdapter",
+    "HOST_PRIORITY",
+    "HOST_SPECS",
+    "HanaAdapter",
+    "LocalWatchAdapter",
+    "TASK_POLICIES",
+    "TaskPolicy",
+    "assert_commit_path_allowed",
+    "build_cli_command",
+    "build_task_markdown",
+    "cancel_run",
+    "check_host_admission",
+    "clean_model_output",
+    "commit_run_output",
+    "compute_file_sha256",
+    "create_and_dispatch_run",
+    "detect_hosts",
+    "format_bp_envelope",
+    "gc_old_runs",
+    "get_run_status",
+    "get_task_policy",
+    "inspect_thin_locators",
+    "install_thin_locator",
+    "list_runs",
+    "load_host_preferences",
+    "parse_bp_envelope",
+    "probe_host",
+    "remove_thin_locator",
+    "resolve_active_host",
+    "resolve_host_config_path",
+    "resolve_locator_dir",
+    "resolve_python_exe",
+    "resolve_runs_dir",
+    "resolve_runtime_port",
+    "resolve_task_target",
+    "save_host_preferences",
+    "to_posix_path",
+    "validate_task_output",
+]

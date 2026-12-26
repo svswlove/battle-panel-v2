@@ -45,6 +45,6 @@
      "<PythonExe>" -X utf8 "<PortableRoot>\app\tools\bootstrap_standalone.py" --ws "<TargetWs>" --data-dir "<TargetData>" --offline
      ```
    - 这一步会自动为老版 `track_pool.db::sentiment` 幂等补齐 `zt_ever` 等 6 列、初始化快讯库与垫片、生成离线估值页与 `ops_status.json`，确保新版全 19 插件零报错开箱。
-2. **顺手安装 `battle-panel` 技能**：若当前 Agent 本地尚未安装 `battle-panel` 技能，按 `SKILL.md` 第 1 节一并复制安装并写入 `workspace.json`（记录最新 `<TargetWs>` 与 `<TargetData>`）。
+2. **内置权威技能免全量复制**：`battle-panel` 已随面板内置热更新，无需再将整个目录复制到全局 skills 或手写 `workspace.json`；如用户需要在外部宿主对话中快速唤起，可在面板设置中按需安装极轻门牌（`SKILL.md` <= 30 行 + 3 行 `locator.json` 指向 `state/launcher.json` 与面板端口）。
 3. **向用户回报**：清晰列出找到的旧数据包路径、总体积、最新交易日与已完成的底座自愈项，提示用户：
    > ✅ 旧数据包已安全迁移并完成新版底座自愈！现在切回 BattlePanel 引导窗口，页面会自动识别并亮起绿色就绪横幅，直接点击「进入作战面板 →」即可看盘（原旧目录文件未被删除）。

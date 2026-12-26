@@ -5,12 +5,11 @@
 
 ## 1. 两种交付模式（按 Agent 能力自动选择）
 
-1. **本地 Agent 模式（Workbuddy / Cursor / Claude Code / Antigravity 等可读写本地文件）**：
-   - 直接按 §2 与 §3 原子写入 `<DataDir>/panel_v2/real_ledger/ledger.json`；
-   - 按 §4 先备份再同步 `<DataDir>/panel/watchlist.json` 的锁定「持仓」分组 `stock_holdings`；
-   - 完成后告知用户刷新自选池或 K 线页即可看到持仓、实盘成本线与历史 `B/S` 点。
-2. **网页 AI 模式（ChatGPT / Claude.ai / DeepSeek 网页版等无本地写权限）**：
-   - 直接输出符合 §5 结构的**标准 JSON 代码块**；
+1. **本地工单模式（Tier 1/2：HANA / Claude Code / Codex / Gemini CLI / Workbuddy / Cursor）**：
+   - 将符合 §5 结构的标准 JSON 写入工单沙箱 `<run_dir>/output/draft.json`（UTF-8 无 BOM），**不要直接覆写** `<DataDir>/panel_v2/real_ledger/ledger.json`；
+   - 由面板前端预览确认后再合并入库并同步锁定「持仓」分组 `stock_holdings`。
+2. **网页 AI 模式（Tier 3：豆包 / ChatGPT / Claude.ai / DeepSeek 网页版等无本地写权限）**：
+   - 直接输出符合 §5 结构的**标准 JSON 代码块**（如在工单剪贴板模式下请保留首尾 `<!-- BP-RUN:... -->` 信封）；
    - 提示用户复制到 BattlePanel 自选池顶栏 **「📥 识股 / 交割单」** 弹窗中一键粘贴解析入库。
 
 ## 2. 股票代码校验与防幻觉规则

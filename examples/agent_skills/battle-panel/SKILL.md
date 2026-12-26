@@ -1,59 +1,40 @@
 ---
 name: battle-panel
-description: BattlePanel 作战面板 v2 官方协作技能。支持将本技能一键自动安装到 AI Agent 本地技能库、自动全盘找回并绑定旧版数据包、读取本地真实行情数据生成报纸级每日复盘（或无损接入自有复盘）、以及维护概念与催化四分区总表与概况。
+description: BattlePanel 作战面板 v2 内置只读权威协作契约。面向订阅制 AI 宿主（Tier 1: HANA / Claude Code / Codex / Gemini CLI；Tier 2: Workbuddy/Cursor；Tier 3: 豆包/网页端），按工单路径直读命中章节并输出至沙箱 output/ 目录，由面板提交闸门校验并原子落盘。
 ---
 
-# BattlePanel 作战面板 · 渐进式 AI 协作技能
+# BattlePanel 作战面板 · 内置只读权威协作契约
 
-> 本技能采用**渐进式披露（Progressive Disclosure）**设计：平时只需保留本入口文件，命中具体任务时再按需读取 `references/` 下对应单文件，不浪费上下文。适用于 Claude Code、Cursor、Antigravity、Windsurf、Codex 等任意可读写本地文件的 AI Agent。
+> 本目录随 BattlePanel 面板热更新**整体只读内置**，是唯一权威契约源（Single Source of Truth）。采用**渐进式披露（Progressive Disclosure）**：按工单 `task.md` 指引只读取命中的 `references/` 单文件，不浪费上下文。
 
-## 1. 自动安装与工作区绑定 SOP（收到安装提示词时立即执行）
+## 1. 内置只读权威源与工单直读规范（已废弃全量复制）
 
-当用户让你「安装本技能」或直接粘贴了 BattlePanel 引导页的自动安装提示词时，按以下 4 步一次性完成，无需向用户反问基础路径：
-
-1. **确定工作区与数据目录**：
-   - 优先使用用户提示词中给出的 `工作区目录 (<WorkspaceDir>)` 与 `数据目录 (<DataDir>)`；
-   - 若未显式给出，先检查 `<Root>/state/launcher.json`（若存在则直接读取其中的工作区/数据目录配置）；否则从本 `SKILL.md` 路径向上推导（若位于 `<Root>/app/examples/agent_skills/battle-panel/SKILL.md`，则 `<WorkspaceDir> = <Root>`、`<DataDir> = <Root>/data`）。
-2. **自动检测当前 Agent 环境并完整复制本技能目录**（含 `SKILL.md` 与 `references/` 全部参考文件）：
-   - **Claude Code**：优先安装到 `~/.claude/skills/battle-panel/`（若无全局写权限则安装到当前工作区 `.claude/skills/battle-panel/`）
-   - **Antigravity**：优先安装到 `~/.gemini/config/skills/battle-panel/`（或当前工作区 `.agents/skills/battle-panel/`）
-   - **Cursor**：复制到 `.cursor/skills/battle-panel/`，并在 `.cursor/rules/battle-panel.mdc` 写入一条轻量规则（声明当用户提及复盘、概念追踪或 BattlePanel 时读取 `.cursor/skills/battle-panel/SKILL.md`）
-   - **Codex / Windsurf / 其他通用 Agent**：复制到 `.agents/skills/battle-panel/`（若当前项目根目录存在 `AGENTS.md`，可提示用户或按授权追加一行技能路径指针）
-3. **写入工作区绑定文件 `workspace.json`**：
-   - 在**已安装的技能目录**内新建 `workspace.json`（UTF-8 无 BOM），写入：
-     ```json
-     {
-       "workspace_dir": "<WorkspaceDir>",
-       "data_dir": "<DataDir>",
-       "updated_at": "<YYYY-MM-DD>"
-     }
-     ```
-   - 以后无论用户在任何目录开启新对话，先读同目录下的 `workspace.json` 即可直接定位面板数据与文档目录。
-4. **安装自检并回报用户**：
-   - 确认目标目录下 `SKILL.md` 与 `references/daily-review.md`、`references/concept-tracker.md`、`references/data-sources.md`、`references/migrate-old-data.md`、`references/real-ledger-import.md` 全部就位；
-   - 读取 `<DataDir>/panel/amv_regime_latest.json`（若存在）检查最新交易日，向用户输出一句简洁确认：
-     > ✅ `battle-panel` 技能已自动安装完成并绑定数据目录 `<DataDir>`（当前最新数据日期：`YYYY-MM-DD`）。随时对我说「写今天复盘」「接入我的复盘」「导入持仓/交割单」或「更新概念追踪」即可！
+- **无需再把本目录完整复制到全局 skills，也无需新建手写 `workspace.json`**：
+  - BattlePanel 通过 `TaskRun` 工单（`<DataDir>/panel_v2/agent_runs/<run_id>/task.md`）动态注入所有路径（统一 POSIX 正斜杠）与本机便携 Python 绝对路径；
+  - 外部宿主按 `task.md` 中列出的只读路径**直读**本文件及命中章节即可，规则随面板热更新永不漂移；
+  - 若希望在日常对话中快速唤起，可由用户显式在面板点击安装极轻门牌（`SKILL.md` <= 30 行 + 3 行 `locator.json` 指向 `state/launcher.json` 与面板端口），零业务正文副本；
+  - 历史遗留的旧版 `workspace.json` 仅作只读兼容参考，不再写入或依赖。
+- **沙箱输出纪律**：执行面板工单时，仅允许写入工单指定的 `<run_dir>/output/` 文件（如 `draft.md`、`draft.json`、可选 `alert_drafts.json`），交由面板提交闸门执行信封校验、结构熔断、乐观锁比对与 `os.replace` 原子落盘。
 
 ---
 
 ## 2. 渐进式披露 · 按需加载路由表
 
-> **重要**：执行日常任务时，**只读取下表命中的 reference 文件**，不要一次性把所有参考文件全读进上下文。
+> **重要**：执行任务时，**只读取下表命中的 reference 文件**，不要一次性把所有参考文件全读进上下文。
 
-| 用户意图 | 按需读取的参考文件 | 输出落点 |
-|---|---|---|
-| **写每日复盘** / **把用户自有复盘接入面板** | `references/daily-review.md` + `references/data-sources.md` | `<WorkspaceDir>/夏天-activity/每日复盘/日复盘 YYYY-MM-DD.md`（可选联动：`<DataDir>/panel_v2/review/alert_drafts_latest.json`） |
-| **识图/粘贴导入持仓、交割单或股票列表** | `references/real-ledger-import.md` | `<DataDir>/panel_v2/real_ledger/ledger.json` + `<DataDir>/panel/watchlist.json`（网页 AI 则输出标准 JSON） |
-| **更新概念追踪总表** / **新增或归档概念** / **写概念概况** | `references/concept-tracker.md` + `references/data-sources.md` | `<WorkspaceDir>/夏天-activity/概念追踪/概念与催化总表.md` 及 `{概念名}/概况.md` |
-| **找回电脑里的旧版数据包并自动迁移/绑定** | `references/migrate-old-data.md` | `<PortableRoot>/data/` 与 `<PortableRoot>/state/launcher.json` |
-| **仅查询今日盘面 / 主线 / 选股 / 情绪 / 快讯数据** | 仅 `references/data-sources.md` | 直接在对话中回答（只读不写盘） |
-
-若同目录存在 `workspace.json`，先读取它获取 `<WorkspaceDir>` 与 `<DataDir>`；否则优先查 `<Root>/state/launcher.json`，再回退当前便携包目录。
+| 任务类型 / 意图 | 允许宿主层级 | 按需读取的参考文件 | 工单产物与最终落点 |
+|---|---|---|---|
+| `daily_review`：写每日复盘 / 接入自有复盘 | Tier 1 / 2 / 3 | `references/daily-review.md` + `references/data-sources.md` | 工单 `output/draft.md` → `<WorkspaceDir>/夏天-activity/每日复盘/日复盘 YYYY-MM-DD.md`（可选 `output/alert_drafts.json` → `panel_v2/review/alert_drafts_latest.json`） |
+| `concept_master`：更新概念追踪全量总表 | **仅限 Tier 1 / 2（需本地 FS）** | `references/concept-tracker.md` + `references/data-sources.md` | 工单 `output/draft.md` → `<WorkspaceDir>/夏天-activity/概念追踪/概念与催化总表.md`（Tier 3 硬拦截 `TIER_NOT_SUPPORTED`） |
+| `concept_card`：新增/更新单概念概况卡 | Tier 1 / 2 / 3 | `references/concept-tracker.md` + `references/data-sources.md` | 工单 `output/draft.md` → `<WorkspaceDir>/夏天-activity/概念追踪/{概念名}/概况.md` |
+| `stock_deep` / `quick_ask`：个股报告 / 随手问 | Tier 1 / 2 / 3 | `references/data-sources.md` | 仅留存工单 `output/` 或剪贴板，**严禁写入** `每日复盘/` 或 `概念追踪/` |
+| `ledger_extract`：持仓/交割单结构化提取 | Tier 1 / 2 / 3 | `references/real-ledger-import.md` | 工单 `output/draft.json`（或剪贴板 JSON 块）供前端预览确认，不自动覆写 `ledger.json` |
+| **找回旧版数据包并安全迁移/绑定** | Tier 1 / 2 | `references/migrate-old-data.md` | `<PortableRoot>/data/` 与 `<PortableRoot>/state/launcher.json` |
 
 ---
 
 ## 3. 全局三条铁律（所有任务必须严守）
 
 1. **严禁编造数字**：所有涨跌幅、成交额、连板数、分数、仓位上限必须来自 `<DataDir>` 真实文件或本地 HTTP 接口；读不到的字段一律写 `—`，绝不臆测补齐。
-2. **严格遵守白名单落盘、不碰生产库**：只允许以 **UTF-8 无 BOM** 写入 `<WorkspaceDir>/夏天-activity/每日复盘/` 与 `<WorkspaceDir>/夏天-activity/概念追踪/` 下的 Markdown 文件，以及 3 处白名单联动 JSON：`<DataDir>/panel_v2/review/alert_drafts_latest.json`（复盘盯盘草案 ≤3 条）、`<DataDir>/panel_v2/real_ledger/ledger.json`（只读真实账本）与 `<DataDir>/panel/watchlist.json`（仅按 `real-ledger-import.md` 写前备份并同步持仓/自选）；严禁修改 `<DataDir>/*.db` 或其他 `<DataDir>/panel/*.json`。
-3. **增量维护、保留手工记录**：更新 `概念与催化总表.md` 时先读原文再增量更新，保留用户手工维护的条目；退潮概念移入 `## 已归档`，不要无故清空。
+2. **仅写工单 `output/`、严禁直碰生产库**：执行工单时只允许以 **UTF-8 无 BOM** 写入 `<run_dir>/output/`（由面板提交闸门校验并原子写入生产目标路径）；严禁直接修改 `<DataDir>/*.db` 或 `<DataDir>/panel/*.json`。
+3. **增量维护、防内容暴跌**：更新 `概念与催化总表.md` 时先读工单 `input/baseline.md` 或原总表增量维护，完整保留四分区二级标题与用户手工记录；若有效行数较原稿暴跌超过 40% 将触发熔断拦截。

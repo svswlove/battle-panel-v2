@@ -1,6 +1,6 @@
 # 每日复盘契约与自有复盘接入规范
 
-> **唯一权威契约源（Single Source of Truth）**：本文件是 BattlePanel 每日复盘内容骨架、报纸卡片语法糖、排版纪律与用户两池排雷口径的**唯一权威规范**。面板内「✨ AI 复盘 / 提示词」工坊（`/api/ai/review/prompt` 与 API 直出）以及外部 AI Agent 均实时读取本文件，后续规则升级只需更新此处，全链路自动同步。
+> **唯一权威契约源（Single Source of Truth）**：本文件是 BattlePanel 每日复盘内容骨架、报纸卡片语法糖、排版纪律与用户两池排雷口径的**唯一权威规范**。面板已切换为无 API 订阅制宿主桥接模式，所有宿主（Tier 1: HANA / Claude Code / Codex / Gemini CLI；Tier 2: Workbuddy/Cursor；Tier 3: 豆包/网页端）均按工单直读本文件，后续规则升级只需更新此处，全链路自动同步。
 > 仅在执行「生成每日复盘」或「接入用户自有复盘」时读取本文件。数据源路径请配合阅读 `references/data-sources.md`。
 
 ## 0. AI 复盘六要素核心契约
@@ -40,7 +40,7 @@
   - 正确示例：`日复盘 2026-12-13.md`
   - `日复盘` 与日期之间**必须恰好一个半角空格 `\x20`**（严禁两个空格、全角空格、下划线或连字符）。
   - 后缀必须小写 `.md`，编码必须 **UTF-8 无 BOM**。
-- **刷新节流**：通过面板「✨ AI 复盘」API 一键直出时自动触发 `0ms` 即时刷新；外部 Agent 或手工新建/重命名文件后，面板目录扫描有最多 **30 秒**节流；修改已有文件内容后保存即刻生效。
+- **刷新与落盘闸门**：通过面板工单沙箱执行时，Agent 仅将完整正文写入 `<run_dir>/output/draft.md`（网页端回填时保留首尾 `<!-- BP-RUN:... -->` 防串台信封），由面板提交闸门完成报头校验、`base_sha256` 乐观锁比对与 `os.replace` 原子写入正式目录；外部手工新建/重命名文件后，面板目录扫描最多有 **30 秒**节流。
 
 ### 1.1 同日已有正式复盘防覆盖守卫
 
@@ -104,11 +104,11 @@ BattlePanel 的默认「纸面」视图（`/api/review.md?paper=1`）会自动�
    - `## 一、主线雷达与今日攻防`（`0AMV v3` 宏主题周期 + T+0 攻防板块表 + 分点判断）
    - `## 二、消息面与认账检验`（认账胶囊卡列表）
    - `## 三、持仓与当日选股池体检及明日盯盘`（仅查用户持仓池+当日选股池 + `⭐` 核心开关）
-4. 写入 `<WorkspaceDir>/夏天-activity/每日复盘/日复盘 YYYY-MM-DD.md`，提示用户刷新「复盘」页即可查看。
+4. 本地工单模式将正文以 UTF-8 无 BOM 写入 `<run_dir>/output/draft.md`（由面板提交闸门校验 `# 日复盘 YYYY-MM-DD` 报头与 `base_sha256` 后原子落盘至 `<WorkspaceDir>/夏天-activity/每日复盘/日复盘 YYYY-MM-DD.md`）；网页端剪贴板模式请原样保留首尾 `<!-- BP-RUN:... -->` 信封并粘贴回面板确认。
 
 ## 6. 复盘 → 预警台半自动联动（可选）
 
-如果用户在复盘中明确了次日盯盘关键位，可将 **最多 3 条**预警草案写入 `<DataDir>/panel_v2/review/alert_drafts_latest.json`（**不要**直接修改 `data/panel/alert_plan_persistent.json`）：
+如果用户在复盘中明确了次日盯盘关键位，可将 **最多 3 条**预警草案写入工单 `<run_dir>/output/alert_drafts.json`（提交闸门会原子同步至 `<DataDir>/panel_v2/review/alert_drafts_latest.json`；**不要**直接修改 `data/panel/alert_plan_persistent.json`）：
 
 ```json
 {
