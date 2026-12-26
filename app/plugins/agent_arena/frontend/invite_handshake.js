@@ -3,6 +3,7 @@ import { esc } from '../../../web/shared/format.js';
 import { CHIBI_SKINS, renderPetAvatarImg, resolveChibiSkinId } from './companion_sprites.js?v=0.9.2';
 import { labelOfThemeColor, renderChibiSkinGallery, themeColorClass } from './pixel_avatar.js?v=0.9.2';
 import { copyArenaText, emitArenaToast } from './spectate_handshake.js?v=0.9.2';
+import { normalizeHostTier, renderAutoWakeControlRow, renderHostTierSelector, renderWebAiCapabilityCard } from './host_guard.js?v=0.9.2';
 
 function fmtClock(sec) {
   const s = Math.max(0, Math.floor(Number(sec || 0)));
@@ -38,12 +39,28 @@ export function renderPendingInvitesBar(state) {
 }
 
 export function renderInviteHandshakeModal(modal, state = null) {
+  const hostTier = normalizeHostTier(modal?.hostTier || 'full_local');
   const isRotate = modal?.mode === 'rotate';
   const stage = String(modal?.stage || 'waiting');
   const inv = modal?.invite || {};
   const seat = modal?.connectedSeat || null;
   const aid = seat?.agent_id || inv.agent_id || modal?.agentId || '';
   const name = seat?.name || inv.name || modal?.agentName || aid || 'AI 伙伴';
+  if (!isRotate && hostTier === 'web_ai') {
+    return `
+      <div class="aa-modal" data-aa-invite-modal="web-ai">
+        <div class="aa-card-hd">
+          <h3 class="aa-card-t">${esc(modal?.title || '💌 新伙伴配对握手大厅')}</h3>
+          <button type="button" class="aa-btn mini" data-aa-act="close-modal" aria-label="关闭弹窗">✕</button>
+        </div>
+        ${renderHostTierSelector(hostTier, { compact: true })}
+        ${renderWebAiCapabilityCard()}
+        <div class="aa-form-row" style="justify-content:flex-end;margin-top:4px">
+          <button type="button" class="aa-btn" data-aa-act="close-modal">关闭</button>
+        </div>
+      </div>
+    `;
+  }
   const elapsed = Math.max(0, Math.floor(((modal?.nowMs || Date.now()) - (modal?.startedMs || Date.now())) / 1000));
   const ttlRem = Number(inv.ttl_remaining_sec ?? modal?.ttlRemainingSec ?? 0);
   const isConn = stage === 'connected';
@@ -157,6 +174,8 @@ export function renderInviteHandshakeModal(modal, state = null) {
         <h3 class="aa-card-t">${esc(modal?.title || (isRotate ? '🔑 重发接入密钥 · 等待重连' : '💌 新伙伴配对握手大厅'))}</h3>
         <button type="button" class="aa-btn mini" data-aa-act="close-modal" aria-label="关闭弹窗">✕</button>
       </div>
+      ${renderHostTierSelector(hostTier, { compact: true })}
+      ${hostTier === 'local_manual' ? renderAutoWakeControlRow(hostTier, { idPrefix: 'aa-inv-hs' }) : ''}
       <div class="aa-hs-radar ${radarCls}" role="status" aria-live="polite">
         <div class="aa-hs-beacon" aria-hidden="true"><span class="aa-hs-ring"></span><span class="aa-hs-dot"></span></div>
         <div class="aa-hs-txt">
@@ -296,24 +315,31 @@ export async function cancelInviteById(card, inviteId) {
 
 export async function copyOnboardCommandFromModal(card) {
   const m = card._modal;
-  const prompt = m?.invite?.onboard_prompt || `python .agents/skills/agent-arena-${m?.connectedSeat?.agent_id || m?.agentId || ''}/scripts/arena_client.py onboard start`;
+  const prompt = m?.invite?.onboard_prompt || m?.invite?.onboard_cmd || `python examples/agent_skills/agent-arena/scripts/arena_client.py --seat-dir "${m?.invite?.seat_dir || ''}" onboard start`;
   const ok = await copyArenaText(prompt);
   emitArenaToast(ok ? '🎯 已复制新手 4 关靶场指令，粘贴给 Agent 即可闯关！' : '复制失败，请手动执行 onboard start');
 }
 
 export async function submitRecruitInviteForm(card, fd) {
+  const hostTier = normalizeHostTier(card._hostTier || card._modal?.hostTier || 'full_local');
+  const rawWt = String(fd.get('wake_transport') || 'inbox_only');
+  const wake_transport = hostTier === 'full_local'
+    ? (fd.get('auto_wake_enabled') !== null ? (rawWt === 'inbox_only' ? 'bound_session' : rawWt) : 'inbox_only')
+    : 'inbox_only';
   const payload = {
     agent_id: String(fd.get('agent_id') || '').trim().toLowerCase(),
     name: String(fd.get('name') || '').trim(),
     style_profile: String(fd.get('style_profile') || 'balanced'),
     onboarding_mode: String(fd.get('onboarding_mode') || 'standard'),
+    scope: String(fd.get('scope') || 'full_trade'),
+    wake_transport,
     theme_color: String(fd.get('theme_color') || '').trim(),
     chibi_skin: String(fd.get('chibi_skin') || '').trim(),
     ap_daily_budget: Number(fd.get('ap_daily_budget') || 8),
   };
   const res = await card._ctx.api.post('/invites', payload);
   card._modal = {
-    kind: 'invite-handshake', mode: 'invite', stage: 'waiting', copied: false,
+    kind: 'invite-handshake', mode: 'invite', stage: 'waiting', copied: false, hostTier,
     invite: res?.invite || {}, inviteId: res?.invite?.invite_id || '',
     inviteSkin: res?.invite?.chibi_skin || payload.chibi_skin || '',
     agentId: payload.agent_id, agentName: payload.name,
@@ -328,10 +354,11 @@ export async function submitRecruitInviteForm(card, fd) {
 
 export async function startRotateTokenHandshake(card) {
   if (!card._activeId) return;
+  const hostTier = normalizeHostTier(card._hostTier || card._modal?.hostTier || 'full_local');
   const prevSeat = card._state?.seat || {};
   const res = await card._ctx.api.post(`/seats/${encodeURIComponent(card._activeId)}/token`, { rotate: true });
   card._modal = {
-    kind: 'invite-handshake', mode: 'rotate', stage: 'waiting', copied: false,
+    kind: 'invite-handshake', mode: 'rotate', stage: 'waiting', copied: false, hostTier,
     agentId: res?.seat?.agent_id || card._activeId, agentName: res?.seat?.name || prevSeat.name || card._activeId,
     prevLastSeen: prevSeat.last_seen_at || '', prevEpoch: Number(prevSeat.session_epoch || 0),
     title: '🔑 已重发接入密钥 · 等待 Agent 重连握手', text: res?.invite_prompt || '',
@@ -371,6 +398,7 @@ export async function handleInviteAction(card, act, actBtn) {
     const isDead = stage === 'expired' || stage === 'cancelled';
     card._modal = {
       kind: 'invite-handshake', mode: 'invite', stage, copied: Boolean(prev?.copied),
+      hostTier: normalizeHostTier(card._hostTier || prev?.hostTier || 'full_local'),
       invite: inv, inviteId: inv.invite_id || iid, inviteSkin: inv.chibi_skin || '',
       agentId: inv.agent_id || '', agentName: inv.name || '',
       connectedSeat: stage === 'connected' ? (res?.seat || inv.seat || null) : null,

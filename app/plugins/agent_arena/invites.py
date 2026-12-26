@@ -19,6 +19,7 @@ _AV = load_sibling_module(__file__, __package__ or "", "agent_arena", "avatar_sp
 _OB = load_sibling_module(__file__, __package__ or "", "agent_arena", "onboard_meta")
 _LIFE = load_sibling_module(__file__, __package__ or "", "agent_arena", "seat_lifecycle")
 _SKINS = load_sibling_module(__file__, __package__ or "", "agent_arena", "skin_packs")
+_SEAT_PATHS = load_sibling_module(__file__, __package__ or "", "agent_arena", "seat_paths")
 
 DEFAULT_INVITE_TTL_S = 1800  # 30 分钟
 TERMINAL_RETAIN_S = 86400    # 终态票据保留 24 小时供前端轮询确认
@@ -36,6 +37,7 @@ class CreateInviteBody(BaseModel):
     chibi_skin: str = Field(default="")
     avatar: Any = Field(default=None)
     onboarding_mode: str = Field(default="standard")
+    scope: str = Field(default="full_trade")
     ttl_seconds: int = Field(default=DEFAULT_INVITE_TTL_S, ge=60, le=86400)
 
 
@@ -107,16 +109,16 @@ def _public_invite(inv: dict[str, Any], *, now_ts: float, seat: dict[str, Any] |
         "CANCELLED": "cancelled",
     }
     aid = str(out.get("agent_id") or "")
-    skill_dir = str(out.get("skill_dir") or f".agents/skills/agent-arena-{aid}")
+    cli_base = _SEAT_PATHS.build_arena_cli_cmd(out)
     out["stage"] = stage_map.get(st, "waiting")
     out["elapsed_sec"] = elapsed
     out["ttl_remaining_sec"] = ttl_rem
     out["is_expired"] = st == "EXPIRED"
     out["is_active"] = st in ACTIVE_INVITE_STATUSES
-    out["onboard_cmd"] = f"python {skill_dir}/scripts/arena_client.py onboard start"
+    out["onboard_cmd"] = f"{cli_base} onboard start"
     out["onboard_prompt"] = (
         f"请继续执行新手 4 关实操靶场（零污染隔离沙箱，绝不影响正式账本）：\n"
-        f"```bash\npython {skill_dir}/scripts/arena_client.py onboard start\n```\n"
+        f"```bash\n{cli_base} onboard start\n```\n"
         f"按返回的 `next_stage` 依次完成 4 关演练与 `--selftest` 自检。"
     )
     if seat is not None:
@@ -152,6 +154,7 @@ def create_pending_invite(
     chibi_skin: str = "",
     avatar: Any = None,
     onboarding_mode: str = "standard",
+    scope: str = "full_trade",
     ttl_seconds: int = DEFAULT_INVITE_TTL_S,
     sim_base_dir: Path | None = None,
 ) -> dict[str, Any]:
@@ -163,6 +166,9 @@ def create_pending_invite(
     wt = str(wake_transport or "inbox_only").strip().lower()
     if wt not in _STORE.VALID_WAKE_TRANSPORTS:
         raise ValueError(f"不支持的 wake_transport: {wt!r}")
+    sc = str(scope or "full_trade").strip().lower()
+    if sc not in _STORE.VALID_SEAT_SCOPES:
+        raise ValueError(f"不支持的 scope: {scope!r}")
     ob_mode = _OB.normalize_onboarding_mode(onboarding_mode)
     ttl_s = max(60, min(86400, int(ttl_seconds or DEFAULT_INVITE_TTL_S)))
     raw_token = _STORE.generate_token()
@@ -201,6 +207,8 @@ def create_pending_invite(
             "name": str(name or aid).strip()[:48] or aid,
             "style_profile": style,
             "onboarding_mode": ob_mode,
+            "scope": sc,
+            "seat_dir": store.seat_dir(aid).as_posix(),
             "theme_color": chosen_color,
             "chibi_skin": norm_skin,
             "avatar": norm_av,
@@ -229,7 +237,7 @@ def create_pending_invite(
     pub = _public_invite(inv_rec, now_ts=now_ts)
     prompt = _STORE.render_invite_prompt(
         inv_rec, raw_token, mcp_port=store.mcp_port, existing_seats=all_seats,
-        onboarding_mode=ob_mode, extra_skins=extra_skins,
+        onboarding_mode=ob_mode, extra_skins=extra_skins, base_dir=store.base_dir,
     )
     return {"ok": True, "invite": pub, "token": raw_token, "invite_prompt": prompt}
 
@@ -399,7 +407,7 @@ def register_invite_routes(router: APIRouter, store: Any, *, sim_base_dir: Path 
                 store, body.agent_id, body.name, style_profile=body.style_profile,
                 ap_daily_budget=body.ap_daily_budget, wake_transport=body.wake_transport,
                 theme_color=body.theme_color, chibi_skin=body.chibi_skin, avatar=body.avatar,
-                onboarding_mode=body.onboarding_mode, ttl_seconds=body.ttl_seconds,
+                onboarding_mode=body.onboarding_mode, scope=body.scope, ttl_seconds=body.ttl_seconds,
                 sim_base_dir=sim_base_dir,
             )
         except Exception as exc:  # noqa: BLE001

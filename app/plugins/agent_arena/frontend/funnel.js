@@ -1,5 +1,6 @@
 // app/plugins/agent_arena/frontend/funnel.js · 灵魂①「钻草丛架狙」哨兵清单、战情唤醒包与简化 4 幕侦查直播
 import { esc, fmtNum, pct, clsSign } from '../../../web/shared/format.js';
+import { normalizeHostTier, renderAutoWakeControlRow, renderHostTierSelector, renderWebAiCapabilityCard } from './host_guard.js?v=0.9.2';
 
 const RULE_LABELS = {
   price_above: '突破上沿',
@@ -179,12 +180,16 @@ function formatWakeMeta(w) {
   return { head: '⚡ 哨兵命中', label: target ? `${base} · ${target}` : base };
 }
 
-export function renderSniperCard(state) {
+export function renderSniperCard(state, opts = {}) {
+  const hostTier = normalizeHostTier(opts.hostTier || 'full_local');
   const rules = Array.isArray(state?.wake_rules) ? state.wake_rules : [];
   const funnel = state?.funnel || { stage1_wake: [], stage2_scans: [], stage3_rejects: [], stage4_verdict: [] };
   const sn = state?.sentinel || {};
   const snCls = sn.tone === 'online' ? 'is-online' : (sn.tone === 'warn' ? 'is-pending' : (sn.tone === 'sleeping' ? 'is-sleeping' : (sn.tone === 'paused' ? 'is-paused' : '')));
   const snAge = sn.age_sec != null ? `${sn.age_sec}s前巡检` : '等待巡检心跳';
+  const hostGuardHtml = hostTier === 'web_ai'
+    ? renderWebAiCapabilityCard({ compact: true })
+    : (hostTier === 'local_manual' ? renderAutoWakeControlRow(hostTier, { idPrefix: 'aa-sentinel', seat: state?.seat }) : '');
   const sentinelBarHtml = `
     <div class="aa-sentinel-bar">
       <div class="aa-form-row">
@@ -193,6 +198,8 @@ export function renderSniperCard(state) {
       </div>
       <span class="aa-sub">${esc(sn.wake_channel_label || '⏳ 报到后自动锁定看盘会话')}</span>
     </div>
+    ${renderHostTierSelector(hostTier, { compact: true })}
+    ${hostGuardHtml}
   `;
 
   const rulesHtml = rules.length

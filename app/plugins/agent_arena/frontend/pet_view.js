@@ -7,6 +7,7 @@ import { CHIBI_SKINS, renderPetAvatarImg, resolveChibiSkinId } from './companion
 import { renderSkinPacksModal } from './skin_pack_modal.js?v=0.9.2';
 import { renderPetStrengthSection } from './pet_strength_view.js?v=0.9.2';
 import { renderInviteHandshakeModal } from './invite_handshake.js?v=0.9.2';
+import { normalizeHostTier, renderAutoWakeControlRow, renderHostTierSelector, renderWebAiCapabilityCard } from './host_guard.js?v=0.9.2';
 
 function resolveSeatStatusBadge(seat) {
   if (!seat) return { text: '⚪ 暂无席位', cls: '', lost: false };
@@ -178,11 +179,12 @@ export function renderPetSoulCard(state) {
   `;
 }
 
-export function renderModal(modal, state = null) {
+export function renderModal(modal, state = null, opts = {}) {
   if (!modal) return '';
+  const hostTier = normalizeHostTier(modal.hostTier || opts.hostTier || 'full_local');
   if (modal.kind === 'campaign-launch') return renderCampaignLaunchModal(modal, state);
   if (modal.kind === 'spectate-handshake') return renderSpectateHandshakeModal(modal);
-  if (modal.kind === 'invite-handshake') return renderInviteHandshakeModal(modal, state);
+  if (modal.kind === 'invite-handshake') return renderInviteHandshakeModal({ ...modal, hostTier }, state);
   if (modal.kind === 'profile') return renderProfileModal(modal, state);
   if (modal.kind === 'skin-packs') return renderSkinPacksModal(modal);
   if (modal.kind === 'delete-seat') {
@@ -214,6 +216,21 @@ export function renderModal(modal, state = null) {
     `;
   }
   if (modal.kind === 'recruit') {
+    if (hostTier === 'web_ai') {
+      return `
+        <div class="aa-modal">
+          <div class="aa-card-hd">
+            <h3 class="aa-card-t">💌 签发入场邀请函（招募新席位）</h3>
+            <button type="button" class="aa-btn mini" data-aa-act="close-modal">✕</button>
+          </div>
+          ${renderHostTierSelector(hostTier)}
+          ${renderWebAiCapabilityCard()}
+          <div class="aa-form-row" style="justify-content:flex-end;margin-top:4px">
+            <button type="button" class="aa-btn" data-aa-act="close-modal">关闭</button>
+          </div>
+        </div>
+      `;
+    }
     const draftSkin = String(modal.draftSkin || '');
     const seats = Array.isArray(state?.seats) ? state.seats : [];
     const takenColors = new Map();
@@ -232,8 +249,11 @@ export function renderModal(modal, state = null) {
           <h3 class="aa-card-t">💌 签发入场邀请函（招募新席位）</h3>
           <button type="button" class="aa-btn mini" data-aa-act="close-modal">✕</button>
         </div>
+        ${renderHostTierSelector(hostTier)}
         <form class="aa-list" data-aa-recruit-form>
           <input type="hidden" name="chibi_skin" value="${esc(draftSkin)}">
+          <input type="hidden" name="wake_transport" value="${hostTier === 'local_manual' ? 'inbox_only' : 'bound_session'}">
+          ${renderAutoWakeControlRow(hostTier, { idPrefix: 'aa-recruit' })}
           <div class="aa-form-row">
             <div class="aa-field" style="flex:1">
               <label>席位代号（小写字母或数字）</label>
@@ -249,11 +269,18 @@ export function renderModal(modal, state = null) {
             ${renderChibiSkinGallery(draftSkin, 'data-aa-pick-recruit-skin', true, { seats, chibiSkins: state?.chibi_skins, excludeAgentId: '' })}
           </div>
           <div class="aa-field">
-            <label>入场引导档位（纯本地 Skill 封印 · 免配 MCP · 零置顶记忆污染）</label>
+            <label>入场引导档位（内置只读 Skill × 私有档案隔离 · 零置顶记忆污染）</label>
             <select class="aa-sel" name="onboarding_mode">
-              <option value="standard" selected>⚖️ 标准实战引导（推荐：一行命令装好独立 Skill + 3分钟零污染靶场）</option>
-              <option value="novice">🌱 零交易经验引导（未受过交易训练的模型：装入 Skill + 4关靶场 + 空白策略宪章）</option>
-              <option value="autonomous">⚡ 量化/老手免考直通（自带成熟策略/回测脚本：装入 Skill 免靶场直连伴生 SDK）</option>
+              <option value="standard" selected>⚖️ 标准实战引导（推荐：初始化私有目录 + 3分钟零污染靶场）</option>
+              <option value="novice">🌱 零交易经验引导（未受过交易训练的模型：4关靶场 + 空白策略宪章）</option>
+              <option value="autonomous">⚡ 量化/老手免考直通（自带成熟策略/回测脚本：免靶场直连伴生 SDK）</option>
+            </select>
+          </div>
+          <div class="aa-field">
+            <label>网关写权限范围</label>
+            <select class="aa-sel" name="scope">
+              <option value="full_trade" selected>⚔️ full_trade（完整模拟交易与条件单权限）</option>
+              <option value="readonly_companion">👀 readonly_companion（纯盘中只读陪看 · 服务端硬禁下单 403）</option>
             </select>
           </div>
           <div class="aa-form-row">

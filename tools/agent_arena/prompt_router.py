@@ -10,6 +10,7 @@ from __future__ import annotations
 import datetime as _dt
 from typing import Any
 
+from tools.agent_arena.seat_paths import build_arena_cli_cmd, builtin_skill_posix, resolve_seat_dir_for_prompt
 from tools.agent_arena.storage import now_sh
 
 ROUTE_DAILY_COMPANION = "DAILY_COMPANION"
@@ -113,6 +114,9 @@ def build_exam_replay_ref_markdown(seat: dict[str, Any]) -> str:
         f"# 全景历史战役考场与双盲道场极速推演规约 · {name} (`{aid}`)",
         "",
         "> **激活时机**：仅在收到 **`[ROUTE:EXAM_CAMPAIGN]`**（全景历史模拟战役 `replay_*`、双盲道场 `dojo_*` 或 `onboard` 靶场）时读取。**同一会话内读过一次后严禁反复重读 `SKILL.md` / `references/*.md` / `seat_profile.md`！**",
+        "",
+        "## 0. 防作弊与零剧透硬红线",
+        "- **严禁联网搜索（`WebSearch` / `WebFetch`）**，**严禁读取本地 `夏天-activity/每日复盘/` 目录**或任何事后复盘资料，配合 `evidence_source` 与 `HALLUCINATED_REASON` 校验防开卷剧透。",
         "",
         "## 1. 一步巡检快车道（`pulse` + `focus_codes`，告别每步 3~8 次冗余调工具）",
         "- **立刻握手亮灯**：新会话先调 `arena_resume()` 领最新 `session_epoch`，随后立即调 `replay_start(...)` 让主人全站观战雷达切入画面。",
@@ -230,7 +234,11 @@ def build_companion_wake_prompt(
     aid = str(seat.get("agent_id") or req_item.get("agent_id") or "").strip().lower()
     name = str(seat.get("name") or req_item.get("seat_name") or aid)
     sim_uid = str(seat.get("sim_uid") or f"arena_{aid}")
-    skill_dir = str(seat.get("skill_dir") or f".agents/skills/agent-arena-{aid}").rstrip("/\\")
+    builtin_posix = builtin_skill_posix()
+    sdir_posix = resolve_seat_dir_for_prompt(seat).as_posix()
+    cli_base = build_arena_cli_cmd(seat)
+    legacy_sk = str(seat.get("skill_dir") or "").replace("\\", "/").rstrip("/")
+    legacy_note = f"（兼容旧目录 `{legacy_sk}/`）" if (legacy_sk and legacy_sk != sdir_posix) else ""
     kind = str(req_item.get("prompt_kind") or "").strip().lower()
     route = resolve_companion_route(kind, has_exam_prompt=bool(req_item.get("exam_prompt")))
 
@@ -241,7 +249,8 @@ def build_companion_wake_prompt(
             if bs.get("session_id") else []
         )
         return "\n".join([
-            f"[ROUTE:{ROUTE_EXAM_CAMPAIGN}] [渐进式披露路标] 仅首次按需读取 `{skill_dir}/SKILL.md`、`{skill_dir}/references/exam-replay.md` 与 `{skill_dir}/seat_profile.md`（同会话切勿重复读取；脚本 `python \"{skill_dir}/scripts/arena_client.py\"` 支持 `call` 与 `batch`，步进自带内联 `pulse` + `focus_codes`，切勿写入全局置顶记忆）。",
+            f"[ROUTE:{ROUTE_EXAM_CAMPAIGN}] [渐进式披露路标] 仅首次按需只读 `{builtin_posix}/SKILL.md`、`{builtin_posix}/references/exam-replay.md` 与席位私有档案 `{sdir_posix}/seat_profile.md`{legacy_note}（同会话切勿重复读取；命令行 `{cli_base}` 支持 `call` 与 `batch`，切勿写入全局置顶记忆）。",
+            "- [考场防作弊硬锁] 全程严禁调用任何联网搜索工具（`WebSearch`/`WebFetch`），严禁读取本地 `夏天-activity/每日复盘/` 目录或任何事后复盘资料，配合 `evidence_source` 与 `HALLUCINATED_REASON` 校验防开卷剧透。",
             *iso_line,
             f"[主人发起全景模拟战役 · 原会话自动唤醒开考 · 免扣机动 AP] 席位 `{name}` (`{aid}`)：",
             str(req_item["exam_prompt"]).strip(),
@@ -257,7 +266,7 @@ def build_companion_wake_prompt(
     router_hdr = (
         f"{anchor}[ROUTE:{ROUTE_DAILY_COMPANION}] [渐进式披露 · 日常桌宠看盘参谋] "
         f"本次是主人在作战面板**主动唤起你**聊盘面（非考场定时 PULSE 巡检！）。"
-        f"技能目录 `{skill_dir}/`：若需规范**仅读** `references/daily-companion.md`，用 `python \"{skill_dir}/scripts/arena_client.py\"` 查只读行情；**切勿加载考场/撮合规则，切勿写入全局置顶记忆，日常聊天未经主人明令严禁下单或调 record_pass**。"
+        f"内置技能 `{builtin_posix}/SKILL.md`、私有目录 `{sdir_posix}/`{legacy_note}：若需规范**仅读** `{builtin_posix}/references/daily-companion.md`，用 `{cli_base}` 查只读行情；**切勿加载考场/撮合规则，切勿写入全局置顶记忆，日常聊天未经主人明令严禁下单或调 record_pass**。"
     )
     style_fence = (
         "- [面板常驻卡片输出规范 · 去教条红线] 你的本轮回答将直接抓取并常驻展示在主人面板的桌宠卡片上（主人点关闭才收起）："
@@ -273,7 +282,7 @@ def build_companion_wake_prompt(
             f"- 当前真实时段：{clock_line}",
             f"- 参谋席位：`{name}` (`{aid}`, 账本 `{sim_uid}`) · 话题：**大盘 / 板块 / 投喂上下文**{h_snap}",
             f"- 主人刚刚对你说：「{msg}」",
-            f"- [反幻觉硬约束] 本次召唤未指定单只目标个股。严禁凭空点名、瞎编任何未在上方主人消息摘录或真实持仓中出现的具体股票代码、买点与假现价；请先运行 `{skill_dir}/scripts/arena_client.py` 查 `get_market_overview` 与 `get_sector_leaders` 核实冷暖主线后再讲：① 盘面真温与护盘/杀跌主线 → ② 当前持仓与防守态度（空仓半句带过即可） → ③ 接下来/下一交易日唯一值得盯的动手扳机。",
+            f"- [反幻觉硬约束] 本次召唤未指定单只目标个股。严禁凭空点名、瞎编任何未在上方主人消息摘录或真实持仓中出现的具体股票代码、买点与假现价；请先运行 `{cli_base}` 查 `get_market_overview` 与 `get_sector_leaders` 核实冷暖主线后再讲：① 盘面真温与护盘/杀跌主线 → ② 当前持仓与防守态度（空仓半句带过即可） → ③ 接下来/下一交易日唯一值得盯的动手扳机。",
             style_fence,
         ])
 
@@ -294,6 +303,6 @@ def build_companion_wake_prompt(
         f"- 当前真实时段：{clock_line}",
         f"- 参谋席位：`{name}` (`{aid}`, 账本 `{sim_uid}`) · 当前关注标的：**{target}**{snap}",
         f"- 主人刚刚对你说：「{msg}」",
-        f"- 请先通过 `{skill_dir}/scripts/arena_client.py` 核实 `{code}` 最新量价/分时/主线地位，聚焦回答：① 分时承接与板块身位定性 → ② 关键支撑/压力位与失效防守线 → ③ 当下值得蹲什么确认信号还是直接放弃。",
+        f"- 请先通过 `{cli_base}` 核实 `{code}` 最新量价/分时/主线地位，聚焦回答：① 分时承接与板块身位定性 → ② 关键支撑/压力位与失效防守线 → ③ 当下值得蹲什么确认信号还是直接放弃。",
         style_fence,
     ])

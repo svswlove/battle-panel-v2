@@ -39,6 +39,7 @@ class CreateSeatBody(BaseModel):
     chibi_skin: str = Field(default="")
     avatar: Any = Field(default=None)
     onboarding_mode: str = Field(default="standard")
+    scope: str = Field(default="full_trade")
 
 
 class UpdateSeatProfileBody(BaseModel):
@@ -197,23 +198,11 @@ def register(ctx: Any, *, sim_base_dir: Optional[Path] = None) -> APIRouter:
         disc_sum = _DISC.build_discipline_audit(ctx, store, seat, sim_base_dir=sim_base_dir, stock_names=names, events=all_events)["summary"]
         pet_profile = _STRENGTH.build_pet_strength_profile(ctx, store, seat, all_seats=seats, account=account, hw_summary=hw["summary"], camp_overview=camp_ov, discipline_summary=disc_sum, sim_base_dir=sim_base_dir)
         return {
-            "ok": True,
-            "arena_enabled": _COMP.is_arena_enabled(store),
-            "mcp_port": mcp_port,
-            "seats": seats,
-            "active_agent_id": active_id,
-            "seat": seat,
-            "account": account,
-            "wake_rules": wake_rules,
-            "wake_inbox": list(reversed(wake_inbox[-12:])),
-            "unread_wake_count": unread_cnt,
-            "funnel": funnel,
-            "soul_capsule": soul,
-            "mood": mood,
-            "lifeline": store.lifeline_status(active_id),
-            "homework_summary": hw["summary"],
-            "active_replay": active_replay_brief,
-            "campaign_stats": camp_ov.get("stats"),
+            "ok": True, "arena_enabled": _COMP.is_arena_enabled(store), "mcp_port": mcp_port, "seats": seats,
+            "active_agent_id": active_id, "seat": seat, "account": account, "wake_rules": wake_rules,
+            "wake_inbox": list(reversed(wake_inbox[-12:])), "unread_wake_count": unread_cnt,
+            "funnel": funnel, "soul_capsule": soul, "mood": mood, "lifeline": store.lifeline_status(active_id),
+            "homework_summary": hw["summary"], "active_replay": active_replay_brief, "campaign_stats": camp_ov.get("stats"),
             "style_meta": _STYLE.get_style_meta(seat.get("style_profile")),
             "sentinel": _STYLE.build_sentinel_status(store, seat, events=events, wake_inbox=wake_inbox),
             "discipline_summary": disc_sum,
@@ -221,8 +210,7 @@ def register(ctx: Any, *, sim_base_dir: Optional[Path] = None) -> APIRouter:
             "theme_colors": _AV.list_theme_color_availability(seats, exclude_agent_id=active_id),
             "avatar_presets": _AV.list_avatar_preset_availability(seats, exclude_agent_id=active_id),
             "chibi_skins": _AV.list_chibi_skin_availability(seats, exclude_agent_id=active_id, extra_skins=_SKINS.list_skin_packs(store).get("skins")),
-            "skin_packs": _SKINS.public_skin_packs_summary(store),
-            "pet_profile": pet_profile,
+            "skin_packs": _SKINS.public_skin_packs_summary(store), "pet_profile": pet_profile,
             "pending_invites": _INV.list_pending_invites(store),
         }
 
@@ -233,7 +221,7 @@ def register(ctx: Any, *, sim_base_dir: Optional[Path] = None) -> APIRouter:
                 body.agent_id, body.name, style_profile=body.style_profile,
                 ap_daily_budget=body.ap_daily_budget, wake_transport=body.wake_transport,
                 theme_color=body.theme_color, chibi_skin=body.chibi_skin, avatar=body.avatar,
-                onboarding_mode=body.onboarding_mode, sim_base_dir=sim_base_dir,
+                onboarding_mode=body.onboarding_mode, scope=body.scope, sim_base_dir=sim_base_dir,
             )
             return {"ok": True, "seat": seat, "token": raw_tok, "invite_prompt": invite_prompt}
         except Exception as exc:  # noqa: BLE001
@@ -289,7 +277,7 @@ def register(ctx: Any, *, sim_base_dir: Optional[Path] = None) -> APIRouter:
             return {
                 "ok": True,
                 "agent_id": seat["agent_id"],
-                "resume_prompt": _STORE.render_resume_prompt(seat, mcp_port=mcp_port),
+                "resume_prompt": _STORE.render_resume_prompt(seat, mcp_port=mcp_port, base_dir=store.base_dir),
             }
         except Exception as exc:  # noqa: BLE001
             _handle_err(exc)
@@ -387,14 +375,9 @@ def register(ctx: Any, *, sim_base_dir: Optional[Path] = None) -> APIRouter:
                 raise ValueError("请选择预设战役或指定历史起始交易日")
             ticket_info = _SPEC.create_launch_ticket(store, seat, body.model_dump())
             prompt = _CAMP.render_campaign_exam_prompt(
-                seat,
-                preset_id=body.preset_id,
-                start_date=body.start_date,
-                campaign_days=body.campaign_days,
-                initial_cash=body.initial_cash,
-                blind_mode=body.blind_mode,
-                title=body.title,
-                mcp_port=mcp_port,
+                seat, preset_id=body.preset_id, start_date=body.start_date,
+                campaign_days=body.campaign_days, initial_cash=body.initial_cash,
+                blind_mode=body.blind_mode, title=body.title, mcp_port=mcp_port, base_dir=store.base_dir,
             )
             notified = False
             if body.notify_inbox:

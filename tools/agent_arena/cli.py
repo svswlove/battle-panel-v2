@@ -9,7 +9,7 @@ import logging
 import sys
 from typing import Any
 
-from tools.agent_arena.auth import ArenaError, AuthManager, TokenRedactingFilter, VALID_STYLE_PROFILES
+from tools.agent_arena.auth import ArenaError, AuthManager, TokenRedactingFilter, VALID_SEAT_SCOPES, VALID_STYLE_PROFILES
 from tools.agent_arena.mcp_server import (
     DEFAULT_MCP_HOST,
     DEFAULT_MCP_PORT,
@@ -60,6 +60,7 @@ def _build_parser() -> argparse.ArgumentParser:
     cs.add_argument("--name", required=True)
     cs.add_argument("--style", choices=VALID_STYLE_PROFILES, default="balanced")
     cs.add_argument("--onboarding-mode", choices=VALID_ONBOARDING_MODES, default="standard")
+    cs.add_argument("--scope", choices=VALID_SEAT_SCOPES, default="full_trade")
     cs.add_argument("--ap-budget", type=int, default=8)
     cs.add_argument("--wake-transport", choices=VALID_WAKE_TRANSPORTS, default="inbox_only")
     cs.add_argument("--print-invite", action="store_true", help="同时打印一键招宠邀请函")
@@ -162,7 +163,7 @@ def main(argv: list[str] | None = None) -> int:
             seat, raw_tok = auth.create_seat(
                 args.agent_id, args.name, style_profile=args.style,
                 ap_daily_budget=args.ap_budget, wake_transport=args.wake_transport,
-                onboarding_mode=args.onboarding_mode,
+                onboarding_mode=args.onboarding_mode, scope=args.scope,
             )
             http_base = f"http://127.0.0.1:{int(args.port)}"
             if args.print_invite:

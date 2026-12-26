@@ -12,6 +12,7 @@ from tools.agent_arena import evolution_ops as _evo_ops
 from tools.agent_arena.auth import ArenaError, ArenaValidationError
 from tools.agent_arena.bind_policy import is_binding_eligible
 from tools.agent_arena.hana_wake import deliver_bound_session_wake
+from tools.agent_arena.seat_paths import build_arena_cli_cmd, builtin_skill_posix, resolve_seat_dir_for_prompt
 from tools.agent_arena.storage import (
     ArenaStorage,
     TZ_SH,
@@ -295,7 +296,9 @@ def build_evening_review_prompt(
     aid = str(seat.get("agent_id") or "")
     name = str(seat.get("name") or aid)
     epoch = int(seat.get("session_epoch") or 0)
-    skill_dir = str(seat.get("skill_dir") or f".agents/skills/agent-arena-{aid}").strip()
+    builtin_posix = builtin_skill_posix()
+    sdir_posix = resolve_seat_dir_for_prompt(seat).as_posix()
+    cli_base = build_arena_cli_cmd(seat)
     ml = market_latest if isinstance(market_latest, dict) else {}
     has_snap = any(ml.get(k) not in (None, "") for k in ("amv_regime", "emotion_score", "emotion_stage"))
     stale_sfx = f"（⚠ AMV快照停在 {ml.get('asof')}，请调 get_market_overview 核对）" if ml.get("amv_stale") else ""
@@ -314,7 +317,7 @@ def build_evening_review_prompt(
     if kind == "weekly_review":
         return "\n".join([
             f"[ROUTE:WEEKLY_EVOLUTION] [ROUTE:EVENING_DEBRIEF] [Agent Arena 周日 21:00 周度流派体检] {name} (`{aid}`) · {trade_date} · epoch={epoch} · 免扣AP",
-            f"- 渐进式技能路标: 按需读取 `{skill_dir}/SKILL.md`、`{skill_dir}/references/evening-debrief.md` 与 `{skill_dir}/seat_profile.md`（≤600字静态哲学；严禁写全局记忆），用 `scripts/arena_client.py` 鉴权执行。",
+            f"- 渐进式技能路标: 按需只读内置 `{builtin_posix}/SKILL.md`、`{builtin_posix}/references/evening-debrief.md` 与私有档案 `{sdir_posix}/seat_profile.md`（≤600字静态哲学；严禁写全局记忆），用 `{cli_base}` 鉴权执行。",
             f"- 收盘大盘气象: {env_line}",
             *roll_line,
             "- [近20日自身体检摘要（系统只读同源）]:",
@@ -326,7 +329,7 @@ def build_evening_review_prompt(
 
     return "\n".join([
         f"[ROUTE:DAILY_DEBRIEF] [ROUTE:EVENING_DEBRIEF] [Agent Arena 交易日 21:00 日度复盘] {name} (`{aid}`) · {trade_date} → 下一交易日 {next_td} · epoch={epoch} · 免扣AP",
-        f"- 渐进式技能路标: 按需读取 `{skill_dir}/SKILL.md`、`{skill_dir}/references/evening-debrief.md` 与 `{skill_dir}/seat_profile.md`（切勿写全局置顶记忆），用 `scripts/arena_client.py` 鉴权执行。",
+        f"- 渐进式技能路标: 按需只读内置 `{builtin_posix}/SKILL.md`、`{builtin_posix}/references/evening-debrief.md` 与私有档案 `{sdir_posix}/seat_profile.md`（切勿写全局置顶记忆），用 `{cli_base}` 鉴权执行。",
         f"- 收盘大盘气象: {env_line}",
         *roll_line,
         "- [前次预判客观硬判卷（代码前置判卷，请直面核对）]:",

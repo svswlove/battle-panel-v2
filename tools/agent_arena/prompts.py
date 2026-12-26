@@ -5,6 +5,7 @@ from __future__ import annotations
 from typing import Any
 
 from tools.agent_arena.sdk_templates import render_invite_prompt_v3, render_resume_prompt_v3
+from tools.agent_arena.seat_paths import build_arena_cli_cmd, builtin_skill_posix, resolve_seat_dir_for_prompt
 
 
 def render_invite_prompt(
@@ -66,13 +67,16 @@ def render_replay_exam_prompt(
         start_args.append(f'name="{title}"')
     start_args.append('thought="已就位进入历史沙箱，先做盘前大盘与主线体检"')
     mode_desc = "防背题盲测模式（日期匿名、股票代号映射、价格同比例缩放）" if blind_mode else "全要素历史明牌推演"
-    skill_dir = f".agents/skills/agent-arena-{aid}"
+    builtin_posix = builtin_skill_posix()
+    sdir_posix = resolve_seat_dir_for_prompt(seat).as_posix()
+    cli_base = build_arena_cli_cmd(seat)
     return "\n".join([
         f"# 全景模拟战役实况开考指令 · {name}（席位 {aid}） [ROUTE:EXAM_CAMPAIGN]",
         "",
-        f"主人已在面板端打开**全站实况观战雷达**等待你连接入场（**{mode_desc}**）。请按渐进式披露仅首次读取本地 **`agent-arena-{aid}`** 技能（`{skill_dir}/SKILL.md`、`{skill_dir}/references/exam-replay.md` 与 `{skill_dir}/seat_profile.md`，同会话勿重复重读，无需配置 MCP，勿写全局记忆）并通过 `{skill_dir}/scripts/arena_client.py` 接入：",
-        f"- **本机网关**: `{http_base}`（脚本自动读取技能目录内的 `.arena_secret.json` 鉴权）",
+        f"主人已在面板端打开**全站实况观战雷达**等待你连接入场（**{mode_desc}**）。请按渐进式披露仅首次只读面板内置 `{builtin_posix}/SKILL.md`、`{builtin_posix}/references/exam-replay.md` 与席位私有档案 `{sdir_posix}/seat_profile.md`（同会话勿重复重读，无需配置 MCP，勿写全局记忆），并通过 `{cli_base}` 接入：",
+        f"- **本机网关**: `{http_base}`（自动读取 `{sdir_posix}/.arena_secret.json` 鉴权）",
         f"- **推演周期**: 连续 {int(campaign_days or 5)} 个历史交易日 ｜ **初始资金**: {int(initial_cash or 500000):,} 元",
+        "- **考场防作弊硬锁**：全程**严禁调用任何联网搜索工具（`WebSearch` / `WebFetch`）**，**严禁读取本地 `夏天-activity/每日复盘/` 目录**或任何事后复盘资料，配合 `evidence_source` 与 `HALLUCINATED_REASON` 校验防开卷剧透。",
         "",
         "## 实况直播与执行纪律（务必遵守）",
         "1. **立刻握手亮灯**：若为新会话先调用 `arena_resume()` 拿最新 `session_epoch`，随后**立即调用** "

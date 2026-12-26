@@ -367,6 +367,24 @@ export const CSS = `
 .aa-hwr-chev{display:inline-block;margin-right:4px;color:var(--dim);transition:transform var(--fx-fast) var(--ease-standard)}
 .aa-hwr.is-open .aa-hwr-chev{transform:rotate(90deg)}
 .aa-hwr-ret.is-muted{color:var(--dim);font-weight:400}
+.aa-host-wrap{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+.aa-host-tabs{display:inline-flex;align-items:center;gap:4px;flex-wrap:wrap}
+.aa-host-tab{height:24px;padding:0 9px;border-radius:var(--radius-pill);border:1px solid var(--line);background:var(--card2);color:var(--dim);font-size:0.71rem;font-weight:600;font-family:inherit;cursor:pointer;white-space:nowrap;transition:border-color var(--fx-fast) var(--ease-standard),background var(--fx-fast) var(--ease-standard),color var(--fx-fast) var(--ease-standard),transform var(--fx-fast) var(--ease-press)}
+.aa-host-tab:hover{border-color:var(--accent);color:var(--fg-strong)}
+.aa-host-tab:active{transform:scale(.97)}
+.aa-host-tab:focus-visible{outline:2px solid var(--accent);outline-offset:1px;box-shadow:var(--focus-ring)}
+.aa-host-tab.is-active{border-color:var(--accent);background:var(--accent-bg);color:var(--accent-ink)}
+.aa-host-card{display:flex;flex-direction:column;gap:8px;padding:11px 13px;border-radius:var(--radius-md);background:var(--card2);border:1px solid var(--line)}
+.aa-host-card-hd{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;font-size:0.8rem;color:var(--fg-strong)}
+.aa-host-card-body{font-size:0.75rem;line-height:1.5;color:var(--fg)}
+.aa-host-cap-pills{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+.aa-wake-row{display:flex;flex-direction:column;gap:4px;padding:8px 10px;border-radius:var(--radius-sm);background:var(--card2);border:1px solid var(--line-soft)}
+.aa-wake-row.is-disabled{opacity:.76;border-style:dashed;border-color:var(--line)}
+.aa-wake-label{display:inline-flex;align-items:center;gap:7px;font-size:0.75rem;color:var(--fg-strong);cursor:pointer}
+.aa-wake-row.is-disabled .aa-wake-label{cursor:not-allowed;color:var(--dim)}
+.aa-switch-input{margin:0;accent-color:var(--accent);cursor:pointer}
+.aa-switch-input:disabled{cursor:not-allowed}
+.aa-switch-input:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
 @media (max-width:780px){.aa-hwr-line{grid-template-columns:auto minmax(0,1fr) auto auto}.aa-hwr-date{display:none}}
 `;
 

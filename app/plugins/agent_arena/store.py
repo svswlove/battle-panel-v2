@@ -23,12 +23,14 @@ _AV = load_sibling_module(__file__, __package__ or "", "agent_arena", "avatar_sp
 _OB = load_sibling_module(__file__, __package__ or "", "agent_arena", "onboard_meta")
 _LIFE = load_sibling_module(__file__, __package__ or "", "agent_arena", "seat_lifecycle")
 _SKINS = load_sibling_module(__file__, __package__ or "", "agent_arena", "skin_packs")
+_SEAT_PATHS = load_sibling_module(__file__, __package__ or "", "agent_arena", "seat_paths")
 
 TZ_SH = _dt.timezone(_dt.timedelta(hours=8))
 _AGENT_ID_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,31}$")
 _TOKEN_RE = re.compile(r"arena_tok_[A-Za-z0-9_-]+")
 VALID_STYLE_PROFILES: tuple[str, ...] = ("balanced", "short_term", "value")
 VALID_WAKE_TRANSPORTS: tuple[str, ...] = ("inbox_only", "webhook", "cli", "hana_exec", "bound_session")
+VALID_SEAT_SCOPES: tuple[str, ...] = ("full_trade", "readonly_companion")
 VALID_LIFELINE_TYPES: tuple[str, ...] = ("block_hint", "clue_drop")
 
 
@@ -126,12 +128,13 @@ def default_soul_capsule(agent_id: str) -> dict[str, Any]:
 def render_invite_prompt(
     seat: dict[str, Any], raw_token: str, *, mcp_port: int = 8819,
     existing_seats: list[dict[str, Any]] | None = None, onboarding_mode: str = "", extra_skins: Any = None,
+    base_dir: Path | str | None = None,
 ) -> str:
-    return _OB.render_invite_prompt_v3(seat, raw_token, mcp_port=mcp_port, existing_seats=existing_seats, onboarding_mode=onboarding_mode, extra_skins=extra_skins)
+    return _OB.render_invite_prompt_v3(seat, raw_token, mcp_port=mcp_port, existing_seats=existing_seats, onboarding_mode=onboarding_mode, extra_skins=extra_skins, base_dir=base_dir)
 
 
-def render_resume_prompt(seat: dict[str, Any], *, mcp_port: int = 8819) -> str:
-    return _OB.render_resume_prompt_v3(seat, mcp_port=mcp_port)
+def render_resume_prompt(seat: dict[str, Any], *, mcp_port: int = 8819, base_dir: Path | str | None = None) -> str:
+    return _OB.render_resume_prompt_v3(seat, mcp_port=mcp_port, base_dir=base_dir)
 
 
 def _public_seat(seat: dict[str, Any], *, slot_idx: int = 0) -> dict[str, Any]:
@@ -140,6 +143,7 @@ def _public_seat(seat: dict[str, Any], *, slot_idx: int = 0) -> dict[str, Any]:
     used = int(seat.get("ap_used_today") or 0) if str(seat.get("ap_date") or "") == today8() else 0
     vis = _AV.resolve_seat_visuals(seat, slot_idx=slot_idx)
     out["has_token"] = bool(seat.get("token_hash"))
+    out["scope"] = str(seat.get("scope") or "full_trade").strip().lower() or "full_trade"
     out["ap"] = {"daily_budget": budget, "used_today": used, "remaining": max(0, budget - used)}
     out.update(vis)
     out.update(_OB.resolve_seat_onboarding(seat))
@@ -166,6 +170,7 @@ class ArenaPluginStore:
     @property
     def registry_path(self) -> Path: return self.base_dir / "registry.json"
     def agent_dir(self, agent_id: str) -> Path: return self.base_dir / "agents" / validate_agent_id(agent_id)
+    def seat_dir(self, agent_id: str) -> Path: return self.base_dir / "seats" / validate_agent_id(agent_id)
     def wake_rules_path(self, agent_id: str) -> Path: return self.agent_dir(agent_id) / "wake_rules.json"
     def wake_inbox_path(self, agent_id: str) -> Path: return self.agent_dir(agent_id) / "wake_inbox.jsonl"
     def events_path(self, agent_id: str) -> Path: return self.agent_dir(agent_id) / "events.jsonl"
@@ -175,97 +180,76 @@ class ArenaPluginStore:
 
     def _load_registry_unlocked(self) -> dict[str, Any]:
         doc = read_json_safe(self.registry_path, None)
-        if not isinstance(doc, dict):
-            return {"schema_version": 1, "updated_at": now_str(), "agents": {}}
+        if not isinstance(doc, dict): return {"schema_version": 1, "updated_at": now_str(), "agents": {}}
         doc.setdefault("schema_version", 1)
-        if not isinstance(doc.get("agents"), dict):
-            doc["agents"] = {}
+        if not isinstance(doc.get("agents"), dict): doc["agents"] = {}
         return doc
 
     def list_seats(self) -> list[dict[str, Any]]:
         with self._tlock:
             reg = self._load_registry_unlocked()
-            raw_list = [v for v in reg["agents"].values() if isinstance(v, dict)]
+            raw_list = [copy.deepcopy(v) for v in reg["agents"].values() if isinstance(v, dict)]
+        pending_updates: dict[str, dict[str, Any]] = {}
+        for s in raw_list:
+            _SEAT_PATHS.migrate_legacy_seat_files(self.base_dir, s, persist_fn=lambda a, u: pending_updates.__setitem__(a, u))
+        if pending_updates:
+            with self._tlock, exclusive_lock(self.registry_path):
+                reg = self._load_registry_unlocked()
+                for aid, upd in pending_updates.items():
+                    if isinstance(reg["agents"].get(aid), dict): reg["agents"][aid].update(upd)
+                reg["updated_at"] = now_str()
+                atomic_write_json_file(self.registry_path, reg, indent=2)
         raw_list.sort(key=lambda s: str(s.get("created_at") or ""))
         return [_public_seat(v, slot_idx=i) for i, v in enumerate(raw_list)]
 
     def get_seat(self, agent_id: str) -> dict[str, Any] | None:
         aid = validate_agent_id(agent_id)
-        for s in self.list_seats():
-            if s["agent_id"] == aid:
-                return s
-        return None
+        return next((s for s in self.list_seats() if s["agent_id"] == aid), None)
 
     def create_seat(
-        self,
-        agent_id: str,
-        name: str,
-        *,
-        style_profile: str = "balanced",
-        ap_daily_budget: int = 8,
-        wake_transport: str = "inbox_only",
-        theme_color: str = "",
-        avatar: Any = None,
-        chibi_skin: str = "",
-        onboarding_mode: str = "standard",
-        sim_base_dir: Path | None = None,
+        self, agent_id: str, name: str, *, style_profile: str = "balanced", ap_daily_budget: int = 8,
+        wake_transport: str = "inbox_only", theme_color: str = "", avatar: Any = None, chibi_skin: str = "",
+        onboarding_mode: str = "standard", scope: str = "full_trade", sim_base_dir: Path | None = None,
     ) -> tuple[dict[str, Any], str, str]:
         aid = validate_agent_id(agent_id)
         style = str(style_profile or "balanced").strip().lower()
-        if style not in VALID_STYLE_PROFILES:
-            raise ValueError(f"不支持的 style_profile: {style!r}")
+        if style not in VALID_STYLE_PROFILES: raise ValueError(f"不支持的 style_profile: {style!r}")
         wt = str(wake_transport or "inbox_only").strip().lower()
-        if wt not in VALID_WAKE_TRANSPORTS:
-            raise ValueError(f"不支持的 wake_transport: {wt!r}")
+        if wt not in VALID_WAKE_TRANSPORTS: raise ValueError(f"不支持的 wake_transport: {wt!r}")
+        sc = str(scope or "full_trade").strip().lower()
+        if sc not in VALID_SEAT_SCOPES: raise ValueError(f"不支持的 scope: {scope!r}")
         ob_mode = _OB.normalize_onboarding_mode(onboarding_mode)
-        raw_token = generate_token()
-        ts = now_str()
+        raw_token, ts = generate_token(), now_str()
+        sdir = self.seat_dir(aid)
+        sdir.mkdir(parents=True, exist_ok=True)
         with self._tlock, exclusive_lock(self.registry_path):
             reg = self._load_registry_unlocked()
-            if aid in reg["agents"]:
-                raise ValueError(f"席位已存在: {aid}")
+            if aid in reg["agents"]: raise ValueError(f"席位已存在: {aid}")
             existing = sorted([v for v in reg["agents"].values() if isinstance(v, dict)], key=lambda x: str(x.get("created_at") or ""))
             extra_skins = _SKINS.list_skin_packs(self).get("skins") or []
             chosen_color, norm_av, norm_skin = _AV.resolve_new_seat_visuals(
-                existing, exclude_agent_id=aid, theme_color=theme_color,
-                avatar=avatar, chibi_skin=chibi_skin, extra_skins=extra_skins,
+                existing, exclude_agent_id=aid, theme_color=theme_color, avatar=avatar, chibi_skin=chibi_skin, extra_skins=extra_skins,
             )
             fresh_uid = _LIFE.allocate_fresh_sim_uid(aid, sim_base_dir=sim_base_dir)
             seat: dict[str, Any] = {
-                "agent_id": aid,
-                "name": str(name or aid).strip() or aid,
-                "style_profile": style,
-                "onboarding_mode": ob_mode,
-                "theme_color": chosen_color,
-                "chibi_skin": norm_skin,
-                "avatar": norm_av,
-                "sim_uid": fresh_uid,
-                "token_hash": hash_token(raw_token),
-                "session_epoch": 0,
-                "status": "PENDING_CHECKIN",
-                "ap_daily_budget": max(1, min(30, int(ap_daily_budget))),
-                "ap_used_today": 0,
-                "ap_date": today8(),
-                "wake_transport": wt,
-                "client_type": "",
+                "agent_id": aid, "name": str(name or aid).strip() or aid, "style_profile": style,
+                "onboarding_mode": ob_mode, "scope": sc, "seat_dir": sdir.as_posix(),
+                "theme_color": chosen_color, "chibi_skin": norm_skin, "avatar": norm_av, "sim_uid": fresh_uid,
+                "token_hash": hash_token(raw_token), "session_epoch": 0, "status": "PENDING_CHECKIN",
+                "ap_daily_budget": max(1, min(30, int(ap_daily_budget))), "ap_used_today": 0, "ap_date": today8(),
+                "wake_transport": wt, "client_type": "",
                 "capabilities": {"has_local_files": None, "has_local_python": None, "trading_experience": "unknown", "declared": False},
                 "onboarding": {"mode": ob_mode, "status": "SKIPPED" if ob_mode == "autonomous" else "PENDING", "graduated": ob_mode == "autonomous", "completed_stages": [], "script_verified": False, "updated_at": ts},
-                "dojo_uids": [],
-                "active_replay_uid": None,
-                "replay_uids": [],
-                "created_at": ts,
-                "last_seen_at": None,
+                "dojo_uids": [], "active_replay_uid": None, "replay_uids": [], "created_at": ts, "last_seen_at": None,
             }
             reg["agents"][aid] = seat
             reg["updated_at"] = ts
             atomic_write_json_file(self.registry_path, reg, indent=2)
-        if not self.wake_rules_path(aid).is_file():
-            atomic_write_json_file(self.wake_rules_path(aid), {"schema_version": 1, "updated_at": ts, "rules": []}, indent=2)
-        if not self.soul_capsule_path(aid).is_file():
-            atomic_write_json_file(self.soul_capsule_path(aid), default_soul_capsule(aid), indent=2)
+        if not self.wake_rules_path(aid).is_file(): atomic_write_json_file(self.wake_rules_path(aid), {"schema_version": 1, "updated_at": ts, "rules": []}, indent=2)
+        if not self.soul_capsule_path(aid).is_file(): atomic_write_json_file(self.soul_capsule_path(aid), default_soul_capsule(aid), indent=2)
         all_seats = self.list_seats()
         pub = next((s for s in all_seats if s["agent_id"] == aid), _public_seat(seat, slot_idx=len(existing)))
-        return pub, raw_token, render_invite_prompt(pub, raw_token, mcp_port=self.mcp_port, existing_seats=all_seats, extra_skins=extra_skins)
+        return pub, raw_token, render_invite_prompt(pub, raw_token, mcp_port=self.mcp_port, existing_seats=all_seats, extra_skins=extra_skins, base_dir=self.base_dir)
 
     def update_seat_profile(
         self,
@@ -313,7 +297,7 @@ class ArenaPluginStore:
         all_seats = self.list_seats()
         pub = next((s for s in all_seats if s["agent_id"] == aid), _public_seat(seat))
         extra_skins = _SKINS.list_skin_packs(self).get("skins") or []
-        prompt = render_invite_prompt(pub, new_tok, mcp_port=self.mcp_port, existing_seats=all_seats, extra_skins=extra_skins) if new_tok else None
+        prompt = render_invite_prompt(pub, new_tok, mcp_port=self.mcp_port, existing_seats=all_seats, extra_skins=extra_skins, base_dir=self.base_dir) if new_tok else None
         return pub, new_tok, prompt
 
     def load_wake_rules(self, agent_id: str) -> list[dict[str, Any]]:

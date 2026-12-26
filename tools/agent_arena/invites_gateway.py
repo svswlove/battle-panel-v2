@@ -21,6 +21,8 @@ def _to_synthetic_seat(inv: dict[str, Any]) -> dict[str, Any]:
         "name": str(inv.get("name") or aid),
         "style_profile": str(inv.get("style_profile") or "balanced"),
         "onboarding_mode": ob_mode,
+        "scope": str(inv.get("scope") or "full_trade").strip().lower() or "full_trade",
+        "seat_dir": str(inv.get("seat_dir") or ""),
         "theme_color": str(inv.get("theme_color") or ""),
         "chibi_skin": str(inv.get("chibi_skin") or ""),
         "avatar": copy.deepcopy(inv.get("avatar")),
@@ -119,6 +121,7 @@ def mark_invite_bootstrapped(
     invite_id: str,
     *,
     skill_dir: str = "",
+    seat_dir: str = "",
     bound_session: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """第一步拉取 Skill 装机包：仅将票据推进为 BOOTSTRAPPED，绝不提前写入正式席位。"""
@@ -138,6 +141,8 @@ def mark_invite_bootstrapped(
         inv["bootstrapped_at"] = ts_str
         if skill_dir:
             inv["skill_dir"] = skill_dir
+        if seat_dir:
+            inv["seat_dir"] = seat_dir
         if bound_session is not None:
             inv["bound_session"] = copy.deepcopy(bound_session)
             inv["wake_transport"] = "bound_session"
@@ -195,6 +200,8 @@ def promote_invite_to_seat(
             "name": str(inv.get("name") or aid),
             "style_profile": str(inv.get("style_profile") or "balanced"),
             "onboarding_mode": str(inv.get("onboarding_mode") or "standard"),
+            "scope": str(inv.get("scope") or "full_trade").strip().lower() or "full_trade",
+            "seat_dir": str(inv.get("seat_dir") or storage.seat_dir(aid).as_posix()),
             "theme_color": chosen_color,
             "chibi_skin": norm_skin,
             "avatar": copy.deepcopy(norm_av),

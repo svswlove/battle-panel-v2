@@ -15,7 +15,7 @@ from starlette.routing import Route
 if TYPE_CHECKING:
     from fastmcp import FastMCP
 
-from tools.agent_arena.auth import ArenaAuthError, ArenaError, ArenaValidationError, AuthManager
+from tools.agent_arena.auth import ArenaAuthError, ArenaError, ArenaValidationError, AuthManager, is_write_tool_call
 from tools.agent_arena.hana_wake import auto_bind_calling_session
 from tools.agent_arena.invites_gateway import mark_invite_bootstrapped
 from tools.agent_arena.mcp_evolution_tools import EVOLUTION_TOOL_NAMES, register_evolution_tools
@@ -106,6 +106,8 @@ def _allowed_tool_params(service: ArenaService, tool_name: str) -> set[str]:
 
 
 def dispatch_tool_call(service: ArenaService, tool_name: str, token: str, kwargs: dict[str, Any]) -> dict[str, Any]:
+    if is_write_tool_call(tool_name, kwargs):
+        service.auth.assert_token_write_allowed(token, tool_name, kwargs)
     if tool_name not in ALL_TOOL_NAMES:
         raise ArenaError(f"未知工具: {tool_name}", status_code=404, error_code="unknown_tool")
     allowed = _allowed_tool_params(service, tool_name)
@@ -464,18 +466,25 @@ def _make_http_handlers(service: ArenaService):
             req_skill_dir, skill_dir_ok = validate_skill_dir(body.get("skill_dir"))
             if not skill_dir_ok:
                 return JSONResponse({"ok": False, "error": "invalid_skill_dir", "message": "skill_dir 非法：拒绝包含 .. 或越界的路径"}, status_code=400)
+            req_seat_dir, seat_dir_ok = validate_skill_dir(body.get("seat_dir"), require_abs=True)
+            if not seat_dir_ok:
+                return JSONResponse({"ok": False, "error": "invalid_seat_dir", "message": "seat_dir 非法：须为绝对路径且不含 .. 或特殊字符"}, status_code=400)
+            seat_only = bool(body.get("seat_only", False))
             req_bind_tag = str(body.get("bind_tag") or "").strip()[:96]
             req_cwd = str(body.get("cwd") or "").strip()[:260]
             other_sids = {str((o.get("bound_session") or {}).get("session_id") or "").strip() for o in (service.storage.list_seats() or []) if isinstance(o, dict) and str(o.get("agent_id") or "").lower() != seat["agent_id"] and str(o.get("status") or "") != "PAUSED" and str((o.get("bound_session") or {}).get("state") or "BOUND").upper() != "LOST"} - {""}
             bound_sess = auto_bind_calling_session(
                 seat["agent_id"], seat.get("name") or "", bind_tag=req_bind_tag, caller_cwd=req_cwd, exclude_session_ids=other_sids,
             )
+            eff_seat_dir = req_seat_dir or service.storage.seat_dir(seat["agent_id"]).as_posix()
             if seat.get("_is_pending_invite") and seat.get("_pending_invite_id"):
-                seat = mark_invite_bootstrapped(service.storage, str(seat["_pending_invite_id"]), skill_dir=req_skill_dir, bound_session=bound_sess)
-            elif req_skill_dir or bound_sess is not None:
+                seat = mark_invite_bootstrapped(service.storage, str(seat["_pending_invite_id"]), skill_dir=req_skill_dir, seat_dir=eff_seat_dir, bound_session=bound_sess)
+            elif req_skill_dir or req_seat_dir or bound_sess is not None:
                 def _upd(s: dict[str, Any]) -> None:
                     if req_skill_dir:
                         s["skill_dir"] = req_skill_dir
+                    if req_seat_dir:
+                        s["seat_dir"] = req_seat_dir
                     if bound_sess is not None:
                         s["bound_session"] = bound_sess
                         s["wake_transport"] = "bound_session"
@@ -483,7 +492,7 @@ def _make_http_handlers(service: ArenaService):
             host_hdr = str(request.headers.get("host") or f"{DEFAULT_MCP_HOST}:{DEFAULT_MCP_PORT}").strip()
             scheme = str(request.url.scheme or "http")
             http_base = sanitize_http_base(body.get("http_base"), f"{scheme}://{host_hdr}".rstrip("/"))
-            bundle = build_bootstrap_bundle(seat, http_base=http_base, raw_token=tok)
+            bundle = build_bootstrap_bundle(seat, http_base=http_base, raw_token=tok, seat_only=seat_only, base_dir=service.storage.base_dir)
             shash = str(bundle.get("skill_bundle_hash") or "")
             if shash and not seat.get("_is_pending_invite") and seat.get("agent_id"):
                 service.storage.mutate_seat(

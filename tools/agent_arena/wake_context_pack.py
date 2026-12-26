@@ -269,11 +269,15 @@ def build_tiered_wake_packet(
     epoch, ap_b, ap_u = int(seat.get("session_epoch") or 0), int(seat.get("ap_daily_budget") or 8), int(seat.get("ap_used_today") or 0)
     ap_rem = max(0, ap_b - ap_u)
     ml = (market_overview or {}).get("latest") if isinstance(market_overview, dict) else {}
-    skill_dir = str(seat.get("skill_dir") or f".agents/skills/agent-arena-{aid}").strip()
+    from tools.agent_arena.seat_paths import build_arena_cli_cmd, builtin_skill_posix, resolve_seat_dir_for_prompt  # noqa: PLC0415
+
+    builtin_posix = builtin_skill_posix()
+    sdir_posix = resolve_seat_dir_for_prompt(seat).as_posix()
+    cli_base = build_arena_cli_cmd(seat)
     rule0 = rules[0] if rules else {"rule_id": "hit", "type": "price_above"}
     rids = [str(r.get("rule_id") or "") for r in rules]
     r_tag, r_ref = ("EVENING_DEBRIEF", "evening-debrief.md") if "pulse_2115" in rids else ("LIVE_ARENA", "live-arena.md")
-    route_line = "- [本会话已加载盘中规约，严禁重读本地 SKILL.md / references 文件]" if route_already_loaded else f"- 渐进式技能路标: 按需读取本地 `{skill_dir}/SKILL.md`、`{skill_dir}/references/{r_ref}` 与 `{skill_dir}/seat_profile.md`（切勿写全局置顶记忆），用同目录 `scripts/arena_client.py` 执行。"
+    route_line = "- [本会话已加载盘中规约，严禁重读本地 SKILL.md / references 文件]" if route_already_loaded else f"- 渐进式技能路标: 按需只读内置 `{builtin_posix}/SKILL.md`、`{builtin_posix}/references/{r_ref}` 与私有档案 `{sdir_posix}/seat_profile.md`（切勿写全局置顶记忆），用 `{cli_base}` 执行。"
     if skill_sync_note: route_line = f"{route_line}\n- {skill_sync_note}"
     br = ml.get("breadth") if isinstance(ml.get("breadth"), dict) else {}
     adv, dec, emo_s = br.get("advance", br.get("up")), br.get("decline", br.get("down")), ml.get("emotion_score")

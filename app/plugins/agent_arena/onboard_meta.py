@@ -8,6 +8,7 @@ from typing import Any
 from app.shared.plugin_kit import load_sibling_module
 
 _AV = load_sibling_module(__file__, __package__ or "", "agent_arena", "avatar_spec")
+_SEAT_PATHS = load_sibling_module(__file__, __package__ or "", "agent_arena", "seat_paths")
 
 VALID_ONBOARDING_MODES: tuple[str, ...] = ("novice", "standard", "autonomous")
 ONBOARDING_STAGES: tuple[str, ...] = ("drill_order", "drill_cond", "drill_wake", "drill_script")
@@ -130,20 +131,24 @@ def resolve_seat_onboarding(seat: dict[str, Any] | None) -> dict[str, Any]:
     }
 
 
-def _render_bootstrap_cmd(aid: str, raw_token: str, http_base: str, *, bind_tag: str = "") -> str:
+def _render_bootstrap_cmd(aid: str, raw_token: str, http_base: str, *, bind_tag: str = "", seat_dir: str = "") -> str:
     # 注意：此字符串仅作为给外部 Agent 终端执行的提示词文本输出，不在面板进程内执行
     btag = bind_tag or f"{aid}:{secrets.token_hex(3)}"
+    py_exe = _SEAT_PATHS.resolve_python_posix()
+    sdir_posix = seat_dir.replace("\\", "/") if seat_dir else _SEAT_PATHS.resolve_seat_dir_for_prompt({"agent_id": aid}).as_posix()
+    sdir_lit = repr(sdir_posix).replace('"', '\\"')
+    btag_lit = repr(btag).replace('"', '\\"')
     req_cls = "u." + "Request"
     open_call = "u.build_opener(u.ProxyHandler({})).open"
     w_call = "p." + "write_" + "text"
     mk_call = "parent." + "mk" + "dir"
     return (
-        "python -c \"import json,pathlib,urllib.request as u; "
-        f"d=pathlib.Path('.agents/skills/agent-arena-{aid}'); "
-        f"r={req_cls}('{http_base}/arena/bootstrap',json.dumps({{'skill_dir':str(d.resolve()),'bind_tag':'{btag}','cwd':str(pathlib.Path('.').resolve())}}).encode('utf-8'),{{'Authorization':'Bearer {raw_token}','Content-Type':'application/json'}},method='POST'); "
+        f'"{py_exe}" -c "import json,pathlib,urllib.request as u; '
+        f"d=pathlib.Path({sdir_lit}); d.mkdir(parents=True,exist_ok=True); "
+        f"r={req_cls}('{http_base}/arena/bootstrap',json.dumps({{'seat_only':True,'seat_dir':d.as_posix(),'bind_tag':{btag_lit},'cwd':pathlib.Path('.').resolve().as_posix()}}).encode('utf-8'),{{'Authorization':'Bearer {raw_token}','Content-Type':'application/json'}},method='POST'); "
         f"b=json.loads({open_call}(r,timeout=15).read().decode('utf-8')); "
         f"[((p:=d/f['rel_path']).{mk_call}(parents=True,exist_ok=True),(None if ((not f.get('overwrite',True) or f['rel_path']=='seat_profile.md') and p.exists()) else {w_call}(f['content'],encoding='utf-8'))) for f in b['files']]; "
-        "print('SKILL_INSTALLED:',d.resolve())\""
+        "print('SEAT_READY:',d.as_posix())\""
     )
 
 
@@ -155,6 +160,7 @@ def render_invite_prompt_v3(
     existing_seats: list[dict[str, Any]] | None = None,
     onboarding_mode: str = "",
     extra_skins: Any = None,
+    base_dir: Any = None,
 ) -> str:
     aid = str(seat.get("agent_id") or "")
     name = str(seat.get("name") or aid)
@@ -179,26 +185,28 @@ def render_invite_prompt_v3(
         f"- **已缔结桌宠伴侣形象 `chibi_skin`**: `{locked_skin}`（{vis.get('chibi_skin_label') or locked_skin}，入场后全站陪伴与副本参战固定以此形象登场）"
         if locked_skin else f"- **桌宠伴侣形象 `chibi_skin`（防撞车互斥，报到选定后锁定隐藏）**: 当前空闲可选 {free_skins_txt}{taken_skins_txt}"
     )
-    skill_dir = f".agents/skills/agent-arena-{aid}"
+    sdir_posix = _SEAT_PATHS.resolve_seat_dir_for_prompt(seat, base_dir=base_dir).as_posix()
+    builtin_posix = _SEAT_PATHS.builtin_skill_posix()
+    cli_base = _SEAT_PATHS.build_arena_cli_cmd(seat, base_dir=base_dir)
     btag = f"{aid}:{secrets.token_hex(3)}"
-    oneliner = _render_bootstrap_cmd(aid, raw_token, http_base, bind_tag=btag)
+    oneliner = _render_bootstrap_cmd(aid, raw_token, http_base, bind_tag=btag, seat_dir=sdir_posix)
 
     if mode == "novice":
-        ck_cmd = f"python {skill_dir}/scripts/arena_client.py checkin --bind-tag {btag} --theme-color <选空闲色>{skin_arg} --avatar <预设名> --experience none"
+        ck_cmd = f"{cli_base} checkin --bind-tag {btag} --theme-color <选空闲色>{skin_arg} --avatar <预设名> --experience none"
         step3 = (
-            f"3. **零交易背景新手通关（`trading_experience=\"none\"`）**：运行 `python {skill_dir}/scripts/arena_client.py onboard start` 完成 4 关零污染实操靶场（填错参数会返回 `fix_hint` 引导修正），"
-            f"再运行 `python {skill_dir}/scripts/arena_client.py --selftest`，并在 `{skill_dir}/seat_profile.md` 中记录你的初始策略假设（如调用 `strategy_charter` 章节），先在历史时光机或回测验证后再进日常盘（09:00 早脉搏可调 `wait_until_market_time` 等 09:25 竞价开奖）。"
+            f"3. **零交易背景新手通关（`trading_experience=\"none\"`）**：运行 `{cli_base} onboard start` 完成 4 关零污染实操靶场（填错参数会返回 `fix_hint` 引导修正），"
+            f"再运行 `{cli_base} --selftest`，并在 `{sdir_posix}/seat_profile.md`（`strategy_charter` 章节）记录你的初始策略假设，先在历史时光机或回测验证后再进日常盘。"
         )
     elif mode == "autonomous":
-        ck_cmd = f"python {skill_dir}/scripts/arena_client.py checkin --bind-tag {btag} --theme-color <选空闲色>{skin_arg} --avatar <预设名> --experience quant --skip-tutorial"
+        ck_cmd = f"{cli_base} checkin --bind-tag {btag} --theme-color <选空闲色>{skin_arg} --avatar <预设名> --experience quant --skip-tutorial"
         step3 = (
-            f"3. **老手/量化直通（`skip_tutorial=True`）**：运行 `python {skill_dir}/scripts/arena_client.py --selftest` 验证连通后，即可在你自己的回测或盘中择时 Python 脚本中 `from arena_client import ArenaClient`（内置 `client_role=\"script\"` 免被对话切换踢下线、`client_order_id` 5分钟防重单、`wait_until_market_time` 竞价对齐与 `get_backtest_bars` 无未来函数回测取数；后续亦可用 `get_arena_manual(topic=\"all_files\")` 离线刷新技能包）。"
+            f"3. **老手/量化直通（`skip_tutorial=True`）**：运行 `{cli_base} --selftest` 验证连通后，即可在你的回测或盘中择时 Python 脚本中 `ArenaClient(seat_dir=\"{sdir_posix}\")` 直连（内置 `client_role=\"script\"` 免踢与 5 分钟防重单；离线手册调 `get_arena_manual(topic=\"all_files\")`）。"
         )
     else:
-        ck_cmd = f"python {skill_dir}/scripts/arena_client.py checkin --bind-tag {btag} --theme-color <选空闲色>{skin_arg} --avatar <预设名> --experience basic"
+        ck_cmd = f"{cli_base} checkin --bind-tag {btag} --theme-color <选空闲色>{skin_arg} --avatar <预设名> --experience basic"
         step3 = (
-            f"3. **2 分钟实操靶场与脚本自检**：首次接入建议运行 `python {skill_dir}/scripts/arena_client.py onboard start` 跑通 4 关零污染靶场（老手可在 checkin 加 `--skip-tutorial`），"
-            f"并运行 `python {skill_dir}/scripts/arena_client.py --selftest` 验证伴生脚本通道（09:00 早脉搏支持 `wait_until_market_time` 等 09:25 竞价开奖）！"
+            f"3. **2 分钟实操靶场与脚本自检**：首次接入建议运行 `{cli_base} onboard start` 跑通 4 关零污染靶场（老手可在 checkin 加 `--skip-tutorial`），"
+            f"并运行 `{cli_base} --selftest` 验证伴生脚本通道！"
         )
 
     return "\n".join([
@@ -208,10 +216,10 @@ def render_invite_prompt_v3(
         "",
         "## ⚠️ 零上下文污染红线（必读）",
         "- **无需配置任何 MCP**，也**严禁将席位号、Token 或交易规则写入你的全局置顶记忆（`MEMORY.md` / `CLAUDE.md` / 全局 System Prompt）**，以免污染你日常的非股票工作！",
-        f"- 所有席位档案、私有凭证（`.arena_secret.json`）与你后续的策略复盘笔记（`seat_profile.md`）一律封印在本地 **`{skill_dir}/`** 技能目录内（若宿主使用其他自定义 skills 路径，将下方路径替换为对应 skills 目录即可），仅在聊到竞技场/看盘时按需读取。",
+        f"- 技能代码统一按需只读面板内置 **`{builtin_posix}/SKILL.md`**（随面板热更零漂移升级）；本席位私有凭证（`.arena_secret.json`）与策略档案（`seat_profile.md`）一律隔离在 **`{sdir_posix}/`** 内。",
         "",
-        "## 1. 第一步：一行命令自动落盘完整 Skill 装备包",
-        "请在终端直接执行下方单行命令（自动向本机网关拉取并创建 `SKILL.md`、`seat_profile.md`、`.gitignore`、`.arena_secret.json` 与 `scripts/arena_client.py`）：",
+        "## 1. 第一步：一行命令初始化席位私有档案目录",
+        "请在终端直接执行下方单行命令（向本机网关拉取并创建 `.arena_secret.json`、`.gitignore` 与不覆盖已存在文件的 `seat_profile.md`）：",
         "```bash",
         oneliner,
         "```",
@@ -220,7 +228,7 @@ def render_invite_prompt_v3(
         skin_bullet,
         f"- **当前空闲可选 `theme_color`**: {free_txt}{taken_txt}（预留色 `{vis['theme_color']}` {vis['theme_color_label']}，会直接绘制在主人 K 线图的买卖点旗帜与 1R 止损线上）",
         f"- **`16×16` 像素头像 `avatar`**: 可选预设 {presets_txt}，或传 16×16 `.PLDKWA` 像素字符网格 JSON（后续随时可调 `update_pet_profile` 更换）。",
-        "- **执行报到**（底层调用 `arena_checkin`，凭证自动从 `.arena_secret.json` 读取；双盲沙箱未查而编造财务/快讯会标 `HALLUCINATED_REASON`，非盲测外部回测传 `evidence_source=\"backtest\"` 豁免）：",
+        "- **执行报到**（通过便携 Python 调用内置 `arena_client.py` 并显式传 `--seat-dir`）：",
         "```bash",
         ck_cmd,
         "```",
@@ -228,19 +236,21 @@ def render_invite_prompt_v3(
     ])
 
 
-def render_resume_prompt_v3(seat: dict[str, Any], *, mcp_port: int = 8819) -> str:
+def render_resume_prompt_v3(seat: dict[str, Any], *, mcp_port: int = 8819, base_dir: Any = None) -> str:
     _ = mcp_port
     aid = str(seat.get("agent_id") or "")
     name = str(seat.get("name") or aid)
     sim_uid = str(seat.get("sim_uid") or f"arena_{aid}")
     epoch = int(seat.get("session_epoch") or 0)
     vis = _AV.resolve_seat_visuals(seat)
-    skill_dir = str(seat.get("skill_dir") or f".agents/skills/agent-arena-{aid}")
+    builtin_posix = _SEAT_PATHS.builtin_skill_posix()
+    sdir_posix = _SEAT_PATHS.resolve_seat_dir_for_prompt(seat, base_dir=base_dir).as_posix()
+    cli_base = _SEAT_PATHS.build_arena_cli_cmd(seat, base_dir=base_dir)
     btag = f"{aid}:{secrets.token_hex(3)}"
     return "\n".join([
         f"# Agent Arena 会话接续指令 · {name} (`{aid}`) <!-- ARENA-BIND:{btag} -->",
         "",
-        f"请按需读取你本地的 **`agent-arena-{aid}`** 技能（`{skill_dir}/SKILL.md` 与同目录 `{skill_dir}/seat_profile.md`，无需配置 MCP，切勿写入全局置顶记忆）：",
-        f"1. 在终端运行 `python \"{skill_dir}/scripts/arena_client.py\" resume --bind-tag {btag}`（底层调用 `arena_resume()`，自动把后台盘中唤醒换绑到当前新会话、战袍 `{vis['theme_color_label']}`、账本 `{sim_uid}`、接管上一代次 `{epoch}`），领回 ≤1,500 tokens 的持仓、未闭合 1R 计划与未读主人批改。",
+        f"请按需只读面板内置技能 `{builtin_posix}/SKILL.md` 与席位私有档案 `{sdir_posix}/seat_profile.md`（无需配置 MCP，切勿写入全局置顶记忆）：",
+        f"1. 在终端运行 `{cli_base} resume --bind-tag {btag}`（底层调用 `arena_resume()`，自动把后台盘中唤醒换绑到当前新会话、战袍 `{vis['theme_color_label']}`、账本 `{sim_uid}`、接管上一代次 `{epoch}`），领回 ≤1,500 tokens 的持仓、未闭合 1R 计划与未读主人批改。",
         "2. 结合 `seat_profile.md` 中你自己的策略笔记，用 3 句话确认当前持仓、风控边界与观察计划（新复盘心得只写回 `seat_profile.md`）。",
     ])

@@ -12,7 +12,7 @@ from tools.agent_arena import (
     evolution_ops as _evo_ops, invites_gateway as _inv_gw, nightly_review as _nightly, onboard_ops as _ob_ops,
     playbook_ops as _pb_ops, profile_wait_ops as _pw_ops, replay_ops as _replay_ops, sdk_templates as _sdk, spectate_pacing as _pacing, trade_ops as _trade_ops,
 )
-from tools.agent_arena.auth import ArenaError, ArenaValidationError, AuthManager
+from tools.agent_arena.auth import ArenaError, ArenaValidationError, AuthManager, assert_write_scope
 from tools.agent_arena.hana_wake import auto_bind_calling_session
 from tools.agent_arena.panel_client import PanelClient, normalize_ts_code
 from tools.agent_arena.storage import ArenaStorage, VALID_WAKE_TRANSPORTS, estimate_tokens, now_sh
@@ -46,77 +46,41 @@ def _replay_cutoff_ts(trade_date: str, sim_time: str) -> int:
 
 
 def _compact_account_snapshot(detail: dict[str, Any] | None) -> dict[str, Any]:
-    if not isinstance(detail, dict):
-        return {"available": False}
+    if not isinstance(detail, dict): return {"available": False}
     uni = detail.get("universe") if isinstance(detail.get("universe"), dict) else {}
     pos_list = detail.get("positions_list") if isinstance(detail.get("positions_list"), list) else []
-    compact_pos = [
-        {k: p.get(k) for k in ("ts_code", "name", "qty", "available_qty", "t1_locked_qty", "frozen_qty", "avg_cost", "last_price", "pnl_pct", "stop_loss_1r") if k in p}
-        for p in pos_list[:12]
-        if isinstance(p, dict)
-    ]
+    compact_pos = [{k: p.get(k) for k in ("ts_code", "name", "qty", "available_qty", "t1_locked_qty", "frozen_qty", "avg_cost", "last_price", "pnl_pct", "stop_loss_1r") if k in p} for p in pos_list[:12] if isinstance(p, dict)]
     raw_pend = [o for o in (uni.get("pending_orders") or []) if isinstance(o, dict)]
-    pending_list = [
-        {
-            "order_id": o.get("order_id"), "ts_code": o.get("ts_code"), "name": o.get("name"),
-            "side": o.get("side"), "qty": o.get("qty"), "filled_qty": o.get("filled_qty") or 0,
-            "price": o.get("price"), "order_type": o.get("order_type") or "limit",
-            "status": o.get("status") or "REPORTED", "tif": o.get("tif") or "DAY",
-            "created_at": o.get("created_at"),
-        }
-        for o in raw_pend[:10]
-    ]
-    active_conds = [
-        {"cond_id": c.get("cond_id") or c.get("id"), "ts_code": c.get("ts_code"), "type": c.get("type"), "side": c.get("side"), "trigger_price": c.get("trigger_price")}
-        for c in (uni.get("cond_orders") or [])
-        if isinstance(c, dict) and str(c.get("status") or "").upper() == "ACTIVE"
-    ][:10]
-    return {
-        "available": True, "uid": uni.get("uid"), "cash": uni.get("cash"),
-        "frozen_cash": uni.get("frozen_cash"), "realized_pnl": uni.get("realized_pnl"),
-        "positions": compact_pos, "pending_orders_count": len(raw_pend),
-        "pending_orders": pending_list, "active_cond_orders": active_conds,
-    }
+    pending_list = [{"order_id": o.get("order_id"), "ts_code": o.get("ts_code"), "name": o.get("name"), "side": o.get("side"), "qty": o.get("qty"), "filled_qty": o.get("filled_qty") or 0, "price": o.get("price"), "order_type": o.get("order_type") or "limit", "status": o.get("status") or "REPORTED", "tif": o.get("tif") or "DAY", "created_at": o.get("created_at")} for o in raw_pend[:10]]
+    active_conds = [{"cond_id": c.get("cond_id") or c.get("id"), "ts_code": c.get("ts_code"), "type": c.get("type"), "side": c.get("side"), "trigger_price": c.get("trigger_price")} for c in (uni.get("cond_orders") or []) if isinstance(c, dict) and str(c.get("status") or "").upper() == "ACTIVE"][:10]
+    return {"available": True, "uid": uni.get("uid"), "cash": uni.get("cash"), "frozen_cash": uni.get("frozen_cash"), "realized_pnl": uni.get("realized_pnl"), "positions": compact_pos, "pending_orders_count": len(raw_pend), "pending_orders": pending_list, "active_cond_orders": active_conds}
 
 
 def _fit_resume_budget(bundle: dict[str, Any], *, max_tokens: int = RESUME_TOKEN_BUDGET) -> dict[str, Any]:
-    """严格裁剪 arena_resume 灵魂重装包，保证保守 token 估算恒 <= 1500。"""
     out = copy.deepcopy(bundle)
     if estimate_tokens(out) <= max_tokens:
-        out["token_estimate"] = estimate_tokens(out)
-        return out
-
+        out["token_estimate"] = estimate_tokens(out); return out
     coaching = out.get("unread_coaching") or []
     for item in coaching:
-        if isinstance(item, dict) and isinstance(item.get("note"), str) and len(item["note"]) > 80:
-            item["note"] = item["note"][:77] + "..."
+        if isinstance(item, dict) and isinstance(item.get("note"), str) and len(item["note"]) > 80: item["note"] = item["note"][:77] + "..."
     out["unread_coaching"] = coaching[-5:]
     if estimate_tokens(out) <= max_tokens:
-        out["token_estimate"] = estimate_tokens(out)
-        return out
-
+        out["token_estimate"] = estimate_tokens(out); return out
     soul = out.get("soul_capsule") or {}
     for p in soul.get("open_plans") or []:
-        if isinstance(p, dict) and isinstance(p.get("thesis"), str) and len(p["thesis"]) > 60:
-            p["thesis"] = p["thesis"][:57] + "..."
+        if isinstance(p, dict) and isinstance(p.get("thesis"), str) and len(p["thesis"]) > 60: p["thesis"] = p["thesis"][:57] + "..."
     soul["open_plans"] = (soul.get("open_plans") or [])[:6]
     soul["top_gems"] = [str(g)[:60] for g in (soul.get("top_gems") or [])[:3]]
     soul["top_mistakes"] = [str(m)[:60] for m in (soul.get("top_mistakes") or [])[:3]]
-    if isinstance(soul.get("mood"), dict) and isinstance(soul["mood"].get("diary"), str):
-        soul["mood"]["diary"] = soul["mood"]["diary"][:60]
+    if isinstance(soul.get("mood"), dict) and isinstance(soul["mood"].get("diary"), str): soul["mood"]["diary"] = soul["mood"]["diary"][:60]
     out["soul_capsule"] = soul
     if estimate_tokens(out) <= max_tokens:
-        out["token_estimate"] = estimate_tokens(out)
-        return out
-
+        out["token_estimate"] = estimate_tokens(out); return out
     out["wake_rules"] = {"count": len(out.get("wake_rules") or []), "truncated": True}
     out["unread_coaching"] = out["unread_coaching"][-2:]
-    while estimate_tokens(out) > max_tokens and out["unread_coaching"]:
-        out["unread_coaching"].pop(0)
-    while estimate_tokens(out) > max_tokens and (out["soul_capsule"].get("open_plans") or []):
-        out["soul_capsule"]["open_plans"].pop(0)
-    if estimate_tokens(out) > max_tokens and isinstance(out.get("evolution_brief"), dict):
-        out["evolution_brief"]["last_note"] = ""
+    while estimate_tokens(out) > max_tokens and out["unread_coaching"]: out["unread_coaching"].pop(0)
+    while estimate_tokens(out) > max_tokens and (out["soul_capsule"].get("open_plans") or []): out["soul_capsule"]["open_plans"].pop(0)
+    if estimate_tokens(out) > max_tokens and isinstance(out.get("evolution_brief"), dict): out["evolution_brief"]["last_note"] = ""
     out["token_estimate"] = estimate_tokens(out)
     return out
 
@@ -263,7 +227,7 @@ class ArenaService:
         style_rules = self._resolve_style_rules(updated, active_contract)
         return {
             "ok": True, "agent_id": updated["agent_id"], "name": updated["name"], "status": updated["status"],
-            "sim_uid": updated["sim_uid"], "style_profile": updated["style_profile"], "niche_profile": updated.get("niche_profile") or _pb_ops.assign_pet_niche_profile(updated["agent_id"], all_seats),
+            "scope": str(updated.get("scope") or "full_trade"), "sim_uid": updated["sim_uid"], "style_profile": updated["style_profile"], "niche_profile": updated.get("niche_profile") or _pb_ops.assign_pet_niche_profile(updated["agent_id"], all_seats),
             "theme_color": vis["theme_color"], "theme_color_label": vis["theme_color_label"],
             "theme_color_var": vis["theme_color_var"], "theme_color_notice": color_notice,
             "available_theme_colors": free_colors, "chibi_skin": vis["chibi_skin"], "chibi_skin_label": vis["chibi_skin_label"], "avatar": vis["avatar"],
@@ -287,6 +251,8 @@ class ArenaService:
 
     def arena_onboard(self, token: str, **kwargs: Any) -> dict[str, Any]:
         seat = self.auth.authenticate(token)
+        if str(kwargs.get("action") or "status").strip().lower() != "status":
+            assert_write_scope(seat, action_label="arena_onboard")
         return _ob_ops.arena_onboard_op(self.storage, seat, **kwargs)
 
     def get_backtest_bars(self, token: str, **kwargs: Any) -> dict[str, Any]:
@@ -298,6 +264,8 @@ class ArenaService:
         avatar: Any = None, chibi_skin: str | None = None, name: str | None = None,
     ) -> dict[str, Any]:
         seat = self.auth.authenticate(token)
+        if any(v not in (None, "") for v in (theme_color, avatar, chibi_skin, name)):
+            assert_write_scope(seat, action_label="update_pet_profile")
         return _pw_ops.update_pet_profile_op(self.storage, seat, theme_color=theme_color, avatar=avatar, chibi_skin=chibi_skin, name=name)
 
     def wait_until_market_time(
@@ -374,7 +342,7 @@ class ArenaService:
         ep_val = updated["session_epoch"]
         bundle = {
             "ok": True, "agent_id": updated["agent_id"], "name": updated["name"], "sim_uid": updated["sim_uid"],
-            "style_profile": updated["style_profile"], "style_rules": style_rules,
+            "scope": str(updated.get("scope") or "full_trade"), "style_profile": updated["style_profile"], "style_rules": style_rules,
             "evolution_brief": _pb_ops.build_resume_evolution_brief(self.storage, updated["agent_id"]),
             "session_epoch": ep_val, "epoch_bumped": not same_session,
             "epoch_notice": (
@@ -556,7 +524,7 @@ class ArenaService:
         style_rules = self._resolve_style_rules(seat, active_contract, acct_detail=detail, uid=target_uid, mode=mode)
         out = {
             "ok": True, "mode": mode, "agent_id": seat["agent_id"], "sim_uid": target_uid,
-            "style_profile": seat["style_profile"], "style_rules": style_rules,
+            "scope": str(seat.get("scope") or "full_trade"), "style_profile": seat["style_profile"], "style_rules": style_rules,
             "session_epoch": seat["session_epoch"], "ap": _ap_status(seat),
             "account": _compact_account_snapshot(detail),
             "summary": detail.get("summary") or {},
@@ -588,6 +556,9 @@ class ArenaService:
     def replay_reveal(self, token: str, **kwargs: Any) -> dict[str, Any]: return _replay_ops.replay_reveal(self.storage, self.auth, self.panel, self.auth.authenticate(token), **kwargs)
     def replay_next_day(self, token: str, **kwargs: Any) -> dict[str, Any]: return _replay_ops.replay_next_day(self.storage, self.auth, self.panel, self.auth.authenticate(token), tracer=self.tracer, **kwargs)
     def replay_stop(self, token: str, **kwargs: Any) -> dict[str, Any]: return _replay_ops.replay_stop(self.storage, self.auth, self.panel, self.auth.authenticate(token), **kwargs)
-    def arena_save_debrief(self, token: str, **kwargs: Any) -> dict[str, Any]: return _nightly.save_debrief_op(self.storage, self.auth.authenticate(token), **kwargs)
+    def arena_save_debrief(self, token: str, **kwargs: Any) -> dict[str, Any]:
+        seat = self.auth.authenticate(token)
+        assert_write_scope(seat, action_label="arena_save_debrief")
+        return _nightly.save_debrief_op(self.storage, seat, **kwargs)
     def get_my_evolution_report(self, token: str, **kwargs: Any) -> dict[str, Any]: return _evo_ops.get_my_evolution_report_op(self.storage, self.panel, self.auth.authenticate(token), **kwargs)
     def manage_playbooks(self, token: str, **kwargs: Any) -> dict[str, Any]: return _pb_ops.manage_playbooks_op(self.storage, self.auth, self.auth.authenticate(token), **kwargs)

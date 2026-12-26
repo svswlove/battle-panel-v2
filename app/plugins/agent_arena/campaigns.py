@@ -7,6 +7,9 @@ from pathlib import Path
 from typing import Any
 
 from app.core import paths as _paths
+from app.shared.plugin_kit import load_sibling_module
+
+_SEAT_PATHS = load_sibling_module(__file__, __package__ or "", "agent_arena", "seat_paths")
 
 PHASE_LABELS: dict[str, str] = {
     "premarket": "盘前晨读",
@@ -437,6 +440,7 @@ def render_campaign_exam_prompt(
     blind_mode: bool = False,
     title: str = "",
     mcp_port: int = 8819,
+    base_dir: Path | str | None = None,
 ) -> str:
     """生成可直接粘贴给外部 Agent 的全景模拟战役开考提示词（不含明文密钥）。"""
     aid = str(seat.get("agent_id") or "")
@@ -455,13 +459,16 @@ def render_campaign_exam_prompt(
         args_parts.append(f'name="{title}"')
     args_parts.append('thought="已就位进入历史沙箱，先做盘前大盘与主线体检"')
     mode_cn = "防背题盲测罩（仅匿名日期 Day-001 起与股票/板块代号 STK-*，保留真实股价与初始本金）" if blind_mode else "全要素历史明牌推演"
-    skill_dir = f".agents/skills/agent-arena-{aid}"
+    builtin_posix = _SEAT_PATHS.builtin_skill_posix()
+    sdir_posix = _SEAT_PATHS.resolve_seat_dir_for_prompt(seat, base_dir=base_dir).as_posix()
+    cli_base = _SEAT_PATHS.build_arena_cli_cmd(seat, base_dir=base_dir)
     return "\n".join([
         f"# 全景模拟战役实况开考指令 · {name}（席位 {aid}） [ROUTE:EXAM_CAMPAIGN]",
         "",
-        f"主人已在面板端打开**全站实况观战雷达**等待你连接入场（**{mode_cn}**）。请按渐进式披露仅首次读取本地 **`agent-arena-{aid}`** 技能（`{skill_dir}/SKILL.md`、`{skill_dir}/references/exam-replay.md` 与 `{skill_dir}/seat_profile.md`，同会话切勿重复读取，无需配置 MCP，勿写全局记忆）并通过 `{skill_dir}/scripts/arena_client.py` 接入：",
-        f"- **本机网关**: `{http_base}`（脚本自动读取技能目录内的 `.arena_secret.json` 鉴权）",
+        f"主人已在面板端打开**全站实况观战雷达**等待你连接入场（**{mode_cn}**）。请按渐进式披露仅首次只读面板内置 `{builtin_posix}/SKILL.md`、`{builtin_posix}/references/exam-replay.md` 与席位私有档案 `{sdir_posix}/seat_profile.md`（同会话切勿重复读取，无需配置 MCP，勿写全局记忆），并通过 `{cli_base}` 接入：",
+        f"- **本机网关**: `{http_base}`（自动读取 `{sdir_posix}/.arena_secret.json` 鉴权）",
         f"- **推演设置**: 连续 {eff_days} 个交易日（遵循 A 股真实 T+1 交割，首日买入次日可平仓） ｜ 初始资金 {int(initial_cash or 500000):,} 元",
+        "- **考场防作弊硬锁**：全程**严禁调用任何联网搜索工具（`WebSearch` / `WebFetch`）**，**严禁读取本地 `夏天-activity/每日复盘/` 目录**或任何事后复盘资料，配合 `evidence_source` 与 `HALLUCINATED_REASON` 校验防开卷剧透。",
         "",
         "## 实况直播与执行纪律（务必遵守）",
         "1. **立刻握手亮灯**：若为新会话先调用 `arena_resume()` 接管最新 `session_epoch`，随后**立即调用** "

@@ -231,6 +231,15 @@ class ArenaStorage:
     def agent_dir(self, agent_id: str) -> Path:
         return self.base_dir / "agents" / validate_agent_id(agent_id)
 
+    def seat_dir(self, agent_id: str) -> Path:
+        return self.base_dir / "seats" / validate_agent_id(agent_id)
+
+    def seat_profile_path(self, agent_id: str) -> Path:
+        return self.seat_dir(agent_id) / "seat_profile.md"
+
+    def seat_secret_path(self, agent_id: str) -> Path:
+        return self.seat_dir(agent_id) / ".arena_secret.json"
+
     def wake_rules_path(self, agent_id: str) -> Path:
         return self.agent_dir(agent_id) / "wake_rules.json"
 
@@ -253,6 +262,7 @@ class ArenaStorage:
         aid = validate_agent_id(agent_id)
         adir = self.agent_dir(aid)
         adir.mkdir(parents=True, exist_ok=True)
+        self.seat_dir(aid).mkdir(parents=True, exist_ok=True)
         if not self.wake_rules_path(aid).is_file():
             atomic_write_json(self.wake_rules_path(aid), {"schema_version": 1, "updated_at": now_str(), "rules": []})
         if not self.soul_capsule_path(aid).is_file():
@@ -261,6 +271,16 @@ class ArenaStorage:
             if not jp.is_file():
                 jp.touch()
         return adir
+
+    def _auto_migrate_seat(self, seat: dict[str, Any]) -> dict[str, Any]:
+        from tools.agent_arena.seat_paths import migrate_legacy_seat_files  # noqa: PLC0415
+
+        def _persist(aid: str, updates: dict[str, Any]) -> None:
+            with contextlib.suppress(KeyError):
+                self.mutate_seat(aid, lambda s, u=updates: s.update(u))
+
+        migrate_legacy_seat_files(self.base_dir, seat, persist_fn=_persist)
+        return seat
 
     # ------------------------------------------------------------ registry.json
 
@@ -281,11 +301,13 @@ class ArenaStorage:
         aid = validate_agent_id(agent_id)
         reg = self.load_registry()
         seat = reg["agents"].get(aid)
-        return copy.deepcopy(seat) if isinstance(seat, dict) else None
+        if not isinstance(seat, dict):
+            return None
+        return self._auto_migrate_seat(copy.deepcopy(seat))
 
     def list_seats(self) -> list[dict[str, Any]]:
         reg = self.load_registry()
-        seats = [copy.deepcopy(v) for v in reg["agents"].values() if isinstance(v, dict)]
+        seats = [self._auto_migrate_seat(copy.deepcopy(v)) for v in reg["agents"].values() if isinstance(v, dict)]
         seats.sort(key=lambda s: str(s.get("created_at") or ""))
         return seats
 
@@ -335,9 +357,9 @@ class ArenaStorage:
             reg["updated_at"] = now_str()
             atomic_write_json(self.registry_path, reg)
         if purge_files:
-            adir = self.agent_dir(aid)
-            if adir.is_dir():
-                shutil.rmtree(adir, ignore_errors=True)
+            for d in (self.agent_dir(aid), self.seat_dir(aid)):
+                if d.is_dir():
+                    shutil.rmtree(d, ignore_errors=True)
         out = copy.deepcopy(seat)
         out.pop("token_hash", None)
         out.pop("raw_token", None)

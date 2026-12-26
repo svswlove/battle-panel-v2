@@ -81,7 +81,11 @@ def dojo_start_blind(
         event_type="TOOL_SCAN",
         payload={"tool": "dojo_start_blind", "scenario": sc, "dojo_uid": dojo_uid},
     )
-    out: dict[str, Any] = {"ok": True, "dojo_uid": dojo_uid, "scenario": sc, "session": compact_dojo_session(res.get("session"), stage="start", compact=compact)}
+    out: dict[str, Any] = {
+        "ok": True, "dojo_uid": dojo_uid, "scenario": sc,
+        "anti_cheat_guard": "考场防作弊锁定：严禁调用联网搜索（WebSearch/WebFetch），严禁读取本地 夏天-activity/每日复盘/ 目录，违者配合 evidence_source 与 HALLUCINATED_REASON 校验判罚。",
+        "session": compact_dojo_session(res.get("session"), stage="start", compact=compact),
+    }
     if isinstance(seat.get("bound_session"), dict) and seat["bound_session"].get("session_id"):
         out["session_isolation_notice"] = "考场防污染提示：dojo_* 建议在独立练习会话执行，或结束后日切 arena_resume 保持实盘会话轻装。"
     return out

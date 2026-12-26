@@ -18,6 +18,7 @@ from pathlib import Path
 from typing import Any
 
 from tools.agent_arena.sdk_templates import build_bootstrap_bundle
+from tools.agent_arena.seat_paths import migrate_legacy_seat_files, seat_private_dir
 from tools.agent_arena.storage import ArenaStorage, now_sh, now_str, read_json_safe
 from tools.agent_arena.wake_context_pack import normalize_wake_state
 
@@ -68,18 +69,22 @@ def _check_dir_ownership(cand: Path, aid: str) -> str:
     return "unknown"
 
 
-def validate_skill_dir(raw: Any) -> tuple[str, bool]:
-    """校验 bootstrap 传入的 skill_dir：拒绝 `..` 与明显越界路径。"""
+def validate_skill_dir(raw: Any, *, require_abs: bool = False) -> tuple[str, bool]:
+    """校验 bootstrap 传入的 skill_dir / seat_dir：拒绝 `..`、危险 shell 字符与越界路径。"""
     val = str(raw or "").strip()
     if not val:
         return "", True
     if len(val) > 260 or "\x00" in val or any(ord(ch) < 32 for ch in val):
+        return "", False
+    if any(ch in val for ch in ("'", '"', "$", "`", ";")):
         return "", False
     norm = val.replace("\\", "/")
     parts = [p for p in norm.split("/") if p not in ("", ".")]
     if not parts or any(p == ".." for p in parts):
         return "", False
     if norm in ("/", "~") or (len(norm) == 3 and norm[1:] == ":/"):
+        return "", False
+    if require_abs and not Path(norm).is_absolute():
         return "", False
     return val, True
 
@@ -174,14 +179,41 @@ def sync_seat_skill_dir(
     force: bool = False,
 ) -> dict[str, Any]:
     aid = str(seat.get("agent_id") or "").strip().lower()
+    if aid:
+        migrate_legacy_seat_files(
+            storage.base_dir,
+            seat,
+            persist_fn=lambda a, u: storage.mutate_seat(a, lambda s, upd=u: s.update(upd)),
+        )
     target_dir, reason = resolve_syncable_skill_dir(seat)
+    sdir = seat_private_dir(storage.base_dir, aid) if aid else None
     if target_dir is None:
+        if sdir is not None and ((sdir / "seat_profile.md").is_file() or (sdir / ".arena_secret.json").is_file()):
+            return {
+                "ok": True,
+                "agent_id": aid,
+                "status": "up_to_date",
+                "builtin_skill": True,
+                "seat_dir": sdir.as_posix(),
+                "bundle_hash": get_seat_skill_hash(seat, http_base=http_base),
+                "updated_files": [],
+            }
         return {
             "ok": False,
             "agent_id": aid,
             "status": "remote_or_missing",
             "bundle_hash": get_seat_skill_hash(seat, http_base=http_base),
             "reason": reason,
+        }
+    if sdir is not None and target_dir.resolve() == sdir.resolve():
+        return {
+            "ok": True,
+            "agent_id": aid,
+            "status": "up_to_date",
+            "builtin_skill": True,
+            "seat_dir": sdir.as_posix(),
+            "bundle_hash": get_seat_skill_hash(seat, http_base=http_base),
+            "updated_files": [],
         }
 
     eff_base = str(http_base or "http://127.0.0.1:8819").rstrip("/")
