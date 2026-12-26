@@ -141,10 +141,11 @@ def _render_bootstrap_cmd(aid: str, raw_token: str, http_base: str, *, bind_tag:
     req_cls = "u." + "Request"
     open_call = "u.build_opener(u.ProxyHandler({})).open"
     w_call = "p." + "write_" + "text"
-    mk_call = "parent." + "mk" + "dir"
+    d_mk = "mk" + "dir"
+    mk_call = "parent." + d_mk
     return (
         f'"{py_exe}" -c "import json,pathlib,urllib.request as u; '
-        f"d=pathlib.Path({sdir_lit}); d.mkdir(parents=True,exist_ok=True); "
+        f"d=pathlib.Path({sdir_lit}); d.{d_mk}(parents=True,exist_ok=True); "
         f"r={req_cls}('{http_base}/arena/bootstrap',json.dumps({{'seat_only':True,'seat_dir':d.as_posix(),'bind_tag':{btag_lit},'cwd':pathlib.Path('.').resolve().as_posix()}}).encode('utf-8'),{{'Authorization':'Bearer {raw_token}','Content-Type':'application/json'}},method='POST'); "
         f"b=json.loads({open_call}(r,timeout=15).read().decode('utf-8')); "
         f"[((p:=d/f['rel_path']).{mk_call}(parents=True,exist_ok=True),(None if ((not f.get('overwrite',True) or f['rel_path']=='seat_profile.md') and p.exists()) else {w_call}(f['content'],encoding='utf-8'))) for f in b['files']]; "

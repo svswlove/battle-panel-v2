@@ -23,7 +23,7 @@ ASSET_PREFIXES: tuple[str, ...] = ("frontend/", "assets/")
 _SIM_BLOCKED_CONTROL_PATHS: frozenset[str] = frozenset({
     "/api/notify/enqueue", "/api/notify/test", "/api/news/ingest",
     "/api/shell/run-script", "/api/shell/restart",
-    "/api/ai/test", "/api/ai/models", "/api/ai/review/generate", "/api/themes/import",
+    "/api/ai/hosts/select", "/api/ai/runs", "/api/themes/import",
 })
 QMT312_DIR = paths.WS / "envs" / "qmt312"
 
@@ -192,7 +192,7 @@ def create_app(plugins_dir: Path | str | None = None, web_dir: Path | str | None
                     return JSONResponse({"error": "csrf_referer_rejected", "referer": referer[:120]}, status_code=403)
         return await call_next(request)
 
-    from app.core import ai_ask, ai_mcp, ai_review, ai_service, contract as _contract, live_quotes as _lq, news_scheduler as _ns, notify, prewarm as _prewarm, quotes_protocol as _qp, real_ledger  # noqa: PLC0415
+    from app.core import ai_ask, ai_mcp, ai_review, contract as _contract, live_quotes as _lq, news_scheduler as _ns, notify, prewarm as _prewarm, quotes_protocol as _qp, real_ledger  # noqa: PLC0415
 
     _qp.clear_provider_hooks(_contract._HOOKS)
     register_hook("real_ledger.for_code", real_ledger.get_code_snapshot)
@@ -236,7 +236,6 @@ def create_app(plugins_dir: Path | str | None = None, web_dir: Path | str | None
     app.add_api_route("/api/notify/status", notify.status, methods=["GET"])
     app.add_api_route("/api/notify/list", lambda n=50: {"ok": True, "items": notify.recent(int(n))}, methods=["GET"])
     app.add_api_route("/api/notify/receipt", lambda key="": {"ok": True, "key": key, "status": "unknown", **((notify.receipt(key) if key else None) or {})}, methods=["GET"])
-    app.add_api_route("/api/ai/config", ai_service.get_public_config, methods=["GET"])
     app.add_api_route("/api/news/schedule", _ns.status_snapshot, methods=["GET"])
 
     @app.get("/api/themes")
@@ -302,82 +301,73 @@ def create_app(plugins_dir: Path | str | None = None, web_dir: Path | str | None
         res.setdefault("status", "queued" if res.get("ok") else "failed")
         return JSONResponse(res)
 
-    @app.post("/api/ai/config")
-    async def ai_config_save(request: Request) -> JSONResponse:
-        if sim_clock.is_replay():
-            return _sim_ro_resp("回放态禁止修改 AI 配置")
-        try:
-            return JSONResponse(ai_service.save_config(await request.json()))
-        except ValueError as exc:
-            return _err_resp(str(exc))
-        except Exception:  # noqa: BLE001
-            return _err_resp("需要 JSON 体")
+    _BRIDGE_STATUS = {"RUN_NOT_FOUND": 404, "SLOT_BUSY": 409, "CONFLICT": 409, "FORMAL_REVIEW_EXISTS": 409, "CONTENT_SHRINK_GUARD": 409, "HOST_UNAVAILABLE": 503}
 
-    async def _ai_opt_post(request: Request, fn: Any, ro_msg: str | None = None) -> JSONResponse:
-        if ro_msg and sim_clock.is_replay():
-            return _sim_ro_resp(ro_msg)
+    async def _bridge_call(fn: Any, *args: Any, ro_msg: str | None = None, block_blind: bool = False) -> JSONResponse:
+        if ro_msg and sim_clock.is_replay(): return _sim_ro_resp(ro_msg)
+        if block_blind and ai_ask.is_blind_replay(): return JSONResponse({"ok": False, "error": "sim_blind_blocked", "detail": "双盲训练模式禁止调用 AI，避免剧透历史走势"}, status_code=409)
         try:
-            return JSONResponse(await asyncio.to_thread(fn, await _json_opt(request)))
+            res = await asyncio.to_thread(fn, *args)
         except Exception as exc:  # noqa: BLE001
-            return _err_resp(str(exc))
+            code = str(getattr(exc, "code", "") or "")
+            if code:
+                payload = exc.to_dict() if hasattr(exc, "to_dict") else {"ok": False, "error_code": code, "error": str(exc)}
+                return JSONResponse({**payload, "detail": payload.get("detail") or payload.get("error") or str(exc)}, status_code=_BRIDGE_STATUS.get(code, 400))
+            return _err_resp(str(exc), 400)
+        if isinstance(res, dict) and not res.get("ok"):
+            return JSONResponse({**res, "detail": res.get("detail") or res.get("error") or res.get("reason") or res.get("error_code")}, status_code=_BRIDGE_STATUS.get(str(res.get("error_code") or ""), 400))
+        return JSONResponse(res)
 
     async def _run_json_post(request: Request, fn: Any, ro_msg: str | None = None, *, to_thread: bool = False) -> JSONResponse:
-        if ro_msg and sim_clock.is_replay():
-            return _sim_ro_resp(ro_msg)
+        if ro_msg and sim_clock.is_replay(): return _sim_ro_resp(ro_msg)
         body, err = await _json_dict(request)
-        if err is not None:
-            return err
-        try:
-            return JSONResponse(await asyncio.to_thread(fn, body) if to_thread else fn(body))
-        except Exception as exc:  # noqa: BLE001
-            return _err_resp(str(exc))
-
-    def _make_opt_ep(fn: Any, ro_msg: str | None = None):
-        async def _ep(request: Request) -> JSONResponse:
-            return await _ai_opt_post(request, fn, ro_msg)
-        return _ep
+        if err is not None: return err
+        try: return JSONResponse(await asyncio.to_thread(fn, body) if to_thread else fn(body))
+        except Exception as exc: return _err_resp(str(exc))  # noqa: BLE001
 
     def _make_json_ep(fn: Any, ro_msg: str | None = None, *, to_thread: bool = False):
-        async def _ep(request: Request) -> JSONResponse:
-            return await _run_json_post(request, fn, ro_msg, to_thread=to_thread)
+        async def _ep(request: Request) -> JSONResponse: return await _run_json_post(request, fn, ro_msg, to_thread=to_thread)
         return _ep
 
-    app.add_api_route("/api/ai/test", _make_opt_ep(ai_service.test_connection), methods=["POST"])
-    app.add_api_route("/api/ai/models", _make_opt_ep(ai_service.detect_models, "回放态禁止在线检测模型列表"), methods=["POST"])
-    app.add_api_route("/api/ai/recognize", _make_json_ep(ai_service.recognize_stocks_and_ledger, "回放态禁止调用 AI 识图提取", to_thread=True), methods=["POST"])
+    @app.get("/api/ai/hosts")
+    async def ai_hosts_get() -> JSONResponse: return await _bridge_call(ai_review.get_hosts_snapshot)
+
+    @app.post("/api/ai/hosts/select")
+    async def ai_hosts_select(request: Request) -> JSONResponse:
+        if sim_clock.is_replay(): return _sim_ro_resp("回放态禁止修改 AI 宿主偏好")
+        body, err = await _json_dict(request)
+        return err if err is not None else await _bridge_call(ai_review.select_host_and_locator, body)
+
+    @app.post("/api/ai/runs")
+    async def ai_runs_create(request: Request) -> JSONResponse:
+        if ai_ask.is_blind_replay(): return JSONResponse({"ok": False, "error": "sim_blind_blocked", "detail": "双盲训练模式禁止调用 AI，避免剧透历史走势"}, status_code=409)
+        if sim_clock.is_replay(): return _sim_ro_resp("回放态禁止派发 AI 工单")
+        body, err = await _json_dict(request)
+        return err if err is not None else await _bridge_call(ai_review.dispatch_bridge_run, body)
+
+    @app.get("/api/ai/runs/{run_id}")
+    async def ai_runs_get(run_id: str) -> JSONResponse: return await _bridge_call(ai_review.poll_bridge_run, run_id)
+
+    @app.post("/api/ai/runs/{run_id}/commit")
+    async def ai_runs_commit(run_id: str, request: Request) -> JSONResponse:
+        return _sim_ro_resp("回放态禁止提交 AI 工单产物") if sim_clock.is_replay() else await _bridge_call(ai_review.commit_bridge_run, run_id, await _json_opt(request) or {})
+
+    @app.post("/api/ai/runs/{run_id}/cancel")
+    async def ai_runs_cancel(run_id: str) -> JSONResponse: return await _bridge_call(ai_review.cancel_bridge_run, run_id, ro_msg="回放态禁止取消 AI 工单")
 
     @app.get("/api/ai/review/prompt")
     def ai_review_prompt(date: str = "") -> JSONResponse:
-        try:
-            return JSONResponse(ai_review.build_review_prompt_bundle(date or None))
-        except Exception as exc:  # noqa: BLE001
-            return _err_resp(str(exc))
-
-    @app.post("/api/ai/review/generate")
-    async def ai_review_generate(request: Request) -> JSONResponse:
-        body = await _json_opt(request) or {}
-        try:
-            res = await asyncio.to_thread(
-                ai_review.generate_review_via_api,
-                date=(str(body.get("date") or "").strip() or None),
-                extra_note=str(body.get("extra_note") or ""),
-                overwrite=bool(body.get("overwrite", False)),
-            )
-            return JSONResponse(res)
-        except FileExistsError as exc:
-            return _err_resp(str(exc), 409, exists=True)
-        except Exception as exc:  # noqa: BLE001
-            return _err_resp(str(exc))
+        if ai_ask.is_blind_replay(): return JSONResponse({"ok": False, "error": "sim_blind_blocked", "detail": "双盲训练模式禁止读取实盘复盘包"}, status_code=409)
+        try: return JSONResponse(ai_review.build_review_prompt_bundle(date or None))
+        except Exception as exc: return _err_resp(str(exc))  # noqa: BLE001
 
     app.include_router(ai_ask.router)
     mcp_holder[0] = ai_mcp.mount_mcp(app)
 
     @app.get("/api/real_ledger")
     def real_ledger_get() -> JSONResponse:
-        try:
-            return JSONResponse(real_ledger.get_ledger())
-        except Exception as exc:  # noqa: BLE001
-            return _err_resp(str(exc))
+        try: return JSONResponse(real_ledger.get_ledger())
+        except Exception as exc: return _err_resp(str(exc))  # noqa: BLE001
 
     @app.post("/api/real_ledger/parse")
     async def real_ledger_parse(request: Request) -> JSONResponse:
@@ -515,7 +505,8 @@ def create_app(plugins_dir: Path | str | None = None, web_dir: Path | str | None
         sim_ctx = sim_clock.coerce_sim_context(raw_ctx)
         if sim_ctx is None or sim_ctx.mode != "replay":
             return await call_next(request)
-        if path.rstrip("/") in _SIM_BLOCKED_CONTROL_PATHS:
+        norm_path = path.rstrip("/")
+        if norm_path in _SIM_BLOCKED_CONTROL_PATHS or (request.method in {"POST", "PUT", "DELETE", "PATCH"} and norm_path.startswith("/api/ai/runs/")):
             return _sim_ro_resp("回放态禁止触发实盘控制面操作")
         tok = sim_clock.set_sim_context(sim_ctx)
         try:

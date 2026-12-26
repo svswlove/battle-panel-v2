@@ -221,7 +221,7 @@ class ArenaPluginStore:
         ob_mode = _OB.normalize_onboarding_mode(onboarding_mode)
         raw_token, ts = generate_token(), now_str()
         sdir = self.seat_dir(aid)
-        sdir.mkdir(parents=True, exist_ok=True)
+        if not (sdir / ".gitignore").exists(): atomic_write_json_file(sdir / ".gitignore", ".arena_secret.json\n__pycache__/\n*.pyc\n")
         with self._tlock, exclusive_lock(self.registry_path):
             reg = self._load_registry_unlocked()
             if aid in reg["agents"]: raise ValueError(f"席位已存在: {aid}")

@@ -138,6 +138,11 @@ class ArenaService:
         seat = self.auth.authenticate(token, allow_pending=True)
         is_pending = bool(seat.get("_is_pending_invite"))
         pending_id = str(seat.get("_pending_invite_id") or "")
+        is_readonly = str(seat.get("scope") or "full_trade").strip().lower() == "readonly_companion"
+        if is_readonly and risk_contract is not None:
+            assert_write_scope(seat, action_label="arena_checkin(risk_contract)")
+        if is_readonly and not is_pending and int(seat.get("session_epoch") or 0) >= 1 and any(v is not None for v in (theme_color, avatar, chibi_skin)):
+            assert_write_scope(seat, action_label="arena_checkin(profile)")
         if wake_transport is not None and str(wake_transport).strip().lower() not in VALID_WAKE_TRANSPORTS:
             raise ArenaValidationError(f"不支持的 wake_transport: {wake_transport!r}")
         norm_caps = _ob_ops.normalize_capabilities(
@@ -368,13 +373,15 @@ class ArenaService:
 
     def get_wake_inbox(self, token: str, *, mark_read: bool = True, limit: int = 10) -> dict[str, Any]:
         seat = self.auth.authenticate(token)
-        items, rem = self.storage.read_wake_inbox(seat["agent_id"], unread_only=True, mark_read=bool(mark_read), limit=max(1, min(50, int(limit))))
+        eff_mark = False if str(seat.get("scope") or "full_trade").strip().lower() == "readonly_companion" else bool(mark_read)
+        items, rem = self.storage.read_wake_inbox(seat["agent_id"], unread_only=True, mark_read=eff_mark, limit=max(1, min(50, int(limit))))
         return {"ok": True, "agent_id": seat["agent_id"], "items": items, "count": len(items), "unread_remaining": rem, "ap": _ap_status(seat)}
 
     def get_coaching_feedback(self, token: str, *, unread_only: bool = True, mark_read: bool = True, limit: int = 20) -> dict[str, Any]:
         seat = self.auth.authenticate(token)
         _, _, _, camp = _replay_ops.resolve_replay_context(self.storage, seat, None)
-        items, rem = self.storage.read_coaching(seat["agent_id"], unread_only=bool(unread_only), mark_read=bool(mark_read), limit=max(1, min(50, int(limit))))
+        eff_mark = False if str(seat.get("scope") or "full_trade").strip().lower() == "readonly_companion" else bool(mark_read)
+        items, rem = self.storage.read_coaching(seat["agent_id"], unread_only=bool(unread_only), mark_read=eff_mark, limit=max(1, min(50, int(limit))))
         soul = self.storage.load_soul_capsule(seat["agent_id"])
         out = {"ok": True, "agent_id": seat["agent_id"], "items": items, "count": len(items), "unread_remaining": rem, "top_gems": soul.get("top_gems") or [], "top_mistakes": soul.get("top_mistakes") or []}
         return _replay_ops.mask_tool_output_if_blind(self.storage, seat, camp, out)

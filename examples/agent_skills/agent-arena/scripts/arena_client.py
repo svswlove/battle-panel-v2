@@ -215,18 +215,21 @@ class ArenaClient:
         return self.call("get_auction_snapshot", ts_codes=ts_codes, date=date)
 
     def place_order(
-        self, *, ts_code: str, side: str, thesis: str, stop_loss_1r: float,
+        self, *, ts_code: str, side: str, thesis: str, stop_loss_1r: float | None = None,
         horizon: str = "1-3d", playbook_id: str = "", hypothesis_tag: str = "", qty: int | None = None,
         position_pct: float | None = None, order_type: str = "limit", price: float | None = None,
         client_order_id: str | None = None, evidence_source: str = "script", allow_stale_limit: bool = False,
     ) -> dict[str, Any]:
         cid = client_order_id or f"scr_{ts_code}_{side}_{uuid.uuid4().hex[:10]}"
-        return self.call(
-            "place_order", session_epoch=0, client_role="script", client_order_id=cid, evidence_source=evidence_source,
-            ts_code=ts_code, side=side, thesis=thesis, stop_loss_1r=stop_loss_1r, horizon=horizon,
+        kw: dict[str, Any] = dict(
+            session_epoch=0, client_role="script", client_order_id=cid, evidence_source=evidence_source,
+            ts_code=ts_code, side=side, thesis=thesis, horizon=horizon,
             playbook_id=playbook_id, hypothesis_tag=hypothesis_tag, qty=qty, position_pct=position_pct,
             order_type=order_type, price=price, allow_stale_limit=allow_stale_limit,
         )
+        if stop_loss_1r is not None:
+            kw["stop_loss_1r"] = stop_loss_1r
+        return self.call("place_order", **kw)
 
     def manage_cond_order(self, action: str, **kwargs: Any) -> dict[str, Any]:
         return self.call("manage_cond_order", action=action, session_epoch=0, client_role="script", **kwargs)
@@ -354,7 +357,7 @@ def _cli_main(argv: list[str] | None = None) -> int:
             )
         elif args.cmd == "resume":
             cur_ep = args.current_epoch
-            if cur_ep is None and not args.force_rebind:
+            if cur_ep is None and not args.force_rebind and not args.bind_tag:
                 try:
                     cur_ep = int(cli.get_account_state().get("session_epoch") or 0) or None
                 except Exception:

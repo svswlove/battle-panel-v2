@@ -251,6 +251,14 @@ def build_cli_command(host_id: str, executable: str, run_dir_posix: str) -> list
     return ["cmd.exe", "/d", "/s", "/c", exe, *args] if (os.name == "nt" and exe.lower().endswith((".cmd", ".bat"))) else [exe, *args]
 
 
+def prepare_windows_cmd_args(cmd: list[str]) -> str | list[str]:
+    """Windows 下对 cmd.exe /d /s /c <cmd> 做外层再包裹引号，防中文/空格/括号 () 破壳。"""
+    if os.name == "nt" and len(cmd) >= 5 and str(cmd[0]).lower() == "cmd.exe" and str(cmd[3]).lower() == "/c":
+        inner = " ".join('"' + str(arg).replace('"', '""') + '"' for arg in cmd[4:])
+        return f'cmd.exe /d /s /c "{inner}"'
+    return cmd
+
+
 class HanaAdapter:
     """HANA 本机无头后台会话适配器。"""
 
@@ -328,9 +336,10 @@ class CliSubprocessAdapter:
             f"请把最终完整产物直接写入物理文件：{run['output_path']}（UTF-8 无 BOM）。\n完成后仅输出一句简短确认。\n"
         )
         env = {**os.environ, "PYTHONUTF8": "1", "PYTHONIOENCODING": "utf-8"}
+        spawn_cmd: str | list[str] = prepare_windows_cmd_args(cmd) if subprocess_runner is None else cmd
         try:
             proc = (subprocess_runner or subprocess.run)(
-                cmd, input=stdin_text, text=True, encoding="utf-8", errors="replace",
+                spawn_cmd, input=stdin_text, text=True, encoding="utf-8", errors="replace",
                 capture_output=True, cwd=str(run_dir), env=env, timeout=timeout_s, shell=False,
             )
         except subprocess.TimeoutExpired:

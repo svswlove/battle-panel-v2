@@ -67,10 +67,10 @@ def _build_thin_skill_md(locator_json_posix: str, skill_source_posix: str, port:
     return "\n".join(lines) + "\n"
 
 
-def _build_locator_json_text(launcher_json_posix: str, port: int, skill_source_posix: str) -> str:
+def _build_locator_json_text(pointer_key: str, pointer_posix: str, port: int, skill_source_posix: str) -> str:
     """严格 3 行 JSON 门牌。"""
     return "\n".join([
-        f'{{"launcher_json": {json.dumps(launcher_json_posix, ensure_ascii=False)},',
+        f'{{{json.dumps(pointer_key, ensure_ascii=False)}: {json.dumps(pointer_posix, ensure_ascii=False)},',
         f' "panel_port": {int(port)},',
         f' "skill_source": {json.dumps(skill_source_posix, ensure_ascii=False)}}}',
     ]) + "\n"
@@ -85,16 +85,30 @@ def install_thin_locator(
     port: int | None = None,
     skill_source_dir: Path | str | None = None,
     hana_home: Path | str | None = None,
+    overwrite_custom: bool = False,
 ) -> dict[str, Any]:
     target_dir = resolve_locator_dir(host_id, home_dir=home_dir, workspace_dir=workspace_dir, hana_home=hana_home)
+    locator_path = target_dir / "locator.json"
+    skill_path = target_dir / "SKILL.md"
+    if not overwrite_custom and skill_path.is_file():
+        existing_txt = skill_path.read_text(encoding="utf-8", errors="replace")
+        if LOCATOR_MARKER not in existing_txt:
+            raise AgentBridgeError(
+                "EXISTING_CUSTOM_SKILL",
+                f"目标目录已存在非门牌自定义 SKILL.md，已拒绝覆盖以保护原稿: {to_posix_path(skill_path)}",
+            )
     pr = resolve_portable_root(portable_root)
-    launcher_path = ((pr / "state" / "launcher.json") if pr is not None else (resolve_workspace_dir(workspace_dir) / "state" / "launcher.json")).resolve()
+    ws = resolve_workspace_dir(workspace_dir)
+    if pr is not None:
+        ptr_key, ptr_path = "launcher_json", (pr / "state" / "launcher.json").resolve()
+    elif (ws_launcher := (ws / "state" / "launcher.json").resolve()).is_file():
+        ptr_key, ptr_path = "launcher_json", ws_launcher
+    else:
+        ptr_key, ptr_path = "workspace_dir", ws
     eff_port = int(port) if port is not None else resolve_runtime_port(portable_root=pr, default=8810)
     eff_skill_src = Path(skill_source_dir).expanduser().resolve() if skill_source_dir else (PANEL_V2_DIR / "examples" / "agent_skills" / "battle-panel").resolve()
 
-    locator_path = target_dir / "locator.json"
-    skill_path = target_dir / "SKILL.md"
-    atomic_write_text(locator_path, _build_locator_json_text(to_posix_path(launcher_path), eff_port, to_posix_path(eff_skill_src)))
+    atomic_write_text(locator_path, _build_locator_json_text(ptr_key, to_posix_path(ptr_path), eff_port, to_posix_path(eff_skill_src)))
     atomic_write_text(skill_path, _build_thin_skill_md(to_posix_path(locator_path), to_posix_path(eff_skill_src), eff_port))
     return {
         "ok": True,

@@ -10,7 +10,7 @@ from pathlib import Path
 import pytest
 from fastapi.testclient import TestClient
 
-from app.core import ai_ask, ai_mcp, ai_service, paths, sim_clock
+from app.core import ai_mcp, paths, sim_clock
 from app.core.main import create_app
 
 
@@ -132,13 +132,14 @@ def test_ask_prompts_and_zero_key_prompt_render(tmp_path: Path, monkeypatch, _em
         assert body["mcp"]["enabled"] is (ai_mcp.FastMCP is not None)
         assert any(p["id"] == "stock_quick" for p in body["prompts"])
 
-        # 个股无 Key 渲染提示词
+        # 个股无 Key 渲染提示词（含 snapshot_preview）
         r_stk = client.post("/api/ai/ask/prompt", json={"scope": "stock", "code": "603175.SH", "prompt_id": "stock_deep"})
         assert r_stk.status_code == 200
         j_stk = r_stk.json()
         assert j_stk["ok"] is True
         assert "603175" in j_stk["prompt_text"]
         assert "半导体" in j_stk["prompt_text"]
+        assert "603175" in j_stk["meta"]["snapshot_preview"]
 
         # 板块无 Key 渲染提示词
         r_sec = client.post("/api/ai/ask/prompt", json={"scope": "sector", "code": "881121.TI", "name": "半导体"})
@@ -154,35 +155,10 @@ def test_ask_prompts_and_zero_key_prompt_render(tmp_path: Path, monkeypatch, _em
         assert "hit_holdings" in j_news["prompt_text"]
 
 
-def test_ask_stream_sse_and_unconfigured_error(tmp_path: Path, monkeypatch, _empty_app) -> None:
+def test_ask_stream_retired_returns_404(tmp_path: Path, monkeypatch, _empty_app) -> None:
     _seed_workspace(tmp_path, monkeypatch)
-
-    # 1) 未配置 API Key 时返回友好 error 帧（非 500）
     with TestClient(_empty_app) as client:
-        r_err = client.post("/api/ai/ask/stream", json={"scope": "stock", "code": "603175.SH"})
-        assert r_err.status_code == 200
-        assert "event: meta" in r_err.text
-        assert "event: error" in r_err.text
-        assert '"code": "unconfigured"' in r_err.text
-
-    # 2) Mock 流式生成验证 meta -> reasoning -> delta -> done 帧序与 history 滑窗
-    async def _fake_stream(messages, **kwargs):
-        assert len(messages) <= 9  # system + first_user + <=6 history + follow-up
-        yield {"event": "reasoning", "data": {"delta": "先看主线与排雷"}}
-        yield {"event": "delta", "data": {"delta": "超颖电子 603175.SH 处于 S 级半导体主线。"}}
-        yield {"event": "done", "data": {"model": "mock-chat", "usage": {}, "latency_ms": 88}}
-
-    monkeypatch.setattr(ai_ask, "stream_chat_completion", _fake_stream)
-    with TestClient(_empty_app) as client:
-        long_hist = [{"role": "user" if i % 2 == 0 else "assistant", "content": f"msg-{i}"} for i in range(12)]
-        r_ok = client.post(
-            "/api/ai/ask/stream",
-            json={"scope": "stock", "code": "603175.SH", "user_query": "支撑位在哪？", "history": long_hist},
-        )
-        assert r_ok.status_code == 200
-        txt = r_ok.text
-        assert txt.index("event: meta") < txt.index("event: reasoning") < txt.index("event: delta") < txt.index("event: done")
-        assert "603175.SH" in txt
+        assert client.post("/api/ai/ask/stream", json={"scope": "stock", "code": "603175.SH"}).status_code == 404
 
 
 def test_blind_replay_blocks_ask_and_mcp(tmp_path: Path, monkeypatch, _empty_app) -> None:
@@ -196,7 +172,7 @@ def test_blind_replay_blocks_ask_and_mcp(tmp_path: Path, monkeypatch, _empty_app
             assert r1.status_code == 409
             assert r1.json()["error"] == "sim_blind_blocked"
 
-            r2 = client.post("/api/ai/ask/stream", json={"scope": "stock", "code": "603175.SH"})
+            r2 = client.post("/api/ai/runs", json={"task_type": "quick_ask", "ask_payload": {"scope": "stock", "code": "603175.SH"}})
             assert r2.status_code == 409
             assert r2.json()["error"] == "sim_blind_blocked"
 

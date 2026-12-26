@@ -61,7 +61,7 @@ DECLARED_NEW_ROUTES: dict[str, str] = {
     **_prefixed("/api/p/score/", ("hints_map", "left_div", "sector_map", "strategy_map"), "六维打分映射/背离只读接口（score，2026-12-08）"),
     **_prefixed("/api/p/sector/", ("card", "spark", "intraday", "track", "track_backfill_status", "mainline", "mainline_v3"), "板块迷你卡/轨迹/0AMV 主线只读接口（sector）"),
     **_prefixed("/api/themes", ("", "/import", "/{pack_id}"), "开源主题包发现/导入/移除接口（core，2026-12-11）"),
-    **_prefixed("/api/ai/", ("config", "test", "models", "review/prompt", "review/generate", "recognize", "ask/prompts", "ask/prompt", "ask/stream"), "通用 AI 配置/复盘/识图/随手问接口（core，2026-12-14）"),
+    **_prefixed("/api/ai/", ("hosts", "hosts/select", "runs", "runs/{run_id}", "runs/{run_id}/commit", "runs/{run_id}/cancel", "review/prompt", "ask/prompts", "ask/prompt"), "无 API 宿主桥接/工单/复盘提示词/随手问只读快照接口（core，2026-12-26）"),
     **_prefixed("/api/real_ledger", ("", "/parse", "/import", "/delete", "/batch_watchlist"), "只读真实账本查询/解析/导入/同步接口（core，2026-12-14）"),
     **_prefixed("/api/p/kline/", ("sparks", "dna/{ts_code}", "tianyan/{ts_code}"), "K 线迷你线/Stock-DNA/主力持仓接口（kline）"),
     **_prefixed("/api/p/watchlist/", ("enriched", "state", "search", "add", "remove", "move", "reorder", "group/add", "group/rename", "group/remove", "group/reorder"), "自选池列表/检索/增删移排接口（watchlist）"),

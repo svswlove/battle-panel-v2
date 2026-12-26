@@ -8,6 +8,7 @@ import re
 import shutil
 import sys
 import time
+import uuid
 from pathlib import Path
 from typing import Any, Callable
 
@@ -166,8 +167,22 @@ def migrate_legacy_seat_files(
                 dst_f = dst / fname
                 if src_f.is_file() and not src_f.is_symlink() and not dst_f.exists():
                     dst.mkdir(parents=True, exist_ok=True)
-                    shutil.copy2(src_f, dst_f)
-                    cand_copied.append(fname)
+                    tmp_f = dst / f".{fname}.{os.getpid()}.{uuid.uuid4().hex[:8]}.tmp"
+                    try:
+                        shutil.copy2(src_f, tmp_f)
+                        if not dst_f.exists():
+                            try:
+                                os.replace(tmp_f, dst_f)
+                                cand_copied.append(fname)
+                            except OSError:
+                                if not dst_f.exists():
+                                    raise
+                    finally:
+                        if tmp_f.exists():
+                            try:
+                                tmp_f.unlink()
+                            except OSError:
+                                pass
             if cand_copied:
                 copied.extend(cand_copied)
                 src_used = cand.as_posix()

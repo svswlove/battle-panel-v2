@@ -368,7 +368,7 @@ def check_domain9_csrf_origin_and_sim_blocked_paths() -> None:
 
     # _SIM_BLOCKED_CONTROL_PATHS under replay: exact, trailing slash -> 409; double-slash/case -> 404 (never 200)
     replay_hdrs = {"x-sim-date": "20260105", "x-sim-time": "10:30:00"}
-    for path in ("/api/notify/test", "/api/notify/test/", "/api/notify/enqueue", "/api/shell/restart", "/api/ai/test"):
+    for path in ("/api/notify/test", "/api/notify/test/", "/api/notify/enqueue", "/api/shell/restart", "/api/ai/hosts/select", "/api/ai/runs", "/api/ai/runs/dummy/commit", "/api/ai/runs/dummy/cancel"):
         r = client.post(path, json={"confirm": True}, headers=replay_hdrs)
         assert r.status_code == 409, f"Replay control path {path} not 409 (got {r.status_code})"
     for path in ("//api/notify/test", "/API/notify/test"):

@@ -10,7 +10,7 @@ from types import SimpleNamespace
 import pytest
 from fastapi.testclient import TestClient
 
-from app.core import ai_service, paths, real_ledger, sim_clock, stock_extract
+from app.core import paths, real_ledger, sim_clock, stock_extract
 from app.core.main import create_app
 
 
@@ -367,17 +367,8 @@ def test_real_ledger_batch_watchlist(tmp_path: Path, monkeypatch, _empty_app) ->
     assert by_code["510300.SH"] == "stock_default"
 
 
-def test_ai_recognize_cleans_hallucinated_codes(tmp_path: Path, monkeypatch, _empty_app) -> None:
+def test_external_ai_json_parse_cleans_hallucinated_codes_and_recognize_retired(tmp_path: Path, monkeypatch, _empty_app) -> None:
     _seed_isolated_ws(tmp_path, monkeypatch)
-    ai_service.save_config(
-        {
-            "provider": "openai",
-            "base_url": "https://api.openai.com/v1",
-            "model": "gpt-4o-mini",
-            "api_key": "sk-test-vision-key",
-        }
-    )
-
     fake_ai_reply = json.dumps(
         {
             "stocks": [
@@ -390,58 +381,24 @@ def test_ai_recognize_cleans_hallucinated_codes(tmp_path: Path, monkeypatch, _em
                 {"code": "688999.SH", "name": "不存在股票", "qty": 500, "cost_price": 10.0},
             ],
             "trades": [
-                {
-                    "date": "20261214",
-                    "time": "09:40",
-                    "code": "603175.SH",
-                    "name": "超颖电子",
-                    "side": "BUY",
-                    "price": 42.5,
-                    "qty": 1000,
-                    "amount": 42500.0,
-                },
-                {
-                    "date": "20261214",
-                    "time": "09:41",
-                    "code": "699999.SH",
-                    "name": "幻觉科技",
-                    "side": "BUY",
-                    "price": 12.0,
-                    "qty": 100,
-                    "amount": 1200.0,
-                },
+                {"date": "20261214", "time": "09:40", "code": "603175.SH", "name": "超颖电子", "side": "BUY", "price": 42.5, "qty": 1000, "amount": 42500.0},
+                {"date": "20261214", "time": "09:41", "code": "699999.SH", "name": "幻觉科技", "side": "BUY", "price": 12.0, "qty": 100, "amount": 1200.0},
             ],
         },
         ensure_ascii=False,
     )
-
-    captured = {}
-
-    def _fake_chat(messages, **kw):
-        captured["messages"] = messages
-        return {"ok": True, "model": "gpt-4o-mini", "content": fake_ai_reply, "latency_ms": 88}
-
-    monkeypatch.setattr(ai_service, "chat_completion", _fake_chat)
-
-    tiny_png_data_url = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
     with TestClient(_empty_app) as client:
-        r = client.post(
-            "/api/ai/recognize",
-            json={"text": "识别这张持仓截图", "image_data_url": tiny_png_data_url, "mode": "auto"},
-        )
+        assert client.post("/api/ai/recognize", json={"text": "test"}).status_code == 404
+        r = client.post("/api/real_ledger/parse", json={"text": f"```json\n{fake_ai_reply}\n```", "mode": "auto"})
         assert r.status_code == 200
         d = r.json()
         assert d["ok"] is True
         stock_codes = {s["code6"] for s in d["stocks"]}
-        assert stock_codes == {"603175", "300750"}
-        assert "699999" not in stock_codes
-        assert "204001" not in stock_codes
-        assert [p["code6"] for p in d["positions"]] == ["300750"]
+        assert {"603175", "300750"} <= stock_codes
+        assert "699999" not in stock_codes and "204001" not in stock_codes
+        assert "300750" in [p["code6"] for p in d["positions"]]
+        assert "204001" not in [p["code6"] for p in d["positions"]]
         assert [t["code6"] for t in d["trades"]] == ["603175"]
-        # 确认多模态 image_url 块正确传递给 chat_completion
-        user_content = captured["messages"][1]["content"]
-        assert isinstance(user_content, list)
-        assert any(part.get("type") == "image_url" for part in user_content)
 
 
 def test_review_paper_fallback_report_css_without_hanako(tmp_path: Path, monkeypatch) -> None:

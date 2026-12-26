@@ -1,4 +1,4 @@
-// 极简随手问 AI 右侧 Dock 抽屉（零初始 DOM、SSE 流式、无 API 一键复制、零侵入）
+// 极简随手问 AI 右侧 Dock 抽屉（无内置 API Key / 无 SSE · 一等公民实时快照复制 + Tier 1 单次后台直答）
 import { esc } from './shared/format.js';
 import { copyText } from './shared/dom.js';
 
@@ -45,8 +45,9 @@ function renderSafeMarkdown(rawText, entities) {
 }
 
 export function initShellAiDrawer({ openSettings, toast }) {
-  const metaState = { prompts: FALLBACK_PROMPTS.slice(), holdings: new Set(), configured: false, model: '', loaded: false };
-  let root = null, els = null, abortCtrl = null, streaming = false, curReq = null, curEntities = [], turns = [], rafId = 0;
+  const metaState = { prompts: FALLBACK_PROMPTS.slice(), holdings: new Set(), activeHost: null, loaded: false };
+  let root = null, els = null, pollTimer = null, pollToken = 0, activeRunId = '', running = false;
+  let curReq = null, curEntities = [], curSnapshot = '', curPromptText = '', turns = [], askSeq = 0;
 
   async function refreshMeta() {
     try {
@@ -55,27 +56,39 @@ export function initShellAiDrawer({ openSettings, toast }) {
       if (!data || data.ok === false) return;
       if (Array.isArray(data.prompts) && data.prompts.length) metaState.prompts = data.prompts;
       metaState.holdings = new Set((data.holding_codes || []).map(code6Of).filter(Boolean));
-      metaState.configured = !!data.configured; metaState.model = String(data.model || ''); metaState.loaded = true;
+      metaState.activeHost = data.active_host || null; metaState.loaded = true;
     } catch {}
   }
+  const hasTier1 = () => !!(metaState.activeHost && Number(metaState.activeHost.tier) === 1 && metaState.activeHost.available);
   const getMenuMeta = () => ({ isHolding: (code) => { const c6 = code6Of(code); return !!c6 && metaState.holdings.has(c6); }, getPrompts: (scope) => metaState.prompts.filter((p) => p?.scope === (scope || 'stock')) });
-  const syncControls = () => { if (els) { els.btnStop.hidden = !streaming; els.btnSend.disabled = streaming; els.inp.disabled = streaming; } };
-  const stopStream = () => { try { abortCtrl?.abort(); } catch {} abortCtrl = null; streaming = false; syncControls(); };
-  const close = () => { stopStream(); if (root) root.hidden = true; document.documentElement.removeAttribute('data-ai-dock'); };
+  const stopPoll = () => { pollToken += 1; if (pollTimer) { clearTimeout(pollTimer); pollTimer = null; } };
+  const syncControls = () => { if (els) { els.btnStop.hidden = !running; els.btnSend.disabled = running; els.inp.disabled = running; } };
+  const close = () => { if (activeRunId) cancelActiveRun(true); else { stopPoll(); running = false; syncControls(); } if (root) root.hidden = true; document.documentElement.removeAttribute('data-ai-dock'); };
 
-  function renderTurnsNow() {
-    rafId = 0;
+  async function cancelActiveRun(silent = false) {
+    const rid = activeRunId;
+    stopPoll(); running = false; activeRunId = ''; syncControls();
+    if (rid) { try { await fetch(`/api/ai/runs/${encodeURIComponent(rid)}/cancel`, { method: 'POST' }); } catch {} if (!silent) toast?.('已停止后台问答'); }
+  }
+
+  function renderEntityChips() {
+    if (!curEntities.length) return '';
+    return `<div class="aid-chips">${curEntities.map((e) => `<button type="button" class="aid-stk" data-open-kline="${esc(e.code)}" data-open-name="${esc(e.name || e.code)}">${esc(e.name ? `${e.name} ${e.code6}` : e.code)}</button>`).join('')}</div>`;
+  }
+
+  function renderBody() {
     if (!els) return;
-    els.body.innerHTML = turns.map((t) => {
+    const hostLabel = metaState.activeHost?.label || '';
+    const snapCard = curPromptText ? `<div class="aid-snap-card"><div class="aid-snap-ops"><button type="button" class="aid-btn is-primary" data-aid="copy-prompt">📋 一键复制含实时快照提示词（去豆包/宿主直接看答案）</button>${hasTier1() ? `<button type="button" class="aid-btn" data-aid="run-host"${running ? ' disabled' : ''}>✨ 通过 ${esc(hostLabel)} 后台直答</button>` : '<button type="button" class="aid-btn" data-aid="settings">⚙ 选定宿主</button>'}</div>${renderEntityChips()}${curSnapshot ? `<details class="aid-snap-fold"><summary>预览已打包事实快照（${curSnapshot.length} 字）</summary><pre class="aid-snap-pre">${esc(curSnapshot)}</pre></details>` : ''}</div>` : '';
+    const turnHtml = turns.map((t) => {
       if (t.role === 'user') return `<div class="aid-msg is-user">${esc(t.text)}</div>`;
-      if (t.err) return `<div class="aid-msg is-err"><div>${esc(t.err)}</div><div class="aid-err-ops">${t.errCode === 'unconfigured' ? '<button type="button" class="aid-btn is-primary" data-aid="settings">⚙ 去配置 API</button>' : ''}<button type="button" class="aid-btn" data-aid="copy-prompt">📋 复制含数据提示词</button></div></div>`;
-      const think = t.reasoning ? `<details class="aid-think"><summary>思考过程</summary><div class="aid-think-body">${esc(t.reasoning)}</div></details>` : '';
-      const body = t.text ? renderSafeMarkdown(t.text, curEntities) : '<div class="aid-status">正在读取面板数据并等待模型回复…</div>';
-      return `<div class="aid-msg is-ai">${think}${body}${t.doneMeta ? `<div class="aid-status">${esc(t.doneMeta)}</div>` : ''}</div>`;
+      if (t.err) return `<div class="aid-msg is-err"><div>${esc(t.err)}</div><div class="aid-err-ops"><button type="button" class="aid-btn" data-aid="copy-prompt">📋 复制含数据提示词</button><button type="button" class="aid-btn" data-aid="settings">⚙ 宿主设置</button></div></div>`;
+      const body = t.text ? renderSafeMarkdown(t.text, curEntities) : `<div class="aid-status">${esc(t.status || '正在等待宿主返回…')}</div>`;
+      return `<div class="aid-msg is-ai">${body}${t.doneMeta ? `<div class="aid-status">${esc(t.doneMeta)}</div>` : ''}</div>`;
     }).join('');
+    els.body.innerHTML = snapCard + (turnHtml || '<div class="aid-status">快照已就绪：一键复制提示词即可粘贴给豆包 / Claude / Workbuddy，零配置零报错。</div>');
     els.body.scrollTop = els.body.scrollHeight;
   }
-  const scheduleRender = () => { if (!rafId) rafId = requestAnimationFrame(renderTurnsNow); };
 
   function renderPills() {
     if (!els || !curReq) return;
@@ -89,74 +102,92 @@ export function initShellAiDrawer({ openSettings, toast }) {
     user_query: userQuery || '', history: userQuery ? turns.filter((t) => !t.err && t.text).map((t) => ({ role: t.role, content: t.text })).slice(-6) : [],
   });
 
-  async function copyFullPrompt() {
-    if (!curReq) return;
+  async function loadSnapshot(userQuery = '', autoCopy = false) {
+    if (!curReq) return false;
+    const seq = ++askSeq;
     try {
-      const res = await fetch('/api/ai/ask/prompt', { method: 'POST', headers: { 'Content-Type': 'application/json', Accept: 'application/json' }, body: JSON.stringify(buildRequestBody('')) });
+      const res = await fetch('/api/ai/ask/prompt', { method: 'POST', headers: { 'Content-Type': 'application/json', Accept: 'application/json' }, body: JSON.stringify(buildRequestBody(userQuery)) });
       const data = await res.json();
-      if (!res.ok || !data || data.ok === false) return toast?.(`生成提示词失败：${data?.detail || res.status}`);
-      toast?.((await copyText(data.prompt_text || '')) ? '✓ 已复制含面板实时数据的完整提示词' : '复制失败，请检查剪贴板权限');
-    } catch (e) { toast?.(`复制提示词失败：${e?.message || String(e)}`); }
+      if (seq !== askSeq) return false;
+      if (!res.ok || !data || data.ok === false) {
+        turns = [{ role: 'assistant', err: data?.detail || `HTTP ${res.status}` }]; renderBody(); return false;
+      }
+      curPromptText = String(data.prompt_text || '');
+      const m = data.meta || {};
+      curEntities = Array.isArray(m.entities) ? m.entities : [];
+      curSnapshot = String(m.snapshot_preview || '');
+      if (m.target_label && els) els.title.textContent = m.target_label;
+      if (els) els.sub.textContent = `${m.prompt_title || '实时快照'} · ${m.context_chars || 0} 字${hasTier1() ? ` · ${metaState.activeHost.label} 就绪` : ' · 剪贴板零配置'}`;
+      renderBody();
+      if (autoCopy) toast?.((await copyText(curPromptText)) ? '✓ 已复制含实时快照的完整提示词，去豆包/宿主直接粘贴看答案' : '复制失败，请检查剪贴板权限');
+      return true;
+    } catch (e) {
+      if (seq !== askSeq) return false;
+      turns = [{ role: 'assistant', err: `组装快照失败：${e?.message || String(e)}` }]; renderBody(); return false;
+    }
   }
 
-  async function runStream(userQuery) {
-    if (!curReq) return;
-    stopStream();
-    const ctrl = new AbortController(); abortCtrl = ctrl; streaming = true; syncControls();
-    const body = buildRequestBody(userQuery);
+  async function runTier1Ask(userQuery) {
+    if (!curReq || !hasTier1() || running) return;
+    stopPoll(); const tok = pollToken; running = true; syncControls();
     if (userQuery) turns.push({ role: 'user', text: userQuery });
-    const aiTurn = { role: 'assistant', text: '', reasoning: '', err: '', errCode: '', doneMeta: '' };
-    turns.push(aiTurn); renderTurnsNow();
+    const aiTurn = { role: 'assistant', text: '', err: '', status: `正在派发至 ${metaState.activeHost.label}…`, doneMeta: '' };
+    turns.push(aiTurn); renderBody();
     try {
-      const res = await fetch('/api/ai/ask/stream', { method: 'POST', headers: { 'Content-Type': 'application/json', Accept: 'text/event-stream' }, body: JSON.stringify(body), signal: ctrl.signal });
-      if (!res.ok) { let detail = `HTTP ${res.status}`; try { const j = await res.json(); if (j?.detail) detail = j.detail; } catch {} aiTurn.err = detail; return renderTurnsNow(); }
-      if (!res.body?.getReader) { aiTurn.err = '当前浏览器不支持流式读取'; return renderTurnsNow(); }
-      const reader = res.body.getReader(), decoder = new TextDecoder('utf-8');
-      let buf = '', evName = 'message';
-      const handleEvent = (ev, dataStr) => {
-        let obj; try { obj = JSON.parse(dataStr); } catch { return; }
-        if (ev === 'meta') {
-          if (obj.target_label && els) els.title.textContent = obj.target_label;
-          if (obj.prompt_title && els) els.sub.textContent = `${obj.prompt_title} · 事实快照 ${obj.context_chars || 0} 字`;
-          if (Array.isArray(obj.entities)) curEntities = obj.entities;
-        } else if (ev === 'reasoning') { aiTurn.reasoning += String(obj.delta || ''); scheduleRender(); }
-        else if (ev === 'delta') { aiTurn.text += String(obj.delta || ''); scheduleRender(); }
-        else if (ev === 'done') { aiTurn.doneMeta = [obj.model || '', obj.latency_ms ? `${Math.round(obj.latency_ms / 100) / 10}s` : ''].filter(Boolean).join(' · '); renderTurnsNow(); }
-        else if (ev === 'error') { aiTurn.errCode = String(obj.code || 'upstream'); aiTurn.err = String(obj.detail || '调用失败'); renderTurnsNow(); }
+      const res = await fetch('/api/ai/runs', {
+        method: 'POST', headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+        body: JSON.stringify({ task_type: 'quick_ask', requested_host: metaState.activeHost.id, ask_payload: buildRequestBody(userQuery) }),
+      });
+      const data = await res.json();
+      if (tok !== pollToken) { if (data?.run_id) fetch(`/api/ai/runs/${encodeURIComponent(data.run_id)}/cancel`, { method: 'POST' }).catch(() => {}); return; }
+      if (!res.ok || !data || data.ok === false) { aiTurn.err = data?.detail || data?.error || `HTTP ${res.status}`; running = false; syncControls(); return renderBody(); }
+      activeRunId = data.run_id || '';
+      const poll = async () => {
+        if (!activeRunId || tok !== pollToken) return;
+        try {
+          const pr = await fetch(`/api/ai/runs/${encodeURIComponent(activeRunId)}`, { headers: { Accept: 'application/json' } });
+          const stDoc = await pr.json();
+          if (tok !== pollToken || !activeRunId) return;
+          const st = String(stDoc.status || '').toUpperCase();
+          if (st === 'DONE' || st === 'COMMITTED') { aiTurn.text = String(stDoc.content || '已完成。'); aiTurn.doneMeta = `${metaState.activeHost?.label || stDoc.host_id} · 完成`; running = false; activeRunId = ''; syncControls(); return renderBody(); }
+          if (['FAILED', 'CANCELLED', 'EXPIRED', 'CONFLICT'].includes(st)) { aiTurn.err = stDoc.error || `任务状态：${st}`; running = false; activeRunId = ''; syncControls(); return renderBody(); }
+          aiTurn.status = `⏳ ${metaState.activeHost?.label || '宿主'} 正在分析快照…`; renderBody(); pollTimer = setTimeout(poll, 1200);
+        } catch (e) { if (tok !== pollToken) return; aiTurn.err = `轮询失败：${e?.message || String(e)}`; running = false; activeRunId = ''; syncControls(); renderBody(); }
       };
-      for (;;) {
-        const { done, value } = await reader.read();
-        if (done) break;
-        buf += decoder.decode(value, { stream: true });
-        for (let idx = buf.indexOf('\n'); idx >= 0; idx = buf.indexOf('\n')) {
-          const line = buf.slice(0, idx).replace(/\r$/, ''); buf = buf.slice(idx + 1);
-          if (!line) evName = 'message';
-          else if (line.startsWith('event:')) evName = line.slice(6).trim();
-          else if (line.startsWith('data:')) handleEvent(evName, line.slice(5).trim());
-        }
-      }
-    } catch (e) { if (e?.name !== 'AbortError') { aiTurn.err = `连接中断：${e?.message || String(e)}`; renderTurnsNow(); } }
-    finally { if (abortCtrl === ctrl) abortCtrl = null; streaming = false; syncControls(); }
+      if (data.status === 'DONE' && data.content) { aiTurn.text = String(data.content); aiTurn.doneMeta = `${metaState.activeHost?.label || ''} · 完成`; running = false; activeRunId = ''; syncControls(); renderBody(); }
+      else pollTimer = setTimeout(poll, 1200);
+    } catch (e) { if (tok !== pollToken) return; aiTurn.err = `调用失败：${e?.message || String(e)}`; running = false; activeRunId = ''; syncControls(); renderBody(); }
   }
 
   function ensureDrawer() {
     if (root?.isConnected) return root;
     const node = Object.assign(document.createElement('aside'), { id: 'ai-ask-drawer', className: 'ai-ask-drawer', hidden: true });
     node.setAttribute('data-un', '1'); node.setAttribute('aria-label', 'AI 随手问');
-    node.innerHTML = '<div class="aid-hd"><div class="aid-hd-l"><div class="aid-title" data-aid-el="title">✨ AI 随手问</div><div class="aid-sub" data-aid-el="sub">点击右键或 K 线 AI 按钮即可发起分析</div></div><div class="aid-hd-ops"><button type="button" class="aid-btn" data-aid="copy-prompt" title="复制含实时数据的完整提示词">📋 提示词</button><button type="button" class="aid-btn is-danger" data-aid="stop" hidden>⏹ 停止</button><button type="button" class="aid-btn" data-aid="close" aria-label="关闭">✕</button></div></div><div class="aid-pills" data-aid-el="pills"></div><div class="aid-body" data-aid-el="body"></div><form class="aid-ft" data-aid-el="form"><input type="text" class="aid-inp" data-aid-el="inp" placeholder="继续追问（Enter 发送 · Esc 收起）" autocomplete="off" /><button type="submit" class="aid-btn is-primary" data-aid-el="send">发送</button></form>';
+    node.innerHTML = '<div class="aid-hd"><div class="aid-hd-l"><div class="aid-title" data-aid-el="title">✨ AI 随手问</div><div class="aid-sub" data-aid-el="sub">免 API Key · 实时快照一键复制或后台直答</div></div><div class="aid-hd-ops"><button type="button" class="aid-btn" data-aid="copy-prompt" title="复制含实时数据的完整提示词">📋 提示词</button><button type="button" class="aid-btn is-danger" data-aid="stop" hidden>⏹ 停止</button><button type="button" class="aid-btn" data-aid="close" aria-label="关闭">✕</button></div></div><div class="aid-pills" data-aid-el="pills"></div><div class="aid-body" data-aid-el="body"></div><form class="aid-ft" data-aid-el="form"><input type="text" class="aid-inp" data-aid-el="inp" placeholder="输入补充问题（Tier 1 直答 / 否则复制提示词）" autocomplete="off" /><button type="submit" class="aid-btn is-primary" data-aid-el="send">发送</button></form>';
     document.body.append(node);
     const q = (s) => node.querySelector(s);
     els = { title: q('[data-aid-el="title"]'), sub: q('[data-aid-el="sub"]'), pills: q('[data-aid-el="pills"]'), body: q('[data-aid-el="body"]'), form: q('[data-aid-el="form"]'), inp: q('[data-aid-el="inp"]'), btnSend: q('[data-aid-el="send"]'), btnStop: q('[data-aid="stop"]') };
-    node.addEventListener('click', (ev) => {
+    node.addEventListener('click', async (ev) => {
       const btn = ev.target?.closest?.('[data-aid], [data-aid-prompt]');
       if (!btn) return;
       const pid = btn.getAttribute('data-aid-prompt');
-      if (pid && curReq) { curReq = { ...curReq, promptId: pid }; turns = []; renderPills(); return runStream(''); }
+      if (pid && curReq) { curReq = { ...curReq, promptId: pid }; turns = []; renderPills(); return loadSnapshot(''); }
       const act = btn.getAttribute('data-aid');
-      if (act === 'close') close(); else if (act === 'stop') stopStream(); else if (act === 'copy-prompt') copyFullPrompt(); else if (act === 'settings') openSettings?.();
+      if (act === 'close') close();
+      else if (act === 'stop') await cancelActiveRun();
+      else if (act === 'copy-prompt') toast?.((await copyText(curPromptText)) ? '✓ 已复制含面板实时快照的完整提示词' : '复制失败，请检查剪贴板权限');
+      else if (act === 'run-host') await runTier1Ask('');
+      else if (act === 'settings') openSettings?.();
     });
-    els.form.addEventListener('submit', (ev) => { ev.preventDefault(); const query = String(els.inp.value || '').trim(); if (query && !streaming && curReq) { els.inp.value = ''; runStream(query); } });
-    node.addEventListener('keydown', (ev) => { if (ev.key === 'Escape') { ev.stopPropagation(); streaming ? stopStream() : close(); } });
+    els.form.addEventListener('submit', async (ev) => {
+      ev.preventDefault();
+      const query = String(els.inp.value || '').trim();
+      if (!query || running || !curReq) return;
+      els.inp.value = '';
+      if (hasTier1()) await runTier1Ask(query);
+      else await loadSnapshot(query, true);
+    });
+    node.addEventListener('keydown', (ev) => { if (ev.key === 'Escape') { ev.stopPropagation(); running ? cancelActiveRun() : close(); } });
     return (root = node);
   }
 
@@ -164,19 +195,19 @@ export function initShellAiDrawer({ openSettings, toast }) {
     const d = detail && typeof detail === 'object' ? detail : {}, scope = (d.scope === 'news' || d.scope === 'sector') ? d.scope : 'stock';
     const defPrompt = (metaState.prompts.find((p) => p.scope === scope && p.default) || FALLBACK_PROMPTS[0]).id;
     curReq = { scope, promptId: String(d.promptId || defPrompt), code: String(d.code || ''), name: String(d.name || ''), uid: String(d.uid || d.newsUid || ''), fallbackTitle: String(d.fallbackTitle || d.name || ''), fallbackText: String(d.fallbackText || '') };
-    curEntities = []; turns = []; ensureDrawer(); root.hidden = false; document.documentElement.setAttribute('data-ai-dock', 'open');
+    curEntities = []; curSnapshot = ''; curPromptText = ''; turns = []; ensureDrawer();
+    root.hidden = false; document.documentElement.setAttribute('data-ai-dock', 'open');
     els.title.textContent = curReq.name || curReq.code || '✨ AI 随手问'; els.sub.textContent = '正在组装面板事实快照…';
-    renderPills(); runStream(String(d.userQuery || ''));
+    renderPills(); loadSnapshot(String(d.userQuery || ''));
   }
 
-  const onAskEv = (ev) => ask(ev?.detail), onRefresh = () => refreshMeta();
-  const refreshEvs = ['panel:watchlist-updated', 'panel:real-ledger-updated', 'panel:ai-config-updated'];
+  const onAskEv = (ev) => ask(ev?.detail), onRefresh = () => refreshMeta(), refreshEvs = ['panel:watchlist-updated', 'panel:real-ledger-updated', 'panel:ai-hosts-updated'];
   document.addEventListener('panel:ai-ask', onAskEv);
   refreshEvs.forEach((ev) => document.addEventListener(ev, onRefresh));
   setTimeout(refreshMeta, 300);
 
   return {
     ask, close, getMenuMeta, refreshMeta,
-    destroy() { close(); if (rafId) { cancelAnimationFrame(rafId); rafId = 0; } document.removeEventListener('panel:ai-ask', onAskEv); refreshEvs.forEach((ev) => document.removeEventListener(ev, onRefresh)); root?.remove(); root = els = null; },
+    destroy() { close(); document.removeEventListener('panel:ai-ask', onAskEv); refreshEvs.forEach((ev) => document.removeEventListener(ev, onRefresh)); root?.remove(); root = els = null; },
   };
 }

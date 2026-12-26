@@ -239,6 +239,7 @@ def commit_run_output(
     *,
     pasted_text: str | None = None,
     force_overwrite: bool = False,
+    allow_formal_overwrite: bool = False,
     runs_dir: Path | None = None,
     workspace_dir: Path | None = None,
     data_dir: Path | None = None,
@@ -249,6 +250,9 @@ def commit_run_output(
     if r_root not in run_dir.parents:
         raise AgentBridgeError("INVALID_RUN_ID", f"非法工单 ID: {run_id!r}")
     run = _load_run(run_dir)
+    run_status = str(run.get("status") or "").upper()
+    if run_status in ("CANCELLED", "EXPIRED", "FAILED"):
+        raise AgentBridgeError("RUN_TERMINAL", f"工单已处于终态 {run_status}，已拒绝落盘", details={"status": run_status})
     task_type = str(run.get("task_type") or "")
     target_id = str(run.get("target_id") or "")
     policy = get_task_policy(task_type)
@@ -369,7 +373,7 @@ def commit_run_output(
             "current_sha256": current_sha,
             "candidate_path": to_posix_path(cand_file),
         }
-    if task_type == "daily_review" and not already_committed and not force_overwrite and _is_formal_existing_review(target_path):
+    if task_type == "daily_review" and not already_committed and not (force_overwrite or allow_formal_overwrite) and _is_formal_existing_review(target_path):
         cand_file = run_dir / "output" / "candidate.md"
         atomic_write_text(cand_file, cleaned)
         run.update({

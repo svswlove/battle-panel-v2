@@ -305,3 +305,53 @@ def test_slot_lease_and_gc_keep_20_and_thin_locator(tmp_path: Path) -> None:
 def test_clean_model_output_edge_cases() -> None:
     assert json.loads(clean_model_output("<think>hmm</think>\nSure, here is the JSON:\n```json\n{\"stocks\": [{\"code\": \"600519.SH\"}]}\n```\n", is_json=True)) == {"stocks": [{"code": "600519.SH"}]}
     assert "请严格执行止损。" in clean_model_output("# 标题\n\n请严格执行止损。\n")
+
+
+def test_p1_fixes_windows_cmd_parens_terminal_commit_and_custom_skill_guard(tmp_path: Path) -> None:
+    ws = tmp_path / "挺哥 桌面 (测试)" / "工作区"
+    dd, cfg, home_dir = ws / "data", tmp_path / "agent_host.json", tmp_path / "home"
+    # 1. Non-portable thin locator writes real workspace_dir and refuses to overwrite custom SKILL.md
+    inst = install_thin_locator("claude_code", home_dir=home_dir, workspace_dir=ws, port=8810)
+    loc_doc = json.loads(Path(inst["locator_path"]).read_text(encoding="utf-8"))
+    assert loc_doc.get("workspace_dir") == to_posix_path(ws) and "launcher_json" not in loc_doc
+    custom_dir = home_dir / ".codex" / "skills" / "battle-panel"
+    custom_dir.mkdir(parents=True)
+    custom_skill = custom_dir / "SKILL.md"
+    custom_skill.write_text("# 用户手写技能\n", encoding="utf-8")
+    with pytest.raises(AgentBridgeError) as exc_sk:
+        install_thin_locator("codex", home_dir=home_dir, workspace_dir=ws)
+    assert exc_sk.value.code == "EXISTING_CUSTOM_SKILL" and custom_skill.read_text(encoding="utf-8") == "# 用户手写技能\n"
+
+    # 2. CANCELLED run cannot be committed even with force_overwrite=True; allow_formal_overwrite still enforces sha256 CONFLICT
+    from tools.agent_bridge import cancel_run
+    r_c = create_and_dispatch_run("daily_review", requested_host="workbuddy", date="2026-12-23", workspace_dir=ws, data_dir=dd, config_path=cfg)
+    Path(r_c["output_path"]).write_text(_sample_review_md("2026-12-23"), encoding="utf-8")
+    cancel_run(r_c["run_id"], data_dir=dd)
+    with pytest.raises(AgentBridgeError) as exc_t:
+        commit_run_output(r_c["run_id"], force_overwrite=True, data_dir=dd, workspace_dir=ws)
+    assert exc_t.value.code == "RUN_TERMINAL"
+
+    rev_p = ws / "夏天-activity" / "每日复盘" / "日复盘 2026-12-22.md"
+    rev_p.parent.mkdir(parents=True, exist_ok=True)
+    rev_p.write_text(_sample_review_md("2026-12-22"), encoding="utf-8")
+    r_f = create_and_dispatch_run("daily_review", requested_host="workbuddy", date="2026-12-22", workspace_dir=ws, data_dir=dd, config_path=cfg)
+    Path(r_f["output_path"]).write_text(_sample_review_md("2026-12-22") + "\n- AI新稿\n", encoding="utf-8")
+    rev_p.write_text(_sample_review_md("2026-12-22") + "\n- 人工中途改稿\n", encoding="utf-8")
+    res_conf = commit_run_output(r_f["run_id"], allow_formal_overwrite=True, data_dir=dd, workspace_dir=ws)
+    assert not res_conf["ok"] and res_conf["error_code"] == "CONFLICT" and "人工中途改稿" in rev_p.read_text(encoding="utf-8")
+
+    # 3. Windows real .cmd execution with Chinese + spaces + parentheses () in BOTH .cmd path and run_dir
+    if os.name == "nt":
+        for folder in ("挺哥 桌面 (测试)", "挺哥(测试)"):
+            b = tmp_path / f"real_{folder}"
+            b.mkdir(parents=True, exist_ok=True)
+            cmd_f = b / "claude.cmd"
+            cmd_f.write_text("@echo off\r\nchcp 65001 >nul\r\necho # 日复盘 2026-12-21（周一 · 实跑）> output\\draft.md\r\n", encoding="utf-8")
+            (home_dir / ".claude").mkdir(parents=True, exist_ok=True)
+            (home_dir / ".claude" / ".credentials.json").write_text('{"ok": true}', encoding="utf-8")
+            run_win = create_and_dispatch_run(
+                "daily_review", requested_host="claude_code", date="2026-12-21",
+                workspace_dir=b / "ws", data_dir=b / "ws" / "data", home_dir=home_dir,
+                config_path=b / "host.json", which_fn=lambda n, _p=str(cmd_f): _p if n == "claude" else None,
+            )
+            assert run_win["ok"] and run_win["status"] == "COMMITTED", f"Windows .cmd failed under {folder}: {run_win}"

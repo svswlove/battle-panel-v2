@@ -209,6 +209,15 @@ def test_readonly_companion_scope_blocks_writes_with_403(tmp_path: Path) -> None
         assert resp.status_code == 403, f"{tool_name} 应返回 403，实际 {resp.status_code}: {resp.text}"
         assert resp.json().get("error") == "READONLY_COMPANION_FORBIDDEN"
 
+    # readonly_companion 禁经 arena_checkin 篡改风控/资料，且 inbox/coaching 强制不写已读标记
+    r_rc = client.post("/arena/call/arena_checkin", headers=hdr_ro, json={"risk_contract": {"max_single_pos_pct": 50}})
+    assert r_rc.status_code == 403 and r_rc.json().get("error") == "READONLY_COMPANION_FORBIDDEN"
+    r_pr = client.post("/arena/call/arena_checkin", headers=hdr_ro, json={"theme_color": "amber"})
+    assert r_pr.status_code == 403 and r_pr.json().get("error") == "READONLY_COMPANION_FORBIDDEN"
+    storage.append_wake_inbox("ro_cat", {"id": "wk_ro_1", "rule_id": "r1", "ts_code": "600036.SH", "summary": "测试未读"})
+    assert client.post("/arena/call/get_wake_inbox", headers=hdr_ro, json={"mark_read": True}).json()["count"] == 1
+    assert client.post("/arena/call/get_wake_inbox", headers=hdr_ro, json={"mark_read": True}).json()["count"] == 1
+
     # full_trade 席位正常下单不受影响
     _, tok_ft = auth.create_seat("ft_cat", "实盘交易猫", scope="full_trade")
     svc.arena_checkin(tok_ft)
@@ -216,6 +225,24 @@ def test_readonly_companion_scope_blocks_writes_with_403(tmp_path: Path) -> None
         "session_epoch": 1, "ts_code": "600036.SH", "side": "BUY", "qty": 100, "stop_loss_1r": 33.0, "horizon": "1-3d", "thesis": "full_trade 席位正常下单测试",
     })
     assert r_ok.status_code == 200 and r_ok.json()["ok"] is True
+
+    # arena_client.py resume --bind-tag 传 current_epoch=None，避免误判同会话不作废旧代次；SELL 免填 stop_loss_1r
+    mod = _load_builtin_client_module()
+    sent_payloads: list[tuple[str, dict[str, Any]]] = []
+    seat_d = tmp_path / "seats_cli"
+    seat_d.mkdir(parents=True)
+    (seat_d / ".arena_secret.json").write_text(json.dumps({"agent_id": "ft_cat", "base_url": "http://127.0.0.1:18819", "token": tok_ft}), encoding="utf-8")
+
+    def _cap_call(self_c: Any, tool_name: str, **kw: Any) -> dict[str, Any]:
+        sent_payloads.append((tool_name, kw))
+        return {"ok": True, "session_epoch": 2}
+
+    with patch.object(mod.ArenaClient, "call", _cap_call):
+        assert mod._cli_main(["--seat-dir", str(seat_d), "resume", "--bind-tag", "ft_cat:abc123"]) == 0
+        c_inst = mod.ArenaClient(seat_dir=seat_d, min_interval_s=0.05)
+        c_inst.place_order(ts_code="600036.SH", side="SELL", thesis="止盈", qty=100)
+    assert sent_payloads[0][0] == "arena_resume" and sent_payloads[0][1]["current_epoch"] is None and sent_payloads[0][1]["bind_tag"] == "ft_cat:abc123"
+    assert sent_payloads[1][0] == "place_order" and "stop_loss_1r" not in sent_payloads[1][1]
 
 
 def test_prompts_use_posix_portable_python_seat_dir_and_exam_anticheat(tmp_path: Path) -> None:

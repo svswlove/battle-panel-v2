@@ -2,7 +2,8 @@
 import { esc, errText } from './shared/format.js';
 import { copyText } from './shared/dom.js';
 
-const MAX_IMG_BYTES = 6 * 1024 * 1024, TIMEOUT_PARSE_MS = 15000, TIMEOUT_OCR_MS = 35000, TIMEOUT_AI_MS = 90000;
+const MAX_IMG_BYTES = 6 * 1024 * 1024, TIMEOUT_PARSE_MS = 15000, TIMEOUT_OCR_MS = 35000;
+const FALLBACK_EXTRACT_PROMPT = '请识别我发送的券商持仓/交割单或自选截图，仅输出严格 JSON 代码块：\n```json\n{"stocks":[{"code":"603175.SH","name":"超颖电子"}],"positions":[{"code":"603175.SH","name":"超颖电子","qty":1000,"cost_price":42.5}],"trades":[{"date":"20261214","time":"09:35","code":"603175.SH","name":"超颖电子","side":"BUY","price":42.5,"qty":1000,"amount":42500.0}]}\n```\n剔除国债逆回购(888880/204*/1318*)与非成交行；生成后粘贴回面板上方文本框点击本地解析即可。';
 const isMmddGroup = (g) => !!(g && /^\d{4}$/.test(String(g.name || '').trim()));
 const fmtPrice = (v) => (Number.isFinite(Number(v)) ? Number(v).toFixed(2) : '—');
 const fmtQty = (v) => (Number.isFinite(Number(v)) ? String(Math.round(Number(v))) : '—');
@@ -36,7 +37,14 @@ export function initShellLedger({ openSettings, closeSettings, toast }) {
   const ldg = { data: null, loading: false, err: '' };
   const say = (m) => toast?.(m), emit = (name, detail) => { try { document.dispatchEvent(new CustomEvent(name, { detail })); } catch (_) {} };
   const setMsg = (st, msg, kind = '') => { st.msg = msg; st.msgKind = kind; paintModal(); };
-  const parseReq = (useAi, st, mode) => reqJson('POST', useAi ? '/api/ai/recognize' : '/api/real_ledger/parse', { text: st.text, image_data_url: st.imgUrl, mode }, useAi ? TIMEOUT_AI_MS : (st.imgUrl ? TIMEOUT_OCR_MS : TIMEOUT_PARSE_MS));
+  const parseReq = (st, mode) => reqJson('POST', '/api/real_ledger/parse', { text: st.text, image_data_url: st.imgUrl, mode }, st.imgUrl ? TIMEOUT_OCR_MS : TIMEOUT_PARSE_MS);
+  async function copyExternalExtractPrompt() {
+    let txt = ldg.data?.agent_import_prompt || '';
+    if (!txt) {
+      try { const d = await reqJson('GET', '/api/real_ledger', null, TIMEOUT_PARSE_MS); ldg.data = d; txt = d?.agent_import_prompt || ''; } catch {}
+    }
+    say((await copyText(txt || FALLBACK_EXTRACT_PROMPT)) ? '✓ 已复制外部 AI 识图提示词（生成 JSON 后直接粘贴回上方文本框解析）' : '✗ 复制失败');
+  }
 
   async function runBusy(st, pendingMsg, errPrefix, fn) {
     if (st.busy) return;
@@ -78,15 +86,15 @@ export function initShellLedger({ openSettings, closeSettings, toast }) {
       }
     });
   }
-  async function runTagParse(useAi) {
-    if (!tag.imgUrl && !tag.text.trim()) return setMsg(tag, useAi ? '请先粘贴截图（Ctrl+V）或输入文本后再点击 AI 识图提取' : '请先粘贴股票截图（Ctrl+V）或包含股票名称/代码的文字', 'err');
-    const pending = useAi ? '🤖 正在调用 AI 视觉/文本模型识别股票标签…' : (tag.imgUrl ? '📷 正在本地离线 OCR 识图提取股票…（首次约 2~3 秒，免 AI）' : '⚡ 正在本地极速识别股票标签…');
+  async function runTagParse() {
+    if (!tag.imgUrl && !tag.text.trim()) return setMsg(tag, '请先粘贴股票截图（Ctrl+V）或包含股票名称/代码的文字', 'err');
+    const pending = tag.imgUrl ? '📷 正在本地离线 OCR 识图提取股票…（首次约 2~3 秒，免 AI）' : '⚡ 正在本地极速识别股票标签…';
     await runBusy(tag, pending, '', async () => {
-      const res = await parseReq(useAi, tag, 'stocks'), list = Array.isArray(res.stocks) ? res.stocks : [];
+      const res = await parseReq(tag, 'stocks'), list = Array.isArray(res.stocks) ? res.stocks : [];
       if (Array.isArray(res.groups) && res.groups.length) tag.groups = res.groups;
       if (res.today_mmdd) tag.todayMmdd = String(res.today_mmdd);
       tag.stocks = list; tag.selected = new Set(list.map((s) => s.code));
-      tag.msg = list.length ? `✓ 已识别 ${list.length} 只标的${!useAi && res.ocr_used ? '（本地 OCR 离线提取）' : ''}，可点击胶囊增删后一键加入分组` : `未识别到有效 A 股 / ETF 代码或名称${tag.imgUrl && !useAi ? '，可尝试裁切清晰截图或点「🤖 AI 识图提取」' : '，请检查输入内容'}`;
+      tag.msg = list.length ? `✓ 已识别 ${list.length} 只标的${res.ocr_used ? '（本地 OCR 离线提取）' : ''}，可点击胶囊增删后一键加入分组` : `未识别到有效 A 股 / ETF 代码或名称${tag.imgUrl ? '，可点右侧按钮复制提示词给外部 AI 识图后粘贴 JSON' : '，请检查输入内容'}`;
       tag.msgKind = list.length ? 'ok' : 'err';
     });
   }
@@ -100,13 +108,13 @@ export function initShellLedger({ openSettings, closeSettings, toast }) {
       tag.msg = `✓ 已加入「${gname}」（${parts.join('，')}）`; tag.msgKind = 'ok'; say(tag.msg); emit('panel:watchlist-updated', res);
     });
   }
-  async function runImportParse(useAi) {
-    if (!imp.imgUrl && !imp.text.trim()) return setMsg(imp, useAi ? '请先粘贴券商截图（Ctrl+V）或文本后再调用 AI 识图解析' : '请先粘贴券商持仓/交割单表格、CSV/TSV、截图或外部 AI JSON，或上传 .csv/.txt 文件', 'err');
-    const pending = useAi ? '🤖 正在调用 AI 识别持仓与交割单…' : (imp.imgUrl ? '📷 正在本地 OCR 解析截图…' : '⚡ 正在本地解析表格 / CSV / JSON…');
+  async function runImportParse() {
+    if (!imp.imgUrl && !imp.text.trim()) return setMsg(imp, '请先粘贴券商持仓/交割单表格、CSV/TSV、截图或外部 AI JSON，或上传 .csv/.txt 文件', 'err');
+    const pending = imp.imgUrl ? '📷 正在本地 OCR 解析截图…' : '⚡ 正在本地解析表格 / CSV / JSON…';
     await runBusy(imp, pending, '', async () => {
-      const res = await parseReq(useAi, imp, 'ledger');
+      const res = await parseReq(imp, 'ledger');
       imp.positions = Array.isArray(res.positions) ? res.positions : []; imp.trades = Array.isArray(res.trades) ? res.trades : [];
-      if (!imp.positions.length && !imp.trades.length) { imp.msg = !useAi && imp.imgUrl ? '本地 OCR 未识别出结构化交割单（复杂多列交割单截图建议点「🤖 AI 识图解析」，纯股票名单可切「识股贴标签入池」）' : '未解析出持仓或交割单记录（若是纯股票名单请切到「🏷 识股贴标签入池」标签）'; imp.msgKind = 'err'; }
+      if (!imp.positions.length && !imp.trades.length) { imp.msg = imp.imgUrl ? '本地 OCR 未识别出结构化交割单（复杂多列截图请点右侧按钮复制提示词给外部 AI 识图，再粘贴回上方 JSON 解析）' : '未解析出持仓或交割单记录（若是纯股票名单请切到「🏷 识股贴标签入池」标签）'; imp.msgKind = 'err'; }
       else { imp.msg = `✓ 已解析 ${imp.positions.length} 条持仓、${imp.trades.length} 条交割单，核对无误后点击「写入只读真实账本」`; imp.msgKind = 'ok'; }
     });
   }
@@ -126,7 +134,7 @@ export function initShellLedger({ openSettings, closeSettings, toast }) {
     catch (e) { say(`✗ 删除失败：${errText(e)}`); }
   }
 
-  const renderMsg = (st) => `<div class="msg${st.msgKind === 'err' ? ' err' : (st.msgKind === 'ok' ? ' ok' : '')}">${esc(st.msg)}${st.msgKind === 'err' && /API|密钥|模型|视觉|识图/.test(st.msg) ? ' <button type="button" class="air-link" data-rl="open-settings">⚙ 去配置 AI 接口</button>' : ''}</div>`;
+  const renderMsg = (st) => `<div class="msg${st.msgKind === 'err' ? ' err' : (st.msgKind === 'ok' ? ' ok' : '')}">${esc(st.msg)}</div>`;
   const renderImgZone = (kind, st) => {
     const id = kind === 'import' ? 'rl-imp-img-in' : 'rl-tag-img-in';
     return st.imgUrl ? `<div class="rl-img-box has-img"><img class="rl-img-thumb" src="${esc(st.imgUrl)}" alt="截图预览" /><div class="rl-img-meta"><span class="rl-img-name">${esc(st.imgName || '已粘贴截图')}</span><button type="button" class="btn" data-rl="clear-img" data-rl-kind="${kind}">✕ 移除截图</button></div></div>` : `<div class="rl-img-box"><span class="rl-img-tip">支持直接按 <b>Ctrl+V</b> 粘贴券商/自选截图，或</span><label class="btn rl-file-lbl" for="${id}">🖼 上传截图</label><input type="file" id="${id}" accept="image/*" hidden /></div>`;
@@ -145,12 +153,12 @@ export function initShellLedger({ openSettings, closeSettings, toast }) {
     const newGrp = tag.newGrpOpen ? `<div class="rl-new-grp-bar"><input id="rl-new-grp-in" class="rl-new-grp-in" type="text" maxlength="16" placeholder="输入新分组名…" value="${esc(tag.newGrpName)}" /><button type="button" class="btn primary rl-new-grp-btn" data-rl="new-group-ok"${dis}>创建</button><button type="button" class="btn rl-new-grp-btn" data-rl="new-group-cancel">取消</button></div>` : '';
     const grpBtn = (id, lbl) => `<button type="button" class="rl-grp${tag.target === id ? ' is-on' : ''}" data-rl-grp="${esc(id)}">${lbl}</button>`;
     const commit = tag.stocks.length ? `<div class="rl-sec-hd"><div class="rl-sec-title"><span>目标分组</span><button type="button" class="rl-grp-plus" data-rl="new-group-open" title="新建自选分组" aria-label="新建自选分组">＋</button></div></div>${newGrp}<div class="rl-groups">${grpBtn('stock_holdings', '📌 持仓')}${grpBtn('__mmdd__', `📅 选股 ${esc(mmdd)}`)}${grpBtn('stock_default', '⭐ 自选')}${customGroups.map((g) => grpBtn(g.id, esc(g.name || g.id))).join('')}</div><div class="air-ops"><button type="button" class="btn primary" data-rl="tag-commit"${tag.busy || !tag.selected.size ? ' disabled' : ''}>📥 一键加入所选分组（${tag.selected.size} 只）</button></div>` : '';
-    return `<div class="air-pane"><label class="air-lbl" for="rl-tag-txt">粘贴大段文字或直接粘贴股票截图（支持免 AI 本地 OCR）：</label><textarea id="rl-tag-txt" class="rl-ta" rows="4" placeholder="例如：今日关注 603175 超颖电子、中际旭创、300502 新易盛，以及 512480 半导体ETF…">${esc(tag.text)}</textarea>${renderImgZone('tag', tag)}<div class="air-ops"><button type="button" class="btn primary" data-rl="tag-parse"${dis}>${tag.imgUrl ? '⚡ 本地识股 / OCR（免 AI）' : '⚡ 秒识股票标签'}</button><button type="button" class="btn" data-rl="tag-ai"${dis}>🤖 AI 识图提取</button></div>${renderMsg(tag)}${pills}${commit}</div>`;
+    return `<div class="air-pane"><label class="air-lbl" for="rl-tag-txt">粘贴大段文字或直接粘贴股票截图（支持免 AI 本地 OCR）：</label><textarea id="rl-tag-txt" class="rl-ta" rows="4" placeholder="例如：今日关注 603175 超颖电子、中际旭创、300502 新易盛，以及 512480 半导体ETF…">${esc(tag.text)}</textarea>${renderImgZone('tag', tag)}<div class="air-ops"><button type="button" class="btn primary" data-rl="tag-parse"${dis}>${tag.imgUrl ? '⚡ 本地识股 / OCR（免 AI）' : '⚡ 秒识股票标签'}</button><button type="button" class="btn" data-rl="copy-agent-prompt">📋 复制提示词给外部 AI 识图（生成 JSON 后直接粘贴回上方文本框解析）</button></div>${renderMsg(tag)}${pills}${commit}</div>`;
   }
   function renderTabImport() {
     const dis = imp.busy ? ' disabled' : '';
     const preview = (imp.positions.length || imp.trades.length) ? `<div class="rl-sec-hd"><span>持仓预览（${imp.positions.length} 条）</span></div>${renderPosTable(imp.positions, false)}<div class="rl-sec-hd"><span>交割单预览（${imp.trades.length} 条）</span></div>${renderTradeTable(imp.trades, false)}<label class="air-chk"><input type="checkbox" id="rl-sync-hold"${imp.syncHoldings ? ' checked' : ''} /> 同步持仓至自选「持仓」分组</label><label class="air-chk"><input type="checkbox" id="rl-replace-pos"${imp.replacePositions ? ' checked' : ''} /> 覆盖替换原有持仓快照（交割单始终幂等合并）</label><div class="air-ops"><button type="button" class="btn primary" data-rl="imp-commit"${dis}>📥 写入只读真实账本</button></div>` : '';
-    return `<div class="air-pane"><div class="rl-sec-hd"><label class="air-lbl" for="rl-imp-txt">粘贴券商持仓/交割单表格、CSV/TSV 或外部 AI JSON：</label><label class="btn rl-file-lbl" for="rl-imp-file-in">📄 上传 .csv / .txt</label><input type="file" id="rl-imp-file-in" accept=".csv,.txt,.tsv,.json" hidden /></div><textarea id="rl-imp-txt" class="rl-ta" rows="4" placeholder="支持同花顺 / 东财 / 通达信 / 华泰 / 中信等复制的表格、CSV 导出或外部 AI 生成的 JSON…">${esc(imp.text)}</textarea>${renderImgZone('import', imp)}<div class="air-ops"><button type="button" class="btn primary" data-rl="imp-parse"${dis}>⚡ 本地解析表格 / CSV / JSON</button><button type="button" class="btn" data-rl="imp-ai"${dis}>🤖 AI 识图解析</button></div>${renderMsg(imp)}${preview}</div>`;
+    return `<div class="air-pane"><div class="rl-sec-hd"><label class="air-lbl" for="rl-imp-txt">粘贴券商持仓/交割单表格、CSV/TSV 或外部 AI JSON：</label><label class="btn rl-file-lbl" for="rl-imp-file-in">📄 上传 .csv / .txt</label><input type="file" id="rl-imp-file-in" accept=".csv,.txt,.tsv,.json" hidden /></div><textarea id="rl-imp-txt" class="rl-ta" rows="4" placeholder="支持同花顺 / 东财 / 通达信 / 华泰 / 中信等复制的表格、CSV 导出或外部 AI 生成的 JSON…">${esc(imp.text)}</textarea>${renderImgZone('import', imp)}<div class="air-ops"><button type="button" class="btn primary" data-rl="imp-parse"${dis}>⚡ 本地解析表格 / CSV / JSON</button><button type="button" class="btn" data-rl="copy-agent-prompt">📋 复制提示词给外部 AI 识图（生成 JSON 后直接粘贴回上方文本框解析）</button></div>${renderMsg(imp)}${preview}</div>`;
   }
   function renderTabLedger() {
     const ro = '<div class="rl-ro-bar"><b>🔒 只读真实账本（Read-Only）</b>：仅用于复盘与 K 线复刻参考，<b>不可用于纸面模拟交易</b>；导入后自动联动 K 线实线 <code>B/S</code> 点、实盘成本线与每日复盘。</div>';
@@ -183,9 +191,9 @@ export function initShellLedger({ openSettings, closeSettings, toast }) {
       'sel-all': () => { tag.selected = new Set(tag.stocks.map((s) => s.code)); paintModal(); }, 'sel-none': () => { tag.selected = new Set(); paintModal(); },
       'new-group-open': () => { tag.newGrpOpen = !tag.newGrpOpen; tag.newGrpName = ''; paintModal(); if (tag.newGrpOpen) modal?.querySelector('#rl-new-grp-in')?.focus(); },
       'new-group-ok': runCreateGroup, 'new-group-cancel': () => { tag.newGrpOpen = false; tag.newGrpName = ''; paintModal(); },
-      'tag-parse': () => runTagParse(false), 'tag-ai': () => runTagParse(true), 'tag-commit': runBatchAdd,
-      'imp-parse': () => runImportParse(false), 'imp-ai': () => runImportParse(true), 'imp-commit': runImportCommit, 'reload-ledger': loadLedger,
-      'copy-agent-prompt': async () => say(await copyText(ldg.data?.agent_import_prompt) ? '✓ 已复制外部 AI 识图导入提示词，可直接粘贴给 Workbuddy / Cursor / Claude' : '✗ 复制失败'),
+      'tag-parse': () => runTagParse(), 'tag-commit': runBatchAdd,
+      'imp-parse': () => runImportParse(), 'imp-commit': runImportCommit, 'reload-ledger': loadLedger,
+      'copy-agent-prompt': copyExternalExtractPrompt,
       'del-pos': (b) => runDelete('position', { code: b.getAttribute('data-rl-code') || '' }), 'del-trade': (b) => runDelete('trade', { id: b.getAttribute('data-rl-id') || '' }),
       'clear-pos': () => runDelete('all_positions'), 'clear-trades': () => runDelete('all_trades'), 'clear-all': () => runDelete('all'),
     };
@@ -219,7 +227,7 @@ export function initShellLedger({ openSettings, closeSettings, toast }) {
   const onWlUpdated = () => { if (modal && !modal.hidden) loadGroups().then(() => { if (modal && !modal.hidden && activeTab === 'tag') paintModal(); }); };
   function onPaste(ev) {
     if (!modal || modal.hidden || (activeTab !== 'tag' && activeTab !== 'import')) return;
-    for (const it of (ev.clipboardData?.items || [])) if (it?.type?.startsWith('image/')) { const f = it.getAsFile(); if (f) { ev.preventDefault(); readImageFile(f, activeTab); say('✓ 已粘贴截图，可直接点「⚡ 本地识股 / OCR」（免 AI）或「🤖 AI 识图」'); return; } }
+    for (const it of (ev.clipboardData?.items || [])) if (it?.type?.startsWith('image/')) { const f = it.getAsFile(); if (f) { ev.preventDefault(); readImageFile(f, activeTab); say('✓ 已粘贴截图，可直接点「⚡ 本地识股 / OCR（免 AI）」或复制提示词给外部 AI 识图'); return; } }
   }
   document.addEventListener('panel:open-real-ledger', onOpenEvent);
   document.addEventListener('panel:watchlist-updated', onWlUpdated);

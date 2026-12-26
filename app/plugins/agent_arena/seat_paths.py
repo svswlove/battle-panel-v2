@@ -5,13 +5,13 @@ from __future__ import annotations
 import json
 import os
 import re
-import shutil
 import sys
 import time
 from pathlib import Path
 from typing import Any, Callable
 
 from app.core import paths as _paths
+from app.core.contract import copy_file_to_dir
 
 _AGENT_ID_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,31}$")
 _PRIVATE_MIGRATE_FILES: tuple[str, ...] = ("seat_profile.md", ".arena_secret.json")
@@ -155,9 +155,8 @@ def migrate_legacy_seat_files(
                 src_f = cand / fname
                 dst_f = dst / fname
                 if src_f.is_file() and not src_f.is_symlink() and not dst_f.exists():
-                    dst.mkdir(parents=True, exist_ok=True)
-                    shutil.copy2(src_f, dst_f)
-                    cand_copied.append(fname)
+                    if copy_file_to_dir(src_f, dst):
+                        cand_copied.append(fname)
             if cand_copied:
                 copied.extend(cand_copied)
                 src_used = cand.as_posix()

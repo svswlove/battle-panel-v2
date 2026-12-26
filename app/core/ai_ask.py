@@ -1,19 +1,17 @@
 # -*- coding: utf-8 -*-
-"""核心极简 AI 随手问引擎：单源只读上下文装配 + SSE 流式转发 + 内置提示词。"""
+"""核心极简 AI 随手问引擎：单源只读上下文装配 + 提示词渲染（无内置 API Key / 无 SSE 流式）。"""
 from __future__ import annotations
 
-import asyncio, json, os, re, sqlite3, time
+import asyncio, json, os, re, sqlite3
 from pathlib import Path
-from typing import Any, AsyncIterator
+from typing import Any
 
-import httpx
 from fastapi import APIRouter, Request
-from fastapi.responses import JSONResponse, StreamingResponse
+from fastapi.responses import JSONResponse
 
-from app.core import ai_service, paths, real_ledger, sim_clock, stock_extract
+from app.core import paths, real_ledger, sim_clock, stock_extract
 from app.core.contract import get_hook
 
-_STREAM_SEM = asyncio.Semaphore(4)
 _MAX_STOCK_CTX_CHARS, _MAX_NEWS_TEXT_CHARS, _MAX_HISTORY_MSGS, _MAX_HISTORY_CHARS, _MAX_CLIENT_CTX_CHARS = 4000, 2000, 6, 2500, 3000
 
 GLOBAL_SAFETY_PREAMBLE = (
@@ -374,77 +372,10 @@ def build_ask_bundle(body: dict[str, Any]) -> tuple[list[dict[str, str]], dict[s
     return messages, {
         "scope": scope, "prompt_id": prompt_spec["id"], "prompt_title": prompt_spec["title"],
         "max_tokens": int(prompt_spec.get("max_tokens") or 1600), "target_label": ctx["target_label"],
-        "entities": ctx["entities"], "degraded_sources": ctx["degraded_sources"], "context_chars": len(ctx["summary_text"]),
+        "entities": ctx["entities"], "degraded_sources": ctx["degraded_sources"],
+        "context_chars": len(ctx["summary_text"]), "snapshot_preview": ctx["summary_text"],
         "copy_prompt": f"{sys_prompt}\n\n---\n\n{first_user}" + (f"\n\n补充问题：{user_query}" if user_query else ""),
     }
-
-
-async def stream_chat_completion(
-    messages: list[dict[str, Any]], *, request: Request | None = None, temperature: float = 0.3,
-    max_tokens: int = 1600, timeout_s: float = 90.0, reasoning_effort: str | None = None,
-) -> AsyncIterator[dict[str, Any]]:
-    rt = ai_service._resolve_runtime()
-    base_url, model, api_key = rt["base_url"], rt["model"], rt["api_key"]
-    eff_effort = ai_service._normalize_effort(reasoning_effort if reasoning_effort is not None else rt.get("reasoning_effort"))
-    if not base_url or not model or (not api_key and not rt["key_optional"]):
-        raise RuntimeError("unconfigured:尚未配置 AI 模型接口或 API Key，请先在侧边栏「设置 → AI 模型接口」中完成配置。")
-
-    url = ai_service._build_chat_url(base_url)
-    base_payload = {"model": model, "messages": messages, "temperature": temperature, "max_tokens": max(max_tokens, 4096) if eff_effort in ("medium", "high") else max_tokens, "stream": True}
-    extra_r = ai_service.build_reasoning_params(model, base_url, eff_effort)
-    payloads = [{**base_payload, **extra_r}, base_payload] if extra_r else [base_payload]
-    headers = {"Content-Type": "application/json", "Accept": "text/event-stream, application/json", "User-Agent": "BattlePanel-v2/1.0", "Authorization": f"Bearer {api_key or 'EMPTY'}"}
-
-    t0, usage, eff_model = time.perf_counter(), {}, model
-    async with _STREAM_SEM, httpx.AsyncClient(timeout=httpx.Timeout(timeout_s, connect=15.0)) as client:
-        for attempt, cur_payload in enumerate(payloads):
-            async with client.stream("POST", url, json=cur_payload, headers=headers) as resp:
-                if resp.status_code >= 400:
-                    err_txt = (await resp.aread()).decode("utf-8", errors="replace")[:300]
-                    if attempt == 0 and len(payloads) > 1 and resp.status_code in (400, 422) and any(h in err_txt.lower() for h in ai_service._REASONING_ERR_HINTS):
-                        continue
-                    err_map = {401: f"upstream:API Key 认证失败（HTTP 401）：{err_txt}", 429: f"rate_limit:接口触发限流或余额不足（HTTP 429）：{err_txt}"}
-                    raise RuntimeError(err_map.get(resp.status_code, f"upstream:模型接口返回 HTTP {resp.status_code}：{err_txt}"))
-
-                ctype = (resp.headers.get("content-type") or "").lower()
-                if "application/json" in ctype and "text/event-stream" not in ctype:
-                    data = json.loads((await resp.aread()).decode("utf-8", errors="replace"))
-                    choices = data.get("choices") or []
-                    msg = (choices[0].get("message") or {}) if choices and isinstance(choices[0], dict) else {}
-                    if rc := str(msg.get("reasoning_content") or ""):
-                        yield {"event": "reasoning", "data": {"delta": rc}}
-                    if ct := str(msg.get("content") or ""):
-                        yield {"event": "delta", "data": {"delta": ct}}
-                    eff_model, usage = str(data.get("model") or eff_model), data.get("usage") or {}
-                else:
-                    async for line in resp.aiter_lines():
-                        if request is not None and await request.is_disconnected():
-                            return
-                        if not (s := line.strip()).startswith("data:"):
-                            continue
-                        if (data_str := s[5:].strip()) == "[DONE]":
-                            break
-                        try:
-                            chunk = json.loads(data_str)
-                        except json.JSONDecodeError:
-                            continue
-                        if isinstance(chunk.get("model"), str) and chunk["model"]:
-                            eff_model = chunk["model"]
-                        if isinstance(chunk.get("usage"), dict):
-                            usage = chunk["usage"]
-                        choices = chunk.get("choices") or []
-                        delta = (choices[0].get("delta") or {}) if choices and isinstance(choices[0], dict) else None
-                        if isinstance(delta, dict):
-                            if rc := delta.get("reasoning_content"):
-                                yield {"event": "reasoning", "data": {"delta": str(rc)}}
-                            if ct := delta.get("content"):
-                                yield {"event": "delta", "data": {"delta": str(ct)}}
-                break
-    yield {"event": "done", "data": {"model": eff_model, "usage": usage, "latency_ms": int(round((time.perf_counter() - t0) * 1000))}}
-
-
-def _sse_frame(event: str, data: dict[str, Any]) -> str:
-    return f"event: {event}\ndata: {json.dumps(data, ensure_ascii=False)}\n\n"
 
 
 async def _parse_ask_request(request: Request) -> tuple[dict[str, Any] | None, JSONResponse | None]:
@@ -462,14 +393,21 @@ router = APIRouter(prefix="/api/ai", tags=["ai-ask"])
 
 @router.get("/ask/prompts")
 def ai_ask_prompts() -> dict[str, Any]:
-    from app.core import ai_mcp  # noqa: PLC0415
-    pub = ai_service.get_public_config()
+    from app.core import ai_mcp, ai_review  # noqa: PLC0415
+    try:
+        h = ai_review.get_hosts_snapshot()
+    except Exception:  # noqa: BLE001
+        h = {"active_host": None, "active_host_id": "web_ai", "preferred_host": "", "recommended_host": "web_ai", "hosts": []}
     return {
         "ok": True,
         "prompts": [{"id": p["id"], "scope": p["scope"], "title": p["title"], "default": bool(p.get("default")), "requires_holding": bool(p.get("requires_holding"))} for p in BUILTIN_PROMPTS],
-        "holding_codes": get_holding_code6s(), "configured": bool(pub.get("configured")),
-        "model": str(pub.get("model") or ""), "reasoning_effort": str(pub.get("reasoning_effort") or "auto"),
-        "model_capabilities": pub.get("model_capabilities") or {}, "mcp": ai_mcp.mcp_status(),
+        "holding_codes": get_holding_code6s(),
+        "active_host_id": h.get("active_host_id"),
+        "active_host": h.get("active_host"),
+        "preferred_host": h.get("preferred_host"),
+        "recommended_host": h.get("recommended_host"),
+        "hosts": h.get("hosts") or [],
+        "mcp": ai_mcp.mcp_status(),
     }
 
 
@@ -483,28 +421,3 @@ async def ai_ask_render_prompt(request: Request) -> JSONResponse:
     except ValueError as exc:
         return JSONResponse({"ok": False, "detail": str(exc)}, status_code=400)
     return JSONResponse({"ok": True, "prompt_text": meta["copy_prompt"], "meta": {k: v for k, v in meta.items() if k != "copy_prompt"}})
-
-
-@router.post("/ask/stream")
-async def ai_ask_stream(request: Request):
-    body, err = await _parse_ask_request(request)
-    if err is not None:
-        return err
-    try:
-        messages, meta = await asyncio.to_thread(build_ask_bundle, body)
-    except ValueError as exc:
-        return JSONResponse({"ok": False, "detail": str(exc)}, status_code=400)
-    meta_pub, req_effort = {k: v for k, v in meta.items() if k != "copy_prompt"}, body.get("reasoning_effort")
-
-    async def _gen() -> AsyncIterator[str]:
-        yield _sse_frame("meta", meta_pub)
-        try:
-            async for ev in stream_chat_completion(messages, request=request, max_tokens=int(meta.get("max_tokens") or 1600), reasoning_effort=str(req_effort) if req_effort is not None else None):
-                yield _sse_frame(ev["event"], ev["data"])
-        except RuntimeError as exc:
-            code, _, detail = str(exc).partition(":")
-            yield _sse_frame("error", {"code": code if detail else "upstream", "detail": detail or str(exc)})
-        except Exception as exc:  # noqa: BLE001
-            yield _sse_frame("error", {"code": "upstream", "detail": str(exc)[:300]})
-
-    return StreamingResponse(_gen(), media_type="text/event-stream; charset=utf-8", headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
